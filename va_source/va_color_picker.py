@@ -240,6 +240,7 @@ class ThemedColorPicker:
         win.lift()
         win.grab_set()
         self.hex_entry.focus_set()
+        self.hex_entry.selection_range(0, tk.END)
 
     def _build_banner(self, parent, title: str, theme: AppTheme):
         banner_h = 34
