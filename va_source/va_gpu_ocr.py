@@ -747,7 +747,7 @@ class _GpuCrnnReader:
             lum_norm = (lum_c * (1.0 / 127.5) - 1.0).clamp_(-1.0, 1.0)
             if fallback_inputs is not None:
                 fallback_inputs[orig_i] = (stroke, white, alpha_signal, dark_gate, cmask, tx0, tx1)
-            stacked = torch.stack((ov_norm, lum_norm, -ov_norm, -lum_norm), dim=0).unsqueeze(1)
+            stacked = torch.stack((ov_norm, lum_norm), dim=0).unsqueeze(1)
             tw_j = self._get_target_w(sh, max(1, tx1 - tx0))
             crops.append(stacked)
             tws.append(tw_j)
@@ -761,10 +761,7 @@ class _GpuCrnnReader:
             if stacked is None:
                 buf[base : base + 4].fill_(-1.0)
                 continue
-            resized = self._resize_bicubic(stacked, tw_j)
-            buf[base : base + 4, :, :, :tw_j].copy_(resized)
-            if tw_j < target_w:
-                buf[base : base + 4, :, :, tw_j:target_w].copy_(resized[:, :, :, tw_j - 1 : tw_j])
+            self._write_polarities(buf[base : base + 4], stacked, tw_j)
 
         decoded = self._run_and_decode(buf, total_b)
         overlay_best = []
@@ -847,10 +844,7 @@ class _GpuCrnnReader:
             p2_hw = (high_white * (2.0 / 255.0) - 1.0).clamp_(-1.0, 1.0)[:, tx0:tx1]
             p2_bg = znorm((white - 0.80 * w_bg) * dark_gate, 14.0, cmask)[:, tx0:tx1]
             p2 = torch.where(high_white.amax() >= 40.0, p2_hw, p2_bg)
-            p3 = -p0
-            p4 = -p1
-            p5 = -p2
-            stacked = torch.stack((p0, p1, p2, p3, p4, p5), dim=0).unsqueeze(1)
+            stacked = torch.stack((p0, p1, p2), dim=0).unsqueeze(1)
             crops.append(stacked)
             tws.append(self._get_target_w(sh, max(1, tx1 - tx0)))
 
@@ -863,10 +857,7 @@ class _GpuCrnnReader:
             if stacked is None:
                 buf[base : base + 6].fill_(-1.0)
                 continue
-            resized = self._resize_bicubic(stacked, tw_j)
-            buf[base : base + 6, :, :, :tw_j].copy_(resized)
-            if tw_j < target_w:
-                buf[base : base + 6, :, :, tw_j:target_w].copy_(resized[:, :, :, tw_j - 1 : tw_j])
+            self._write_polarities(buf[base : base + 6], stacked, tw_j)
 
         return self._run_and_decode(buf, total_b)
 
@@ -921,7 +912,7 @@ class _GpuCrnnReader:
             std, mean = torch.std_mean(st_c, unbiased=False)
             scale = (std * 2.2).clamp(min=12.0)
             p_zn = ((st_c - mean) / scale).clamp_(-1.0, 1.0)
-            stacked = torch.stack((p_ov, p_lum, p_zn, -p_ov, -p_lum, -p_zn), dim=0).unsqueeze(1)
+            stacked = torch.stack((p_ov, p_lum, p_zn), dim=0).unsqueeze(1)
             crops.append(stacked)
             tws.append(self._get_target_w(sh, sw))
 
@@ -931,10 +922,7 @@ class _GpuCrnnReader:
         for j, stacked in enumerate(crops):
             base = j * proj_per_box
             tw_j = tws[j]
-            resized = self._resize_bicubic(stacked, tw_j)
-            buf[base : base + proj_per_box, :, :, :tw_j].copy_(resized)
-            if tw_j < target_w:
-                buf[base : base + proj_per_box, :, :, tw_j:target_w].copy_(resized[:, :, :, tw_j - 1 : tw_j])
+            self._write_polarities(buf[base : base + proj_per_box], stacked, tw_j)
 
         decoded = self._run_and_decode(buf, total_b)
         grouped = []
@@ -942,6 +930,15 @@ class _GpuCrnnReader:
             base = j * proj_per_box
             grouped.append(decoded[base : base + proj_per_box])
         return grouped
+
+    def _write_polarities(self, destination, projections, width):
+        # Bicubic resizing and symmetric clipping preserve sign, including the padded edge.
+        positive, negative = destination.chunk(2)
+        resized = self._resize_bicubic(projections, width)
+        positive[..., :width].copy_(resized)
+        if width < destination.shape[-1]:
+            positive[..., width:].copy_(resized[..., -1:])
+        torch.neg(positive, out=negative)
 
     def calibrate_side_gpu(
         self,
