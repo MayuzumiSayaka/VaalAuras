@@ -1981,10 +1981,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     status=self.status,
                     poll_delay=float(self.settings.get("poll_delay", DEFAULT_POLL_DELAY)),
                 )
-                history = perf_mon.snapshot_history()
                 graph = getattr(self, "_perf_graph", None)
                 dock = getattr(self, "_perf_dock", None)
-                if graph is not None and dock is not None and dock.winfo_exists() and dock.winfo_viewable():
+                dock_visible = graph is not None and dock is not None and dock.winfo_exists() and dock.winfo_viewable()
+                if not dock_visible and not (perf_overlay is not None and show_in_game):
+                    return
+                history = perf_mon.snapshot_history()
+                if dock_visible:
                     graph.update_samples(history)
                     eng_lbl = getattr(self, "_perf_engine_label", None)
                     if eng_lbl is not None and eng_lbl.winfo_exists():
