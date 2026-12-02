@@ -31,6 +31,7 @@ Poison_Spores
 Primal_Bounty
 Rain_of_Blades
 Reapers_Invocation
+Scapegoat
 Spellslinger
 Temper_Weapon
 The_Stars_Answer

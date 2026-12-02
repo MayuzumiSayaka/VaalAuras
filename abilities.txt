@@ -84,6 +84,7 @@ Cyclone
 Dagger_Stab
 Dark_Effigy
 Dark_Pact
+Dart_Traps
 Decompose
 Defiance_Banner
 Demon_Form
@@ -319,6 +320,7 @@ Sacrifice
 Sand_Scour
 Sanguine_Revelry
 Savage_Fury
+Scapegoat
 Scavenged_Plating
 Seismic_Cry
 Shadow_Assault

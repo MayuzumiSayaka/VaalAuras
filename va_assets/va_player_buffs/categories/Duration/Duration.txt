@@ -40,6 +40,7 @@ Ravenous_Swarm
 Refutation
 Ritual_Sacrifice
 Savage_Fury
+Scapegoat
 Scavenged_Plating
 Shard_Scavenger
 Soul_Offering

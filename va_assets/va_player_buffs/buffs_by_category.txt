@@ -1,4 +1,4 @@
-[Buff] (258)
+[Buff] (259)
 Acceleration_Shrine
 Alchemists_Boon
 Align_Fate
@@ -201,6 +201,7 @@ Sands_of_Time
 Sanguine_Revelry
 Sapphire_Charm
 Savage_Fury
+Scapegoat
 Scavenged_Plating
 Seeking_Shrine
 Seraphs_Heart
@@ -258,7 +259,7 @@ Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Persistent] (133)
+[Persistent] (134)
 Alchemists_Boon
 Align_Fate
 Arbiters_Reach
@@ -365,6 +366,7 @@ Rhoa_Mount
 Sacrifice
 Sanguine_Revelry
 Savage_Fury
+Scapegoat
 Scavenged_Plating
 Seraphs_Heart
 Shard_Scavenger
@@ -393,7 +395,7 @@ Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Duration] (58)
+[Duration] (59)
 Ancestral_Cry
 Apocalypse
 Arbiters_Reach
@@ -436,6 +438,7 @@ Ravenous_Swarm
 Refutation
 Ritual_Sacrifice
 Savage_Fury
+Scapegoat
 Scavenged_Plating
 Shard_Scavenger
 Soul_Offering
@@ -546,7 +549,7 @@ Unbound_Potential
 Unholy_Might
 Verisium_Infusion
 
-[Trigger] (41)
+[Trigger] (42)
 Ancestral_Cry
 Apocalypse
 Archon_of_Chayula
@@ -580,6 +583,7 @@ Poison_Spores
 Primal_Bounty
 Rain_of_Blades
 Reapers_Invocation
+Scapegoat
 Spellslinger
 Temper_Weapon
 The_Stars_Answer

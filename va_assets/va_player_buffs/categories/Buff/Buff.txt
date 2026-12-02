@@ -199,6 +199,7 @@ Sands_of_Time
 Sanguine_Revelry
 Sapphire_Charm
 Savage_Fury
+Scapegoat
 Scavenged_Plating
 Seeking_Shrine
 Seraphs_Heart

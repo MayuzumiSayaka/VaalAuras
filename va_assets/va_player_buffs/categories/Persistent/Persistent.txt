@@ -104,6 +104,7 @@ Rhoa_Mount
 Sacrifice
 Sanguine_Revelry
 Savage_Fury
+Scapegoat
 Scavenged_Plating
 Seraphs_Heart
 Shard_Scavenger
