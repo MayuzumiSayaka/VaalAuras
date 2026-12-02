@@ -1,0 +1,355 @@
+{
+  "config_version": 13,
+  "show_text": true,
+  "show_overlay_in_hideouts": false,
+  "remembered_locations": {
+    "life": {
+      "box": [
+        64.0,
+        814.45,
+        220.0,
+        837.0
+      ],
+      "xc": 142.0,
+      "yc": 825.73,
+      "glyph_h": 22.55,
+      "halo_score": 0.35,
+      "hits": 107,
+      "locked": true,
+      "reference": false
+    },
+    "shield": {
+      "box": [
+        52.3,
+        838.0,
+        201.3,
+        859.9
+      ],
+      "xc": 126.8,
+      "yc": 848.95,
+      "glyph_h": 21.9,
+      "halo_score": 0.364,
+      "hits": 124,
+      "locked": true,
+      "reference": false
+    },
+    "ward": {
+      "box": [
+        146.0,
+        849.0,
+        210.0,
+        865.0
+      ],
+      "xc": 178.0,
+      "yc": 857.0,
+      "glyph_h": 13.5,
+      "halo_score": 0.85,
+      "hits": 0,
+      "locked": false,
+      "reference": true
+    },
+    "mana": {
+      "box": [
+        1781.04,
+        818.0,
+        1860.39,
+        835.74
+      ],
+      "xc": 1820.72,
+      "yc": 826.87,
+      "glyph_h": 17.74,
+      "halo_score": 0.62,
+      "hits": 130,
+      "locked": true,
+      "reference": false
+    },
+    "spirit": {
+      "box": [
+        1796.24,
+        839.41,
+        1863.79,
+        860.0
+      ],
+      "xc": 1830.02,
+      "yc": 849.7,
+      "glyph_h": 20.59,
+      "halo_score": 0.598,
+      "hits": 74,
+      "locked": true,
+      "reference": false
+    },
+    "rage": {
+      "box": [
+        1826.0,
+        849.0,
+        1865.0,
+        865.0
+      ],
+      "xc": 1845.5,
+      "yc": 857.0,
+      "glyph_h": 13.5,
+      "halo_score": 0.85,
+      "hits": 0,
+      "locked": false,
+      "reference": true
+    }
+  },
+  "ocr_tuning": {
+    "use_spatial_memory": true,
+    "chroma_reject": 0.68,
+    "corridor_margin": 0.52,
+    "halo_weight": 0.45
+  },
+  "gap": 280,
+  "center_x": 960,
+  "frame_y": 600,
+  "low_life": 0.35,
+  "poll_delay": 0.1,
+  "monitor": 1,
+  "search_zones": {
+    "left": [
+      38,
+      784,
+      220,
+      873
+    ],
+    "right": [
+      1725,
+      784,
+      1885,
+      873
+    ]
+  },
+  "bar_visibility": {
+    "life": true,
+    "shield": true,
+    "ward": true,
+    "mana": true,
+    "rage": true,
+    "spirit": true
+  },
+  "bar_order_left": [
+    "ward",
+    "shield",
+    "life"
+  ],
+  "bar_order_right": [
+    "rage",
+    "mana",
+    "spirit"
+  ],
+  "bar_styles": {
+    "life": {
+      "border": "Rounded",
+      "font": "Segoe UI",
+      "size": 0,
+      "fixed_width": 0,
+      "height": 25,
+      "text_format": "Values",
+      "text_alignment": "Right"
+    },
+    "shield": {
+      "border": "Rounded",
+      "font": "Segoe UI",
+      "size": 0,
+      "fixed_width": 0,
+      "height": 15,
+      "text_format": "Values",
+      "text_alignment": "Right"
+    },
+    "ward": {
+      "border": "Rounded",
+      "font": "Segoe UI",
+      "size": 0,
+      "fixed_width": 0,
+      "height": 15,
+      "text_format": "Values",
+      "text_alignment": "Right"
+    },
+    "mana": {
+      "border": "Rounded",
+      "font": "Segoe UI",
+      "size": 0,
+      "fixed_width": 0,
+      "height": 25,
+      "text_format": "Values",
+      "text_alignment": "Left"
+    },
+    "spirit": {
+      "border": "Rounded",
+      "font": "Segoe UI",
+      "size": 0,
+      "fixed_width": 0,
+      "height": 15,
+      "text_format": "Values",
+      "text_alignment": "Left"
+    },
+    "rage": {
+      "border": "Rounded",
+      "font": "Segoe UI",
+      "size": 0,
+      "fixed_width": 0,
+      "height": 15,
+      "text_format": "Values",
+      "text_alignment": "Left"
+    }
+  },
+  "bar_positions": {},
+  "colors": {
+    "life": "#d34f49",
+    "life_low": "#ff6b45",
+    "shield": "#55a9ed",
+    "ward": "#a58bd2",
+    "mana": "#536fe0",
+    "spirit": "#9a9baa",
+    "rage": "#e6a34a",
+    "bg": "#17151c",
+    "line": "#09080c",
+    "early_glow": "#ffba3c"
+  },
+  "skills": {
+    "enabled": true,
+    "slot_size": 44,
+    "gap": 6,
+    "show_cd_text": true,
+    "show_early_glow": true,
+    "auto_identify": true,
+    "cd_text_size": 0,
+    "cd_text_x": 0,
+    "cd_text_y": 0,
+    "detect_regions": {
+      "Q": [
+        1438,
+        1022,
+        1478,
+        1062
+      ],
+      "E": [
+        1488,
+        1022,
+        1528,
+        1062
+      ],
+      "R": [
+        1538,
+        1022,
+        1578,
+        1062
+      ],
+      "T": [
+        1588,
+        1022,
+        1628,
+        1062
+      ],
+      "F": [
+        1638,
+        1022,
+        1678,
+        1062
+      ],
+      "LMB": [
+        1537,
+        957,
+        1577,
+        997
+      ],
+      "MMB": [
+        1587,
+        957,
+        1627,
+        997
+      ],
+      "RMB": [
+        1637,
+        957,
+        1677,
+        997
+      ]
+    },
+    "slots": [
+      {
+        "id": "slot_q",
+        "key": "Q",
+        "name": "",
+        "icon": "",
+        "row": 0,
+        "detect_id": "Q",
+        "cooldown": 0.0
+      },
+      {
+        "id": "slot_e",
+        "key": "E",
+        "name": "",
+        "icon": "",
+        "row": 0,
+        "detect_id": "E",
+        "cooldown": 0.0
+      },
+      {
+        "id": "slot_r",
+        "key": "R",
+        "name": "",
+        "icon": "",
+        "row": 0,
+        "detect_id": "R",
+        "cooldown": 0.0
+      },
+      {
+        "id": "slot_t",
+        "key": "T",
+        "name": "",
+        "icon": "",
+        "row": 0,
+        "detect_id": "T",
+        "cooldown": 0.0
+      },
+      {
+        "id": "slot_f",
+        "key": "F",
+        "name": "",
+        "icon": "",
+        "row": 0,
+        "detect_id": "F",
+        "cooldown": 0.0
+      },
+      {
+        "id": "slot_lmb",
+        "key": "LMB",
+        "name": "",
+        "icon": "",
+        "row": 1,
+        "detect_id": "LMB",
+        "cooldown": 0.0
+      },
+      {
+        "id": "slot_mmb",
+        "key": "MMB",
+        "name": "",
+        "icon": "",
+        "row": 1,
+        "detect_id": "MMB",
+        "cooldown": 0.0
+      },
+      {
+        "id": "slot_rmb",
+        "key": "RMB",
+        "name": "",
+        "icon": "",
+        "row": 1,
+        "detect_id": "RMB",
+        "cooldown": 0.0
+      }
+    ]
+  },
+  "debuffs": {
+    "enabled": true,
+    "show_swipe": true,
+    "positions": {},
+    "slot_size": 40,
+    "column_gap": 1,
+    "row_gap": 1,
+    "show_unconfigured": true,
+    "rules": {}
+  }
+}
