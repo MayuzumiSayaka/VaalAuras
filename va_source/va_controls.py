@@ -963,6 +963,14 @@ class SettingsControls:
             rule = tk.Frame(holder, bg=theme.line, height=2)
             rule.pack(fill="x")
             self._settings_tabs[title] = button, rule
+            for key, offset in (("Left", -1), ("Right", 1)):
+                target = pages[(index + offset) % len(pages)][0]
+                button.bind(f"<{key}>", lambda _e, page=target: focus_tab(page))
+
+        def focus_tab(page):
+            self._settings_tabs[page][0].focus_set()
+            self._select_settings_tab(page)
+            return "break"
 
         scroll_wrap = tk.Frame(parent, bg=theme.panel)
         scroll_wrap.pack(fill="both", expand=True)
