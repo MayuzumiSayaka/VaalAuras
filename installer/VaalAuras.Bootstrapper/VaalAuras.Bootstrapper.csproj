@@ -18,7 +18,7 @@
     <DebugSymbols>false</DebugSymbols>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.0.6-beta</Version>
+    <Version>1.0.6-beta.2</Version>
     <Product>VaalAuras Setup</Product>
     <Company>VaalAuras</Company>
     <Description>VaalAuras - Path of Exile 2 Overlay Installer</Description>

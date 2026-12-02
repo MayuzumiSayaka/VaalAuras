@@ -71,7 +71,7 @@
                     Padding="10,4">
                     <TextBlock
                         x:Name="HeaderBadgeText"
-                        Text="v1.0.6-beta · WIN-X64"
+                        Text="v1.0.6-beta.2 · WIN-X64"
                         Foreground="{StaticResource VaalGoldBrush}"
                         FontSize="11"
                         FontWeight="SemiBold"

@@ -18,7 +18,7 @@ public sealed record ExistingInstallInfo(
 public static class WindowsIntegration
 {
     public const string AppName = "VaalAuras";
-    public const string AppVersion = "1.0.6-beta";
+    public const string AppVersion = "1.0.6-beta.2";
     public const string AppPublisher = "VaalAuras";
     public const string AppUserModelId = "VaalAuras.Poe2Overlay";
     public const string UninstallRegistrySubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\VaalAuras";

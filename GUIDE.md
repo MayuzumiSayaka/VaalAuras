@@ -302,7 +302,7 @@ git ls-remote origin "refs/tags/$tag^{}"
 The dereferenced tag hash (the line ending in `^{}`) must match `HEAD`. Write your notes in `dist\release-notes.txt` with a text editor, then create a draft with the six verified assets. Use the same PowerShell window with `$assets` and `$tag` set.
 
 ```powershell
-$repo = 'dopa999/VaalAurasReleases'
+$repo = 'dopa999/VaalAuras'
 gh release create $tag @assets --repo $repo --draft --title "VaalAuras $tag" --notes-file 'dist/release-notes.txt'
 gh release view $tag --repo $repo --json tagName,isDraft,assets,url
 ```
