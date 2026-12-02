@@ -225,6 +225,7 @@ class ThemedColorPicker:
             build_panel_sheen(win, t, height=2).pack(fill="x")
 
         win.bind("<Escape>", lambda _e: self.cancel())
+        self._rendered_hue = None
         self._redraw_sv()
         self._sync_controls()
 
@@ -303,9 +304,12 @@ class ThemedColorPicker:
         win.geometry(f"{w}x{h}+{x}+{y}")
 
     def _redraw_sv(self):
+        if self._rendered_hue == self._h:
+            return
         img = render_sv_square(self._h, self.SV_W, self.SV_H)
         self._sv_photo = ImageTk.PhotoImage(img, master=self.window)
         self.sv_canvas.itemconfigure(self._sv_img_id, image=self._sv_photo)
+        self._rendered_hue = self._h
 
     def _sync_controls(self, *, update_hex: bool = True, update_rgb: bool = True):
         r, g, b = (round(c * 255) for c in colorsys.hsv_to_rgb(self._h, self._s, self._v))
