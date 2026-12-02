@@ -202,6 +202,9 @@ class _GpuCrnnReader:
                         for m in fp32_model.modules():
                             if isinstance(m, torch.nn.LSTM):
                                 m.flatten_parameters()
+                        if not self.use_rocm:
+                            # EasyOCR otherwise repacks the same recurrent weights on every read.
+                            _replace_bilstm_for_cuda_graph(fp32_model)
                     tf32_active = (not self.use_rocm) and bool(
                         getattr(torch.backends.cudnn, "allow_tf32", False)
                         or getattr(torch.backends.cuda.matmul, "allow_tf32", False)
