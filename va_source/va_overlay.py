@@ -895,7 +895,10 @@ class OverlayRenderer:
                     text = f"{current}/{maximum}"
                 else:
                     text = "?"
-                if isinstance(view.artwork, bytes) and ImageTk is not None:
+                artwork_key = (view.artwork, size, depleted)
+                if slot.get("photo") is not None and slot.get("artwork_key") == artwork_key:
+                    photo = slot["photo"]
+                elif isinstance(view.artwork, bytes) and ImageTk is not None:
                     img = Image.frombytes("RGB", (CHARM_ART_SIZE, CHARM_ART_SIZE), view.artwork).convert("RGBA")
                     if depleted:
                         img.putalpha(128)
@@ -905,6 +908,9 @@ class OverlayRenderer:
                     )
                 else:
                     photo = self._get_hud_icon(view.artwork, size, dim=depleted)
+                slot["artwork_key"] = artwork_key
+            else:
+                slot.pop("artwork_key", None)
             slot["photo"] = photo
             canvas.itemconfigure(slot["frame"], state="normal" if slot["preview"] else state)
             canvas.itemconfigure(slot["icon"], image=photo or "", state=state if photo else "hidden")
