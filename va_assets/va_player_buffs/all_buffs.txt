@@ -52,6 +52,7 @@ Charged_Staff
 Clarity_I
 Clarity_II
 Cleansing_Charm
+Cloak_of_Darkness
 Cold_Infusion
 Combat_Frenzy
 Consecrated_Ground

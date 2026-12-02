@@ -1,4 +1,4 @@
-[Buff] (257)
+[Buff] (258)
 Acceleration_Shrine
 Alchemists_Boon
 Align_Fate
@@ -53,6 +53,7 @@ Charged_Staff
 Clarity_I
 Clarity_II
 Cleansing_Charm
+Cloak_of_Darkness
 Cold_Infusion
 Combat_Frenzy
 Consecrated_Ground
@@ -257,7 +258,7 @@ Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Persistent] (132)
+[Persistent] (133)
 Alchemists_Boon
 Align_Fate
 Arbiters_Reach
@@ -294,6 +295,7 @@ Cast_while_Channelling
 Charge_Regulation
 Clarity_I
 Clarity_II
+Cloak_of_Darkness
 Combat_Frenzy
 Convalescence
 Cool_Headed
