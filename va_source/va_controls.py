@@ -1036,8 +1036,12 @@ class SettingsControls:
                     notches = -1
                 elif getattr(event, "num", None) == 5:
                     notches = 1
+                elif sys.platform == "darwin":
+                    notches = -int(event.delta)
                 else:
-                    notches = -int(event.delta) if sys.platform == "darwin" else -int(event.delta / 120)
+                    delta = getattr(self, "_wheel_remainder", 0) + event.delta
+                    notches = -int(delta / 120)
+                    self._wheel_remainder = delta + 120 * notches
                 if notches:
                     scroller = getattr(self, "_scroll_controller", None)
                     if scroller is not None and scroller.canvas is self.scroll_canvas:
