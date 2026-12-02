@@ -154,6 +154,7 @@ WARCRY_SKILLS = (
     "Lunar Blessing",
     "Seismic Cry",
     "Skeletal Brute",
+    "Whispers of the Damned",
 )
 WARCRY_SKILL_KEYS = frozenset(name.casefold() for name in WARCRY_SKILLS)
 EXERTED_DISPLAY_MODES = ("Bar", "Number", "Off")
