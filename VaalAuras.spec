@@ -16,6 +16,7 @@ from PyInstaller.utils.hooks import (
 sys.setrecursionlimit(max(sys.getrecursionlimit(), 5000))
 
 ROOT = Path(SPECPATH).resolve()
+SOURCE_DIR = ROOT / "va_source"
 BUILD_DIR = ROOT / "build"
 GENERATED_PKG_DIR = BUILD_DIR / "_generated_pkg"
 ASSETS_PKG_DIR = GENERATED_PKG_DIR / "_vaalauras_assets"
@@ -42,11 +43,11 @@ hiddenimports = [
     "onnx",
     "onnxruntime",
     "PIL.ImageTk",
-    "vaal_assets",
-    "vaal_gpu_backend",
-    "vaal_gpu_capture",
-    "vaal_gpu_ocr",
-    "vaal_sound_alerts",
+    "va_assets",
+    "va_gpu_backend",
+    "va_gpu_capture",
+    "va_gpu_ocr",
+    "va_sound_alerts",
     "scipy.ndimage",
     "skimage.color",
     "skimage.io",
@@ -69,7 +70,7 @@ if ASSETS_PKG_DIR.is_dir():
             hiddenimports.append(f"_vaalauras_assets.{mod_file.stem}")
 else:
     raise FileNotFoundError(
-        f"Generated asset package missing at {ASSETS_PKG_DIR}. Run `python build_exe.py`."
+        f"Generated asset package missing at {ASSETS_PKG_DIR}. Run `python va_source/build_exe.py`."
     )
 
 # 2. Optional offline EasyOCR PyTorch weights and matching DirectML ONNX cache.
@@ -145,8 +146,8 @@ for dist_name in (
 hiddenimports = sorted(set(hiddenimports))
 
 a = Analysis(
-    [str(ROOT / "vaal_bars.py")],
-    pathex=[str(ROOT), str(GENERATED_PKG_DIR)],
+    [str(SOURCE_DIR / "va_bars.py")],
+    pathex=[str(SOURCE_DIR), str(GENERATED_PKG_DIR)],
     binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,

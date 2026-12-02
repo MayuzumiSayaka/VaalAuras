@@ -12,9 +12,9 @@ on:
         required: false
         default: ""
       repo:
-        description: GitHub releases repository (defaults to dopa999/VaalAuras)
+        description: GitHub releases repository (defaults to MayuzumiSayaka/VaalAuras)
         required: false
-        default: "dopa999/VaalAuras"
+        default: "MayuzumiSayaka/VaalAuras"
 
 permissions:
   contents: read
@@ -31,6 +31,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: dopa999/vaalauraswebsite
+          token: ${{ secrets.VAALAURAS_WEBSITE_READ_TOKEN }}
+          persist-credentials: false
           ref: main
           path: website
 
@@ -43,7 +45,7 @@ jobs:
         working-directory: website
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_RELEASES_TOKEN || github.token }}
-          GITHUB_RELEASES_REPO: ${{ inputs.repo || (github.event_name == 'release' && github.repository) || 'dopa999/VaalAuras' }}
+          GITHUB_RELEASES_REPO: ${{ inputs.repo || (github.event_name == 'release' && github.repository) || 'MayuzumiSayaka/VaalAuras' }}
           PUBLIC_ORIGIN: https://vaalauras.com
           RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
         run: node scripts/sync-releases.mjs
