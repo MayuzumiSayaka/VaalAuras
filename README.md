@@ -43,7 +43,7 @@ Performance graph for GPU displays the load on these cores, not your actual CUDA
 The app takes ~150mb of RAM and ~400mb of VRAM to run. Cost may vary depending on which detection system you're using.
 
 Test platforms:
-7800X3D + RTX 5060Ti
+7800X3D + RTX 5060Ti /
 9850X3D + RTX 5070
 
 ![Performance](https://i.imgur.com/enWAetj.png)
