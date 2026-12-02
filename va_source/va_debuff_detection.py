@@ -1056,7 +1056,17 @@ class DebuffDetector:
                     if channel is not None:
                         if active_image is None:
                             active_image = Image.fromarray(active_rgb)
-                        artwork = _capture_framed_icon(active_image, cx, cy, scale, rim_channel=channel)
+                        if slot == 0 and self.rim_channels == (0,):
+                            # The leading slot stays put even when the animated rim selects a different probe grid.
+                            # Cover both the regular frame and the slightly lower, left-shifted buildup meter.
+                            left = (_FIRST_CENTER - 34) * scale
+                            top = y - 30 * scale
+                            artwork = active_image.transform(
+                                (CAPTURED_ICON_SIZE, CAPTURED_ICON_SIZE), Image.Transform.EXTENT,
+                                (left, top, left + 64 * scale, top + 64 * scale), Image.Resampling.BICUBIC,
+                            ).tobytes()
+                        else:
+                            artwork = _capture_framed_icon(active_image, cx, cy, scale, rim_channel=channel)
                         result = (slot, cx, self.unknown_name, "", artwork)
                         matches.append(result)
                         last_matched_slot = slot
