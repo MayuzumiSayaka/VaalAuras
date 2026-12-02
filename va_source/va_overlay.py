@@ -1212,9 +1212,22 @@ class OverlayRenderer:
             opacity_changed = info.get("badge_opacity") != opacity
             size = info["size"]
             if artwork != previous_artwork:
+                inset = 0
+                if info["skin"] and self.settings[group].get("kind", group) == "debuffs":
+                    captured = isinstance(artwork, bytes)
+                    inset = size // 8 if captured else 0
+                    if captured != isinstance(previous_artwork, bytes):
+                        x, y = info["rect"][:2]
+                        canvas.coords(info["icon"], x + 1 + inset, y + 1 + inset)
+                        # Captured HUD art includes a live perimeter meter. Keep the ornament outside it.
+                        if captured:
+                            canvas.tag_lower(info["skin"][0], info["icon"])
+                        else:
+                            canvas.tag_raise(info["skin"][0], info["glow"])
                 if isinstance(artwork, bytes) and ImageTk is not None:
                     image = Image.frombytes("RGB", (CAPTURED_ICON_SIZE, CAPTURED_ICON_SIZE), artwork)
-                    icon = ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS),
+                    icon_size = size - 2 * inset
+                    icon = ImageTk.PhotoImage(image.resize((icon_size, icon_size), Image.Resampling.LANCZOS),
                                               master=_tk_master(canvas))
                 else:
                     icon = self._get_hud_icon(artwork, size)
