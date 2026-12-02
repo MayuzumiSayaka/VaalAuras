@@ -1629,12 +1629,8 @@ class PerfGraphWidget(tk.Frame):
         self._unit_mode = mode
         self._scale_pct = self._PCT_SCALE_STEPS[0]
         self._scale_ms = self._MS_SCALE_STEPS[0]
-        if not self._last_texts:
-            scale_label = "0–2 ms" if mode == "ms" else "0–10%"
-            zero_val = "0.00 ms" if mode == "ms" else "0.0%"
-            self.canvas.itemconfigure(self._scale_text, text=scale_label)
-            self._set_cell("cpu", zero_val, 0.0)
-            self._set_cell("gpu", zero_val, 0.0)
+        if "_basis" not in self._last_texts:
+            self.update_samples([])
 
     def _pick_scale(self, peak: float, *, ms_mode: bool = False) -> float:
         # Pick clean round milestone with mild downward hysteresis to avoid scale flicker.
@@ -1669,6 +1665,15 @@ class PerfGraphWidget(tk.Frame):
         """Update the dual CPU/GPU waveforms and 2x2 system metric cards in place."""
         ms_mode = self._unit_mode == "ms"
         if not samples:
+            self._last_texts.pop("_basis", None)
+            self.canvas.itemconfigure(self._basis_text, text=f"{self._header_prefix}IDLE")
+            self._scale_pct = self._PCT_SCALE_STEPS[0]
+            self._scale_ms = self._MS_SCALE_STEPS[0]
+            y = self._gy1 - 1
+            self.canvas.coords(self._cpu_line, self._gx0 + 1, y, self._gx1 - 1, y)
+            self.canvas.coords(self._cpu_fill, self._gx0 + 1, y, self._gx1 - 1, y, self._gx0 + 1, y)
+            self.canvas.itemconfigure(self._gpu_line, state="hidden")
+            self.canvas.itemconfigure(self._gpu_fill, state="hidden")
             scale_label = "0–2 ms" if ms_mode else "0–10%"
             if self._last_texts.get("_scale") != scale_label:
                 self._last_texts["_scale"] = scale_label
