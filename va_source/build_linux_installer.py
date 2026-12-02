@@ -146,7 +146,7 @@ sha256_of() {
 
 detect_linux_gpu() {
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
-        DETECTED_GPU="$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1)"
+        DETECTED_GPU="$(nvidia-smi --query-gpu=name --format=csv,noheader | sed -n '1p')"
         RECOMMENDED_BACKEND="cuda"
         return
     fi
@@ -162,12 +162,12 @@ detect_linux_gpu() {
     fi
     if command -v lspci >/dev/null 2>&1; then
         local vga
-        vga="$(lspci | grep -iE 'vga|3d|display' | head -n 1 || true)"
+        vga="$(lspci | grep -iE 'vga|3d|display' | sed -n '1p' || true)"
         if printf '%s' "$vga" | grep -qi 'nvidia'; then
             DETECTED_GPU="$vga"
             RECOMMENDED_BACKEND="cuda"
             return
-        elif printf '%s' "$vga" | grep -qiE 'amd|ati|radeon'; then
+        elif printf '%s' "$vga" | grep -qiE '(^|[^[:alnum:]])(amd|ati|radeon)([^[:alnum:]]|$)|advanced micro devices'; then
             DETECTED_GPU="$vga"
             RECOMMENDED_BACKEND="rocm"
             return
@@ -492,7 +492,7 @@ else
             || tar -xzf "$UV_TMP" -C "$TOOLS_DIR"
         rm -f "$UV_TMP"
         if [[ ! -x "$UV_BIN" ]]; then
-            FOUND_UV="$(find "$TOOLS_DIR" -maxdepth 3 -name uv -type f | head -n 1)"
+            FOUND_UV="$(find "$TOOLS_DIR" -maxdepth 3 -name uv -type f | sed -n '1p')"
             [[ -n "$FOUND_UV" ]] && mv "$FOUND_UV" "$UV_BIN"
         fi
         chmod +x "$UV_BIN"

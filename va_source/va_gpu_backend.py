@@ -8,6 +8,7 @@ import gc
 import importlib.metadata
 import importlib.util
 import os
+import re
 import sys
 import threading
 import time
@@ -331,7 +332,7 @@ def _vendor_from_name(name: str, vendor_id: int | None = None) -> str:
     lowered = (name or "").casefold()
     if any(tok in lowered for tok in ("nvidia", "geforce", "rtx", "gtx", "quadro", "tesla")):
         return "NVIDIA"
-    if any(tok in lowered for tok in ("amd", "radeon", "ati")):
+    if re.search(r"\b(?:amd|radeon|ati)\b", lowered):
         return "AMD"
     if any(tok in lowered for tok in ("intel", "arc", "uhd", "iris", "hd graphics")):
         return "Intel"
