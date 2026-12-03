@@ -13,9 +13,9 @@ VaalAuras is a free, open-source overlay for Path of Exile 2. While tracking is 
 # Features
 
 VaalAuras tracks:
-- Resources - Life, Mana, Energy Shield, Ward, Spirit, Rage, and Darkness. Set up visual alerts for low Life or Mana and full Rage or Darkness. The overlay also supports Life and Mana overflow.
+- Resources - Life, Mana, Energy Shield, Ward, Spirit, Rage, and Darkness. You can set up visual glowing effect to bars for low Life or Mana and full Rage or Darkness. The overlay also supports Life and Mana overflow.
 - Ability cooldowns and Glory - See how long until a tracked ability is ready. Set its icon to glow when the cooldown ends or when a tracked Glory skill reaches 100% Glory.
-- Buffs and debuffs - See which tracked effects are active on your character. You can set the app to only display auras you want to see. Want to see only curses or ailments? Nothing is stopping you. You can also set up glow effects for each buff or debuff that is in the game.
+- Buffs and debuffs - See which tracked effects are active on your character. You can set the app to only display auras you want to see. Want to see only curses or ailments? Nothing is stopping you. You can also set up glow effects for when any set buff or debuff affects your character.
 - Charms - See which charms are equipped and their current charge counts.
 - Flasks - See the charge levels of your Life and Mana Flasks.
 
