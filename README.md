@@ -82,3 +82,6 @@ If there is a newer version you will receive a notification in app itself, alter
 ## Guides and more info
 
 Visit [vaalauras.com](https://vaalauras.com) for setup guides, configuration help, and more information.
+## License
+
+VaalAuras is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-or-later).
