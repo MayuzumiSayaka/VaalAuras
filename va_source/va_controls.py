@@ -3,6 +3,7 @@
 import ctypes
 import math
 import os
+import re
 import sys
 import time
 import tkinter as tk
@@ -128,6 +129,58 @@ _BLOOD_DRIP_SPECS = (
     (0.69, 0.19, 7.5, 2.4),
     (0.86, 0.56, 6.0, 2.1),
 )
+
+
+WEBSITE_CHANGELOG_URL = "https://vaalauras.com/#changelog"
+_UPDATE_NOTES_MAX_CHARS = 420
+_UPDATE_NOTES_MAX_VISUAL_LINES = 10
+_UPDATE_NOTES_CHARS_PER_LINE = 56
+
+
+def _format_update_notes(
+    raw_notes,
+    *,
+    max_chars=_UPDATE_NOTES_MAX_CHARS,
+    max_lines=_UPDATE_NOTES_MAX_VISUAL_LINES,
+    chars_per_line=_UPDATE_NOTES_CHARS_PER_LINE,
+):
+    """Clean release notes for the update dialog and clip with an ellipsis if they do not fit."""
+    text = (raw_notes or "A new release of VaalAuras is ready to install.").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        text = "A new release of VaalAuras is ready to install."
+    text = re.sub(r"(?m)^#{1,6}\s+", "", text)
+    text = re.sub(r"\*\*([^*\n]+)\*\*", r"\1", text)
+    text = re.sub(r"`([^`\n]+)`", r"\1", text)
+
+    kept_lines = []
+    used_lines = 0
+    used_chars = 0
+    truncated = False
+    for line in text.split("\n"):
+        line_rows = max(1, (len(line) + chars_per_line - 1) // chars_per_line)
+        sep = 1 if kept_lines else 0
+        remaining_chars = max_chars - used_chars - sep
+        if used_lines + line_rows <= max_lines and len(line) <= remaining_chars:
+            kept_lines.append(line)
+            used_lines += line_rows
+            used_chars += sep + len(line)
+            continue
+        truncated = True
+        room_rows = max_lines - used_lines
+        room_chars = min(remaining_chars, room_rows * chars_per_line) - 3
+        if room_rows > 0 and room_chars >= 12:
+            snippet = line[:room_chars]
+            if " " in snippet:
+                snippet = snippet.rsplit(" ", 1)[0]
+            snippet = snippet.rstrip(" ,;:-")
+            if snippet:
+                kept_lines.append(snippet)
+        break
+
+    result = "\n".join(kept_lines).rstrip()
+    if truncated:
+        result = result.rstrip(".,;:- ") + "..."
+    return result, truncated
 
 
 class _BloodProgressBar(tk.Canvas):
@@ -2897,10 +2950,15 @@ class SettingsControls:
         self._label(body, f"Installed version: v{APP_VERSION}", theme.muted, 9).pack(anchor="w", pady=(2, 0))
         tk.Frame(body, bg=theme.line, height=1).pack(fill="x", pady=(8, 10))
 
-        notes_text = (release.notes or "A new release of VaalAuras is ready to install.").strip()
-        if len(notes_text) > 480:
-            notes_text = notes_text[:477].rstrip() + "..."
-        self._label(body, notes_text, theme.text, 9, wraplength=380, justify="left").pack(anchor="w", pady=(0, 10))
+        notes_text, notes_truncated = _format_update_notes(release.notes)
+        notes_lbl = self._label(body, notes_text, theme.text, 9, wraplength=380, justify="left")
+        notes_lbl.pack(anchor="w", pady=(0, 6 if notes_truncated else 10))
+        read_more_btn = None
+        if notes_truncated:
+            read_more_btn = self._button(
+                body, "Read More", lambda: webbrowser.open_new_tab(WEBSITE_CHANGELOG_URL), compact=True,
+            )
+            read_more_btn.pack(anchor="w", pady=(0, 10))
 
         delta_lbl = self._label(
             body, "Calculating minimal update download...", theme.accent, 8, True, wraplength=380, justify="left",
@@ -2964,6 +3022,8 @@ class SettingsControls:
         skip_btn = self._button(actions, f"Skip v{release.version}", skip_version, compact=True)
         skip_btn.pack(side="left")
 
+        win._notes_lbl = notes_lbl
+        win._read_more_btn = read_more_btn
         win._update_btn = update_btn
         win._later_btn = later_btn
         win._skip_btn = skip_btn
