@@ -6,9 +6,9 @@ VaalAuras is a free, open-source overlay for Path of Exile 2. While tracking is 
 [![Twitch](https://img.shields.io/badge/Twitch-Follow-9146FF?style=for-the-badge&logo=twitch&logoColor=white)](https://twitch.tv/icddsayaka)
 [![Patreon](https://img.shields.io/badge/Patreon-Support-F96854?style=for-the-badge&logo=patreon&logoColor=white)](https://patreon.com/SayakaNyokota)
 
-![VaalAuras](https://i.imgur.com/QNJpRvk.png)
-
 ## Duelist & Shadow support coming day 1!
+
+![VaalAuras](https://i.imgur.com/QNJpRvk.png)
 
 # Features
 
