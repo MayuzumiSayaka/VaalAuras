@@ -10,6 +10,8 @@ VaalAuras is a free, open-source overlay for Path of Exile 2. While tracking is 
 
 # Features
 
+## Duelist & Shadow support coming day 1!
+
 VaalAuras tracks:
 - Resources - Life, Mana, Energy Shield, Ward, Spirit, Rage, and Darkness. Set up visual alerts for low Life or Mana and full Rage or Darkness. The overlay also supports Life and Mana overflow.
 - Ability cooldowns and Glory - See how long until a tracked ability is ready. Set its icon to glow when the cooldown ends or when a tracked Glory skill reaches 100% Glory.
