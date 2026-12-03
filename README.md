@@ -87,3 +87,7 @@ If you've encountered an issue, please join our [Discord](https://discord.gg/GQV
 ## License
 
 VaalAuras is licensed under the [GNU General Public License v3.0](LICENSE) (GPL-3.0-or-later).
+
+## Disclaimer
+
+VaalAuras is an unofficial, independent fan project. Grinding Gear Games Limited owns the rights to the Path of Exile 2 name and game icons used by VaalAuras. Some of these icons were sourced from PoE2DB.
