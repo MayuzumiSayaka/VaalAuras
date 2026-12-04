@@ -63,6 +63,7 @@ DEFAULT_RESOURCE_ANCHORS = {
 }
 STAT_NAMES = ("life", "shield", "ward", "mana", "spirit", "rage", "darkness")
 RESOURCE_DISPLAY_MODES = ("Bars", "Globe")
+RESOURCE_GLOBE_TEXTURES = ("Bar textures", "Resource Flow")
 RESOURCE_GLOBE_SIZE_RANGE = (64, 320)
 RESOURCE_GLOBE_POSITIONS = {"life": ("left", "right", "top"), "mana": ("left", "right", "top", "bottom")}
 RESOURCE_GLOBE_TRIM = 0.07
@@ -358,6 +359,7 @@ DEFAULT_SETTINGS = {
     "resource_display": "Bars",
     "resource_globe_size": 100,
     "resource_globe_order": list(STAT_NAMES),
+    "resource_globe_texture": "Bar textures",
     "app_theme": DEFAULT_APP_THEME,
     "skipped_update_version": "",
     "last_manual_update_check": 0.0,

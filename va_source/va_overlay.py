@@ -64,7 +64,7 @@ from va_effect_glow import (
 )
 from va_flasks import sample_flasks
 from va_hud_layout import _editable_layout, _hidden_live_bars, _ordered_visible, divinity_wing_layout
-from va_overflow import OVERFLOW_FLOW_FRAMES, resource_texture_image
+from va_overflow import GLOBE_FLOW_FRAMES, OVERFLOW_FLOW_FRAMES, resource_globe_flow, resource_texture_image
 from va_linux import configure_linux_overlay, set_linux_overlay_shape
 from va_overlay_style import overlay_frame, resource_globe_art, resource_globe_liquid, resource_ornament_width, slot_recess
 from va_skills import _GLORY_SKILLS, _skill_name_key
@@ -439,6 +439,7 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
 
 def _update_resource_globe(canvas, info, values, settings):
     height = info["shell"].height
+    globe_texture = settings.get("resource_globe_texture")
     state = []
     for name in info["masks"]:
         current, maximum = value = values.get(name, (None, None))
@@ -450,7 +451,7 @@ def _update_resource_globe(canvas, info, values, settings):
         overflow = min(1.0, 2 * (ratio - 1)) if name in OVERFLOW_COLORS and ratio > 1 else 0.0
         overflow_color = _resource_overflow_color(settings, name) if overflow else None
         style = settings["bar_styles"][name]
-        material = style.get("fill_texture", "Solid")
+        material = globe_texture if globe_texture == "Resource Flow" else style.get("fill_texture", "Solid")
         overflow_texture = style.get("overflow_texture", DEFAULT_OVERFLOW_TEXTURE)
         fill_scale = 255 if name in info["sweeps"] else height
         fill, surplus = round(frac * fill_scale), round(overflow * fill_scale)
@@ -499,7 +500,13 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False):
     width, height = mask.size
     tile_height = min(height, 40)
     tile_width = max(1, round(width * tile_height / height))
-    phase = frame if material != "Still Flow" else None
+    if material == "Resource Flow":
+        texture = resource_globe_flow(tile_width, tile_height, name, frame)
+        shading = texture.resize(mask.size, Image.Resampling.BILINEAR).convert("RGB")
+        liquid = ImageChops.soft_light(solid.convert("RGB"), shading)
+        liquid.putalpha(mask)
+        return liquid
+    phase = frame % OVERFLOW_FLOW_FRAMES if material != "Still Flow" else None
     if overflow and name == "mana" and phase is not None:
         phase = -phase % OVERFLOW_FLOW_FRAMES
     texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase,
@@ -691,13 +698,15 @@ def _animate_bar_texture(canvas, info, texture, frame):
 
 def _animate_resource_textures(canvas, bars, now):
     active = False
-    frame = int(now * EFFECT_GLOW_FPS) % OVERFLOW_FLOW_FRAMES
+    tick = int(now * EFFECT_GLOW_FPS)
+    frame = tick % OVERFLOW_FLOW_FRAMES
     for name, info in bars.items():
         if info.get("globe"):
             if info["animated_textures"]:
                 active = True
-                if info["texture_frame"] != frame:
-                    _paint_resource_globe(canvas, info, frame)
+                globe_frame = tick % GLOBE_FLOW_FRAMES
+                if info["texture_frame"] != globe_frame:
+                    _paint_resource_globe(canvas, info, globe_frame)
             continue
         active |= _animate_bar_texture(canvas, info, info.get("fill_texture"), frame)
         flow_frame = -frame % OVERFLOW_FLOW_FRAMES if name == "mana" else frame

@@ -36,6 +36,7 @@ from va_config import (
     BAR_HEIGHT_RANGE,
     RESOURCE_DISPLAY_MODES,
     RESOURCE_GLOBE_SIZE_RANGE,
+    RESOURCE_GLOBE_TEXTURES,
     resource_globe_members,
     BAR_TEXT_ANCHORS,
     BAR_TEXT_FORMATS,
@@ -642,6 +643,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if (isinstance(value, list) and len(value) == len(STAT_NAMES)
                                 and all(isinstance(name, str) for name in value) and set(value) == set(STAT_NAMES)):
                             settings[key] = value.copy()
+                    elif key == "resource_globe_texture":
+                        if value in RESOURCE_GLOBE_TEXTURES:
+                            settings[key] = value
                     elif key == "overlay_alpha":
                         if isinstance(value, dict):
                             for module in OVERLAY_ALPHA_MODULES:

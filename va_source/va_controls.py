@@ -31,6 +31,7 @@ from va_config import (
     RESOURCE_DISPLAY_MODES,
     RESOURCE_GLOBE_POSITIONS,
     RESOURCE_GLOBE_SIZE_RANGE,
+    RESOURCE_GLOBE_TEXTURES,
     resource_globe_members,
     BAR_LABELS,
     RESOURCE_BORDER_GLOW_KEYS,
@@ -1293,6 +1294,15 @@ class SettingsControls:
                                       set_resource_display)
         globe_controls = tk.Frame(parent, bg=theme.panel)
         self._slider(globe_controls, "Globe diameter (both)", "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE, 1, " px")
+        globe_texture = tk.StringVar(value=self.settings["resource_globe_texture"])
+
+        def set_globe_texture():
+            self.settings["resource_globe_texture"] = globe_texture.get()
+            self._appearance_changed()
+            self._refresh_preview()
+
+        self._choice(globe_controls, "Globe texture", globe_texture, RESOURCE_GLOBE_TEXTURES, set_globe_texture)
+        self._layout_controls["resource_globe_texture"] = globe_texture.set
         assignments = [tk.StringVar() for _ in STAT_NAMES]
         resources = {BAR_LABELS[name]: name for name in STAT_NAMES}
 

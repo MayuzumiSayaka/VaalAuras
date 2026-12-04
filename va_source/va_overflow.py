@@ -7,6 +7,7 @@ from PIL import Image, ImageColor, ImageDraw
 
 
 OVERFLOW_FLOW_FRAMES = 120
+GLOBE_FLOW_FRAMES = 2 * OVERFLOW_FLOW_FRAMES
 
 
 @lru_cache(maxsize=16)
@@ -104,3 +105,47 @@ def resource_texture_image(width, height, radius, offset, fill_width, color, fra
     image = Image.new("RGBA", (width, height))
     image.paste(fill, (offset, 0))
     return image
+
+
+@lru_cache(maxsize=24)
+def _globe_flow_coordinates(width, height):
+    x = np.linspace(-1, 1, width, dtype=np.float32)[None, :]
+    y = np.linspace(-1, 1, height, dtype=np.float32)[:, None]
+    return x, y
+
+
+@lru_cache(maxsize=168)
+def resource_globe_flow(width, height, resource, frame):
+    """Provide slow, low-contrast motion to shade the resource's glass fill."""
+    x, y = _globe_flow_coordinates(width, height)
+    phase = frame * (2 * np.pi / GLOBE_FLOW_FRAMES)
+    if resource == "life":
+        # Broad, folded currents with a slow downward drift.
+        fold = .7 * np.sin(2.4 * x + 1.6 * y + phase)
+        texture = .68 * np.sin(6.6 * y - 2.4 * x - phase + fold) + .32 * np.sin(3.2 * y + x + phase)
+    elif resource == "mana":
+        # A pair of overlapping eddies underneath soft diagonal waves.
+        bend = 1.1 * np.sin(3.7 * x - 2.6 * y + phase)
+        texture = .66 * np.cos(6.7 * x + 4.1 * y + bend - phase) + .34 * np.sin(3.3 * y - 1.4 * x + phase)
+    elif resource == "shield":
+        # Diagonal, frosted layers with a broad reflective sweep.
+        facets = np.abs(np.sin(5.2 * x - 3.8 * y + .25 * np.sin(4.5 * y)))
+        texture = .54 * (2 * facets - 1) + .46 * np.sin(3.6 * x + 4.9 * y - phase)
+    elif resource == "ward":
+        # Concentric ripples travel across the band from alternating centres.
+        origin = .35 * np.cos(phase)
+        ripples = np.hypot(x - origin, .65 * y + .48)
+        texture = .72 * np.cos(9.2 * ripples - phase) + .28 * np.sin(4.7 * x + 1.2 * y + phase)
+    elif resource == "spirit":
+        # Layered wisps drift through a pale, soft haze.
+        wisp = .85 * np.sin(4.8 * y + phase)
+        texture = .57 * np.sin(5.3 * x + 1.8 * y + wisp - phase) + .43 * np.cos(2.9 * x - 3.2 * y + phase)
+    elif resource == "rage":
+        # Slow heat waves rise through broad, uneven plumes.
+        plume = 1.2 * np.cos(4.5 * x + 2.3 * y - phase)
+        texture = .69 * np.sin(6.3 * y + 2.9 * x + plume + phase) + .31 * np.cos(5.5 * x + y - phase)
+    else:
+        # Smooth ink blooms ebb and merge in the Darkness fill.
+        billow = np.cos(3.4 * x + 4.2 * y + phase) * np.sin(3.9 * x - 4.8 * y - phase)
+        texture = .7 * billow + .3 * np.cos(5.8 * x + 1.9 * y + .8 * np.sin(2.5 * y - phase) + phase)
+    return Image.fromarray(np.rint(128 + 58 * texture).astype(np.uint8))

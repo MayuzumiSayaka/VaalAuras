@@ -150,7 +150,7 @@ def select_layout_settings(current, incoming, sections):
 
     if "bars" in sections:
         for field in ("show_text", "show_divinity_wings", "low_life", "low_mana", "bar_visibility", "resource_display",
-                      "resource_globe_order",
+                      "resource_globe_order", "resource_globe_texture",
                       *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS):
             settings[field] = incoming[field]
         settings["colors"].update({key: color for key, color in incoming["colors"].items()
