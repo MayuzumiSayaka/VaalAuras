@@ -6,7 +6,7 @@ import numpy as np
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageOps
 
 from va_assets import open_asset_image, resolve_asset
-from va_config import APP_DIR, DATA_DIR, RESOURCE_GLOBE_TRIM, RESOURCE_GLOBE_WARD_HEIGHT
+from va_config import APP_DIR, DATA_DIR, RESOURCE_GLOBE_ARC_HEIGHT, RESOURCE_GLOBE_TRIM
 
 
 _ATLAS_ROWS = {
@@ -87,15 +87,17 @@ def _globe_relief(art, size):
 
 
 def resource_globe_art(width, height, theme, background, members, selection=None):
-    """Paint a circular bar-texture bezel, a recessed Ward arc, and glass shading."""
+    """Paint the bezel and glass for the occupied globe positions."""
     aa = max(1, min(_AA, 900 // max(width, height)))
     size = (width, height)
     w, h = width * aa, height * aa
-    has_ward = "ward" in members
+    has_top = "top" in members
+    has_bottom = "bottom" in members
     rim_scale = 1 + 2 * RESOURCE_GLOBE_TRIM
-    diameter = min(w / rim_scale, h / (rim_scale + has_ward * RESOURCE_GLOBE_WARD_HEIGHT))
+    diameter = min(w / rim_scale, h / (rim_scale + (has_top + has_bottom) * RESOURCE_GLOBE_ARC_HEIGHT))
     r = diameter / 2
-    cx, cy = w / 2, h - r - diameter * RESOURCE_GLOBE_TRIM
+    cx = w / 2
+    cy = (h + (has_top - has_bottom) * diameter * RESOURCE_GLOBE_ARC_HEIGHT) / 2
     x = (np.arange(w, dtype=np.float32)[None, :] + .5 - cx) / r
     y = (np.arange(h, dtype=np.float32)[:, None] + .5 - cy) / r
     radius = np.hypot(x, y)
@@ -103,80 +105,97 @@ def resource_globe_art(width, height, theme, background, members, selection=None
     shadow, metal, light, shade = _METAL.get(theme, ("#0e1520", "#3a485a", "#c6d9e8", "#526479"))
     rail = _ornament(theme, 0) if theme in _ATLAS_ROWS else None
     relief = _ornament(theme, 1) if rail is not None else None
+    modern = theme == "Modern"
 
-    face = (radius <= 1) & (((x < 0) & ("life" in members)) | ((x >= 0) & ("shield" in members)))
-    ward_start, ward_end = 207, 333
-    ward = has_ward & (radius >= .984) & (radius <= 1.24) & (angle >= ward_start) & (angle <= ward_end)
+    stroke = aa / r
+    division = stroke / 2 if modern and width % 2 == 0 else 0
+    face = (radius <= 1) & (((x < division) & ("left" in members)) | ((x >= division) & ("right" in members)))
+    arc_angles = {pos: limits for pos, limits in (("top", (207, 333)), ("bottom", (27, 153))) if pos in members}
+    arc_inner = 1.02 if modern else .984
+    arcs = {pos: (radius >= arc_inner) & (radius <= 1.24) & (angle >= start) & (angle <= end)
+            for pos, (start, end) in arc_angles.items()}
+    arc_surface = np.zeros_like(face)
+    for arc in arcs.values():
+        arc_surface |= arc
     shell = Image.new("RGBA", (w, h))
-    shell.paste(shadow, (0, 0, w, h), _globe_mask(face | ward))
+    shell.paste("#000000" if modern else shadow, (0, 0, w, h), _globe_mask(face | arc_surface))
 
     # Bright outer lip, engraved inset and dark inner rim give the frame depth.
-    directional = np.clip(((-x - y) * .19 + .52) * 255, 0, 255).astype(np.uint8)
-    bezel = ImageOps.colorize(Image.fromarray(directional), shade, light, mid=metal).convert("RGBA")
-    shell.paste(bezel, (0, 0), _globe_mask((face & (radius <= .985)) | (ward & (radius <= 1.223))))
-    if rail is not None:
-        _globe_rail(shell, rail, radius, angle, .827, .973, face, 6)
-        if has_ward:
-            _globe_rail(shell, rail, radius, angle, 1.187, 1.22, ward, 12)
-    else:
-        brushed = (.46 + .25 * np.cos(np.radians(angle + 65)) + .07 * np.cos(radius * 150)) * 255
-        steel = ImageOps.colorize(Image.fromarray(brushed.astype(np.uint8)), shadow, light, mid=metal)
-        shell.paste(steel, (0, 0), _globe_mask(face & (radius >= .842) & (radius <= .964)))
-    shell.paste(shadow, (0, 0, w, h), _globe_mask(face & (radius <= .825)))
-    shell.paste(light, (0, 0, w, h), _globe_mask(face & (radius > .805) & (radius <= .819) & (y < .38)))
+    if not modern:
+        directional = np.clip(((-x - y) * .19 + .52) * 255, 0, 255).astype(np.uint8)
+        bezel = ImageOps.colorize(Image.fromarray(directional), shade, light, mid=metal).convert("RGBA")
+        shell.paste(bezel, (0, 0), _globe_mask((face & (radius <= .985)) | (arc_surface & (radius <= 1.223))))
+        if rail is not None:
+            _globe_rail(shell, rail, radius, angle, .827, .973, face, 6)
+            if arcs:
+                _globe_rail(shell, rail, radius, angle, 1.187, 1.22, arc_surface, 12)
+        shell.paste(shadow, (0, 0, w, h), _globe_mask(face & (radius <= .825)))
+        shell.paste(light, (0, 0, w, h), _globe_mask(face & (radius > .805) & (radius <= .819) & (y < .38)))
 
     glass_light = np.exp(-((x + .34) ** 2 / .14 + (y + .48) ** 2 / .055))
     glass_shade = np.clip(1 - (radius / .85) ** 3, 0, 1)
     globe_glass = np.clip(.11 + .49 * glass_shade + .46 * glass_light, 0, 1)
-    ward_glass = np.clip(1 - np.abs(radius - 1.107) / .094, 0, 1)
-    ward_glass *= .68 + .32 * np.cos((angle - ward_start) * np.pi / 4.5) ** 2
-    glass = Image.fromarray(np.rint(np.where(ward, ward_glass, globe_glass) * 255).astype(np.uint8))
+    arc_glass = np.clip(1 - np.abs(radius - 1.107) / .094, 0, 1)
+    arc_glass *= .68 + .32 * np.cos((angle - 207) * np.pi / 4.5) ** 2
+    glass = Image.fromarray(np.rint(np.where(arc_surface, arc_glass, globe_glass) * 255).astype(np.uint8))
     empty = ImageOps.colorize(glass, shadow, metal, mid=background).convert("RGBA")
-    inset = radius <= .802
+    inset = radius <= (1 - stroke if modern else .802)
+    seam_size = stroke / (2 if "left" in members and "right" in members else 1) if modern else .012
     interiors = {
-        "life": inset & (x < -.012),
-        "shield": inset & (x >= .012),
-        "ward": ward & (radius >= 1.038) & (radius <= 1.18) & (angle >= ward_start + 2) & (angle <= ward_end - 2),
+        "left": inset & (x < division - seam_size),
+        "right": inset & (x >= division + seam_size),
     }
+    progress = {}
+    arc_stroke = min(stroke, .107) if modern else None
+    angle_inset = np.degrees(arc_stroke / 1.12) if modern else 2
+    for pos, (start, end) in arc_angles.items():
+        low, high = (arc_inner + arc_stroke, 1.24 - arc_stroke) if modern else (1.038, 1.18)
+        first, last = start + angle_inset, end - angle_inset
+        interiors[pos] = arcs[pos] & (radius >= low) & (radius <= high) & (angle >= first) & (angle <= last)
+        cut = (angle - first) / (last - first) if pos == "top" else (last - angle) / (last - first)
+        cut = np.rint(np.clip(cut, 0, 1) * 255).astype(np.uint8)
+        progress[pos] = Image.fromarray(cut).resize(size, Image.Resampling.NEAREST)
     masks = {}
-    for name in members:
-        cutout = _globe_mask(interiors[name])
+    for pos in members:
+        cutout = _globe_mask(interiors[pos])
         shell.paste(empty, (0, 0), cutout)
-        masks[name] = cutout.resize(size, Image.Resampling.BOX)
-    if "life" in members and "shield" in members:
+        masks[pos] = cutout.resize(size, Image.Resampling.BOX)
+    if not modern and "left" in members and "right" in members:
         seam = _globe_mask(inset & (x >= -.012) & (x < .012))
         shell.paste(bezel, (0, 0), seam)
 
-    if relief is not None and ("life" in members or "shield" in members):
+    if relief is not None and ("left" in members or "right" in members):
         ornaments = Image.new("RGBA", (w, h))
         sides = _globe_relief(relief, max(2, round(diameter * .21)))
-        for name, sign in (("life", -1), ("shield", 1)):
-            if name in members:
+        for pos, sign in (("left", -1), ("right", 1)):
+            if pos in members:
                 ornaments.alpha_composite(sides, (round(cx + sign * .915 * r - sides.width / 2),
                                                    round(cy - sides.height / 2)))
-        if "life" in members and "shield" in members:
+        if "left" in members and "right" in members:
             seal = _globe_relief(relief, max(2, round(diameter * .195)))
             ornaments.alpha_composite(seal, (round(cx - seal.width / 2), round(cy + .948 * r - seal.height / 2)))
         shell.alpha_composite(ornaments)
         uncovered = ImageChops.invert(ornaments.getchannel("A").resize(size, Image.Resampling.BOX))
-        for name in masks:
-            if name != "ward":
-                masks[name] = ImageChops.multiply(masks[name], uncovered)
+        for pos in masks.keys() - arcs.keys():
+            masks[pos] = ImageChops.multiply(masks[pos], uncovered)
 
     shell = shell.resize(size, Image.Resampling.LANCZOS)
     # Opaque occupied pixels work with the Windows color key and the X11 shape.
     contour = shell.getchannel("A").point(lambda value: 255 if value >= 128 else 0)
     shell.putalpha(contour)
+    if modern:
+        glass_coverage = Image.new("L", size)
+        for mask in masks.values():
+            glass_coverage = ImageChops.lighter(glass_coverage, mask)
+        interior = glass_coverage.point(lambda value: 255 if value >= 128 else 0)
+        outline = ImageChops.subtract(contour, interior)
+        shell.paste("#000000", (0, 0, width, height), outline)
     if selection:
         edge = ImageChops.subtract(contour, contour.filter(ImageFilter.MinFilter(3)))
         shell.paste(selection, (0, 0, width, height), edge)
     for name in masks:
         masks[name] = ImageChops.multiply(masks[name], contour)
-    ward_progress = None
-    if has_ward:
-        cut = np.clip((angle - (ward_start + 2)) / (ward_end - ward_start - 4), 0, 1)
-        ward_progress = Image.fromarray(np.rint(cut * 255).astype(np.uint8)).resize(size, Image.Resampling.NEAREST)
-    return shell, masks, glass.resize(size, Image.Resampling.BOX), ward_progress
+    return shell, masks, glass.resize(size, Image.Resampling.BOX), progress
 
 
 def resource_globe_liquid(mask, glass, color):

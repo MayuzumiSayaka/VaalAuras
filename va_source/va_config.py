@@ -64,9 +64,9 @@ DEFAULT_RESOURCE_ANCHORS = {
 STAT_NAMES = ("life", "shield", "ward", "mana", "spirit", "rage", "darkness")
 RESOURCE_DISPLAY_MODES = ("Bars", "Globe")
 RESOURCE_GLOBE_SIZE_RANGE = (64, 320)
-RESOURCE_GLOBE_MEMBERS = ("life", "shield", "ward")
+RESOURCE_GLOBE_POSITIONS = {"life": ("left", "right", "top"), "mana": ("left", "right", "top", "bottom")}
 RESOURCE_GLOBE_TRIM = 0.07
-RESOURCE_GLOBE_WARD_HEIGHT = 0.12
+RESOURCE_GLOBE_ARC_HEIGHT = 0.12
 RESOURCE_ORNAMENT_BARS = ("life", "mana")
 RESOURCE_BORDER_GLOW_KEYS = tuple(f"{name}_low_glow" for name in RESOURCE_ORNAMENT_BARS)
 RESOURCE_CONDITIONAL_COLOR_KEYS = (
@@ -357,6 +357,7 @@ DEFAULT_SETTINGS = {
     "show_text": True,
     "resource_display": "Bars",
     "resource_globe_size": 100,
+    "resource_globe_order": list(STAT_NAMES),
     "app_theme": DEFAULT_APP_THEME,
     "skipped_update_version": "",
     "last_manual_update_check": 0.0,
@@ -485,8 +486,19 @@ DEFAULT_SETTINGS = {
 
 def resource_globe_members(settings):
     if settings.get("resource_display") != "Globe":
-        return ()
-    return tuple(name for name in RESOURCE_GLOBE_MEMBERS if settings["bar_visibility"].get(name, True))
+        return {}
+    visibility = settings["bar_visibility"]
+    assigned = iter(settings.get("resource_globe_order", STAT_NAMES))
+    globes = {}
+    for globe, positions in RESOURCE_GLOBE_POSITIONS.items():
+        members = {pos: name for pos, name in zip(positions, assigned) if visibility.get(name, name != "spirit")}
+        if "bottom" in members and len(members) < len(positions):
+            # Only the fourth visible resource occupies the lower arc.
+            slot = next(pos for pos in ("top", "left", "right") if pos not in members)
+            members[slot] = members.pop("bottom")
+        if members:
+            globes[globe] = members
+    return globes
 
 
 def clean_resource_textures(style, name):

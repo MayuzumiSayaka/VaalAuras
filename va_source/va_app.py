@@ -638,6 +638,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if type(value) is int:
                             low, high = RESOURCE_GLOBE_SIZE_RANGE
                             settings[key] = max(low, min(high, value))
+                    elif key == "resource_globe_order":
+                        if (isinstance(value, list) and len(value) == len(STAT_NAMES)
+                                and all(isinstance(name, str) for name in value) and set(value) == set(STAT_NAMES)):
+                            settings[key] = value.copy()
                     elif key == "overlay_alpha":
                         if isinstance(value, dict):
                             for module in OVERLAY_ALPHA_MODULES:
@@ -1622,8 +1626,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         draft_settings = copy.deepcopy(self.settings)
 
         def size_options(name):
-            if name == "life" and draft_settings["resource_display"] == "Globe":
-                return [("Globe diameter", draft_settings, "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE)]
+            if name in resource_globe_members(draft_settings):
+                return [("Globe diameter (both)", draft_settings, "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE)]
             if name in STAT_NAMES:
                 style = draft_settings["bar_styles"][name]
                 return [("Bar height", style, "height", *BAR_HEIGHT_RANGE),
@@ -1701,7 +1705,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                       for key, (group, slot) in ICON_SLOT_GROUPS.items() if
                       group not in CUSTOM_EFFECT_BARS or draft_settings[group]["kind"]}
             if draft_settings["resource_display"] == "Globe":
-                result["life"] = "Resource Globe"
+                result.update(life="Left Resource Globe", mana="Right Resource Globe")
             for slot in draft_settings["skills"]["slots"]:
                 result[f"row:{slot['row']}"] = f"Skill row {slot['row'] + 1}"
                 tag = slot.get("key") or slot.get("name") or slot.get("detect_id") or slot["id"]
@@ -2490,7 +2494,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 globe_members = resource_globe_members(self.settings)
                 resource_values = self._values() if globe_members and not self.overlay_test_mode else None
                 hidden_bars = self._overlay_hidden_bars(resource_values)
-                globe_values = tuple(resource_values[name] for name in globe_members) if resource_values else ()
+                globe_values = (tuple(resource_values[name] for globe in globe_members.values() for name in globe.values())
+                                if resource_values else ())
                 cur_overlay_ver = (
                     self._stats_version, self._skills_version, hidden_bars, globe_values,
                     self._ui_dirty_counter, self.overlay_test_mode, cd_anim, overlay_effects,

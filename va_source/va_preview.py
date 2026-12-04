@@ -561,7 +561,7 @@ class LayoutPreview:
         self._preview_bar_views = {}
         self._preview_skills = {}
         for name, bar in bars.items():
-            minimum = (10, 10) if name == "life" and settings.get("resource_display") == "Globe" else bar_minimum
+            minimum = (10, 10) if settings.get("resource_display") == "Globe" else bar_minimum
             x, y, w, h = scale_rect(bar, minimum)
             rect = x + ox, y + oy, w, h
             selected = not (self._selected_effect_slots or self._selected_skill_elements) and name in self._selected_bars

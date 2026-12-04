@@ -29,6 +29,7 @@ from va_config import (
     BADGE_OPACITY_RANGE,
     BAR_HEIGHT_RANGE,
     RESOURCE_DISPLAY_MODES,
+    RESOURCE_GLOBE_POSITIONS,
     RESOURCE_GLOBE_SIZE_RANGE,
     BAR_LABELS,
     RESOURCE_BORDER_GLOW_KEYS,
@@ -66,7 +67,6 @@ from va_config import (
     OVERFLOW_TEXTURES,
     FILL_TEXTURES,
     OVERFLOW_COLORS,
-    SIDE_ORDER,
     STAT_NAMES,
     TIMER_TEXT_RANGES,
     _read_buff_categories,
@@ -1288,10 +1288,38 @@ class SettingsControls:
             self._settings_changed()
             self._refresh_preview()
 
-        display_picker = self._choice(parent, "Life, shield and ward", display_mode, RESOURCE_DISPLAY_MODES,
+        display_picker = self._choice(parent, "Resource display", display_mode, RESOURCE_DISPLAY_MODES,
                                       set_resource_display)
         globe_controls = tk.Frame(parent, bg=theme.panel)
-        self._slider(globe_controls, "Globe diameter", "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE, 1, " px")
+        self._slider(globe_controls, "Globe diameter (both)", "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE, 1, " px")
+        assignments = [tk.StringVar() for _ in STAT_NAMES]
+        resources = {BAR_LABELS[name]: name for name in STAT_NAMES}
+
+        def sync_assignments(order):
+            for name, control in zip(order, assignments):
+                control.set(BAR_LABELS[name])
+
+        def swap_assignment(index):
+            order = self.settings["resource_globe_order"].copy()
+            other = order.index(resources[assignments[index].get()])
+            order[index], order[other] = order[other], order[index]
+            self.settings["resource_globe_order"] = order
+            sync_assignments(order)
+            self._render_bar_controls()
+            self._settings_changed()
+            self._refresh_preview()
+
+        index = 0
+        for side, positions in zip(("Left globe", "Right globe"), RESOURCE_GLOBE_POSITIONS.values()):
+            self._section_label(globe_controls, side)
+            for position in positions:
+                self._choice(globe_controls, position.title(), assignments[index], tuple(resources),
+                             lambda i=index: swap_assignment(i))
+                index += 1
+        self._label(globe_controls, "Lower arc requires four enabled resources.",
+                    theme.muted, 8).pack(anchor="w", fill="x", pady=(2, 4))
+        self._layout_controls["resource_globe_order"] = sync_assignments
+        sync_assignments(self.settings["resource_globe_order"])
         self._layout_controls["resource_display"] = sync_resource_display
         sync_resource_display(display_mode.get())
         self.bar_name = tk.StringVar()
@@ -3367,13 +3395,18 @@ class SettingsControls:
         columns.pack(fill="x")
         bars, _, _, _, _ = self._layout_geometry()
         for col, (side, title) in enumerate((("left", "LEFT STACK"), ("right", "RIGHT STACK"))):
-            globe = side == "left" and self.settings["resource_display"] == "Globe"
+            globe = self.settings["resource_display"] == "Globe"
             panel = tk.Frame(columns, bg=theme.panel_2, highlightbackground=theme.line, highlightthickness=1)
             panel.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 7, 0))
             columns.columnconfigure(col, weight=1)
-            self._label(panel, "RESOURCE GLOBE" if globe else title, theme.muted, 7, True,
+            self._label(panel, f"{side.upper()} GLOBE" if globe else title, theme.muted, 7, True,
                         bg=theme.panel_2).pack(anchor="w", padx=8, pady=(6, 3))
-            order = SIDE_ORDER[side] if globe else self._bar_control_order(side, bars)
+            if globe:
+                groups = tuple(RESOURCE_GLOBE_POSITIONS.values())
+                order = self.settings["resource_globe_order"]
+                order = order[:len(groups[0])] if side == "left" else order[len(groups[0]):]
+            else:
+                order = self._bar_control_order(side, bars)
             visible = [name for name in order if name in bars]
             for name in order:
                 row = tk.Frame(panel, bg=theme.panel_2)
