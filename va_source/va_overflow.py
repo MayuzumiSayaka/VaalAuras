@@ -7,7 +7,7 @@ from PIL import Image, ImageColor, ImageDraw
 
 
 OVERFLOW_FLOW_FRAMES = 120
-GLOBE_FLOW_FRAMES = 2 * OVERFLOW_FLOW_FRAMES
+GLOBE_FLOW_FRAMES = 4 * OVERFLOW_FLOW_FRAMES
 
 
 @lru_cache(maxsize=16)
@@ -148,4 +148,4 @@ def resource_globe_flow(width, height, resource, frame):
         # Smooth ink blooms ebb and merge in the Darkness fill.
         billow = np.cos(3.4 * x + 4.2 * y + phase) * np.sin(3.9 * x - 4.8 * y - phase)
         texture = .7 * billow + .3 * np.cos(5.8 * x + 1.9 * y + .8 * np.sin(2.5 * y - phase) + phase)
-    return Image.fromarray(np.rint(128 + 58 * texture).astype(np.uint8))
+    return Image.fromarray(np.rint(238 + 13 * texture).astype(np.uint8))

@@ -200,9 +200,8 @@ def resource_globe_art(width, height, theme, background, members, selection=None
 
 def resource_globe_liquid(mask, glass, color):
     rgb = ImageColor.getrgb(color)
-    highlight = tuple(round(value * .28 + 177) for value in rgb)
-    deep = tuple(round(value * .18) for value in rgb)
-    liquid = ImageOps.colorize(glass, deep, highlight, mid=rgb).convert("RGBA")
+    deep = tuple(round(value * .50) for value in rgb)
+    liquid = ImageOps.colorize(glass, deep, rgb).convert("RGBA")
     liquid.putalpha(mask)
     return liquid
 

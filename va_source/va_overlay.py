@@ -84,6 +84,7 @@ _SWIPE_CACHE_MAX = CD_SWIPE_STEPS * 4
 _ICON_CACHE_MAX = 256
 _GLOW_CACHE_MAX = CD_GLOW_FRAMES * 4
 _CD_FONT_CACHE_MAX = 64
+_GLOBE_PULSE_FRAMES = 80
 
 
 def _tk_master(widget):
@@ -445,9 +446,8 @@ def _update_resource_globe(canvas, info, values, settings):
         current, maximum = value = values.get(name, (None, None))
         ratio = _resource_ratio(*value)
         frac = min(1.0, ratio)
-        color_key = _resource_fill_key(settings, name, current, maximum, frac)
-        color = settings["colors"][color_key]
-        pulse = color_key != name
+        color = settings["colors"][name]
+        pulse = _resource_fill_key(settings, name, current, maximum, frac) != name
         overflow = min(1.0, 2 * (ratio - 1)) if name in OVERFLOW_COLORS and ratio > 1 else 0.0
         overflow_color = _resource_overflow_color(settings, name) if overflow else None
         style = settings["bar_styles"][name]
@@ -501,17 +501,16 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False):
     tile_height = min(height, 40)
     tile_width = max(1, round(width * tile_height / height))
     if material == "Resource Flow":
-        texture = resource_globe_flow(tile_width, tile_height, name, frame)
-        shading = texture.resize(mask.size, Image.Resampling.BILINEAR).convert("RGB")
-        liquid = ImageChops.soft_light(solid.convert("RGB"), shading)
-        liquid.putalpha(mask)
-        return liquid
-    phase = frame % OVERFLOW_FLOW_FRAMES if material != "Still Flow" else None
-    if overflow and name == "mana" and phase is not None:
-        phase = -phase % OVERFLOW_FLOW_FRAMES
-    texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase,
-                                     orb=None if overflow else material)
-    liquid = Image.blend(solid, texture.resize(mask.size, Image.Resampling.BILINEAR), .62)
+        shading = resource_globe_flow(tile_width, tile_height, name, frame)
+    else:
+        phase = frame // 2 % OVERFLOW_FLOW_FRAMES if material != "Still Flow" else None
+        if overflow and name == "mana" and phase is not None:
+            phase = -phase % OVERFLOW_FLOW_FRAMES
+        texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase,
+                                         orb=None if overflow else material)
+        shading = texture.convert("L").point(lambda value: 222 + value * 33 // 255)
+    shading = shading.resize(mask.size, Image.Resampling.BILINEAR).convert("RGB")
+    liquid = ImageChops.multiply(solid.convert("RGB"), shading)
     liquid.putalpha(mask)
     return liquid
 
@@ -531,7 +530,7 @@ def _paint_resource_globe(canvas, info, frame):
                 continue
             liquid = _globe_fill_layer(info, name, tint, texture, frame, overflow=overflow)
             if pulsing and not overflow:
-                liquid = liquid.point(_globe_pulse_lut(frame % (OVERFLOW_FLOW_FRAMES // 3)))
+                liquid = liquid.point(_globe_pulse_lut(frame % _GLOBE_PULSE_FRAMES))
             if progress := info["sweeps"].get(name):
                 if level < 255:
                     liquid = liquid.copy()
@@ -543,18 +542,15 @@ def _paint_resource_globe(canvas, info, frame):
             top = depth - round(depth * level / height)
             if top < depth:
                 image.alpha_composite(liquid.crop((0, top, width, depth)), (x, y + top))
-                if 0 < level < height:
-                    surface = mask.crop((0, top, width, top + 1)).point(lambda alpha: alpha // 3)
-                    image.paste("#fff2df", (x, y + top, x + width, y + top + 1), surface)
     info["photo"].paste(image)
     if hasattr(canvas, "invalidate_photo"):
         canvas.invalidate_photo(info["photo"])
 
 
-@lru_cache(maxsize=40)
+@lru_cache(maxsize=_GLOBE_PULSE_FRAMES)
 def _globe_pulse_lut(frame):
-    strength = .60 * (.5 - .5 * math.cos(math.tau * frame / (OVERFLOW_FLOW_FRAMES // 3)))
-    channel = tuple(round(value + (255 - value) * strength) for value in range(256))
+    strength = .89 + .11 * math.cos(math.tau * frame / _GLOBE_PULSE_FRAMES)
+    channel = tuple(round(value * strength) for value in range(256))
     return channel * 3 + tuple(range(256))
 
 
