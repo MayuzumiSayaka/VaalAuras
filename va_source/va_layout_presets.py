@@ -245,6 +245,7 @@ def clean_module_configs(raw) -> dict:
                     base = deepcopy(DEFAULT_SETTINGS["bar_styles"][name])
                     base.pop("overflow_color", None)
                     base.pop("overflow_texture", None)
+                    base.pop("globe_overflow_texture", None)
                     base.pop("fill_texture", None)
                     base.update(clean_resource_textures(style, name))
                     if style.get("border") in ("Rounded", "Square"):

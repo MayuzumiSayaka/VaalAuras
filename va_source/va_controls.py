@@ -32,6 +32,7 @@ from va_config import (
     RESOURCE_GLOBE_POSITIONS,
     RESOURCE_GLOBE_SIZE_RANGE,
     RESOURCE_GLOBE_TEXTURES,
+    GLOBE_OVERFLOW_TEXTURES,
     resource_globe_members,
     BAR_LABELS,
     RESOURCE_BORDER_GLOW_KEYS,
@@ -1281,6 +1282,7 @@ class SettingsControls:
                 globe_controls.pack(fill="x", after=display_picker.master)
             else:
                 globe_controls.pack_forget()
+            self._sync_bar_editor()
 
         def set_resource_display():
             value = display_mode.get()
@@ -1298,6 +1300,7 @@ class SettingsControls:
 
         def set_globe_texture():
             self.settings["resource_globe_texture"] = globe_texture.get()
+            self._sync_bar_editor()
             self._appearance_changed()
             self._refresh_preview()
 
@@ -1327,12 +1330,9 @@ class SettingsControls:
                 self._choice(globe_controls, position.title(), assignments[index], tuple(resources),
                              lambda i=index: swap_assignment(i))
                 index += 1
-        self._label(globe_controls, "Lower arc requires four enabled resources.",
-                    theme.muted, 8).pack(anchor="w", fill="x", pady=(2, 4))
         self._layout_controls["resource_globe_order"] = sync_assignments
         sync_assignments(self.settings["resource_globe_order"])
         self._layout_controls["resource_display"] = sync_resource_display
-        sync_resource_display(display_mode.get())
         self.bar_name = tk.StringVar()
         self.bar_border = tk.StringVar()
         self.bar_height = tk.StringVar()
@@ -1343,8 +1343,8 @@ class SettingsControls:
         self.bar_text_alignment = tk.StringVar()
         self.bar_keep_width = tk.StringVar()
         self._choice(parent, "Bar", self.bar_name, tuple(BAR_LABELS.values()), self._select_bar_from_menu)
-        self._choice(parent, "Border", self.bar_border, ("Rounded", "Square"),
-                     lambda: self._apply_bar_style("border", self.bar_border.get()))
+        border_picker = self._choice(parent, "Border", self.bar_border, ("Rounded", "Square"),
+                                     lambda: self._apply_bar_style("border", self.bar_border.get()))
         height_row = self._field(parent, "Height (px)")
         height_picker = self._spinbox(height_row, self.bar_height, *BAR_HEIGHT_RANGE, 1,
                                       command=self._commit_bar_height)
@@ -1363,34 +1363,40 @@ class SettingsControls:
         self._choice(parent, "Font size", self.bar_font_size, ("Auto", *range(8, 37)), self._commit_bar_font_size)
         self._choice(parent, "Text format", self.bar_text_format, BAR_TEXT_FORMATS,
                      lambda: self._apply_bar_style("text_format", self.bar_text_format.get()))
-        self._choice(parent, "Text alignment", self.bar_text_alignment, tuple(BAR_TEXT_ANCHORS),
-                     lambda: self._apply_bar_style("text_alignment", self.bar_text_alignment.get()))
+        alignment_picker = self._choice(parent, "Text alignment", self.bar_text_alignment, tuple(BAR_TEXT_ANCHORS),
+                                        lambda: self._apply_bar_style("text_alignment", self.bar_text_alignment.get()))
         color_row = self._field(parent, "Fill color")
         self.bar_color = self._button(color_row, "", lambda: self._pick_color(self._bar_editor_selection()[-1]),
                                       compact=True)
         self.bar_color.pack(side="right")
         self.bar_fill_texture = tk.StringVar()
-        self.bar_fill_texture_row = self._choice(
+        self.bar_fill_texture_picker = self._choice(
             parent, "Fill texture", self.bar_fill_texture, FILL_TEXTURES,
             lambda: self._apply_bar_style("fill_texture", self.bar_fill_texture.get()),
-        ).master
+        )
         self.bar_overflow_controls = tk.Frame(parent, bg=theme.panel)
         overflow_row = self._field(self.bar_overflow_controls, "Overflow color")
         self.bar_overflow_color = self._button(overflow_row, "", self._pick_overflow_color, compact=True)
         self.bar_overflow_color.pack(side="right")
         self._button(overflow_row, "Reset", self._reset_overflow_color, compact=True).pack(side="right", padx=(0, 5))
         self.bar_overflow_texture = tk.StringVar()
-        self._choice(self.bar_overflow_controls, "Overflow texture", self.bar_overflow_texture, OVERFLOW_TEXTURES,
-                     self._commit_overflow_texture)
+        self.bar_overflow_picker = self._choice(
+            self.bar_overflow_controls, "Overflow texture", self.bar_overflow_texture, OVERFLOW_TEXTURES,
+            self._commit_overflow_texture,
+        )
         self.bar_preview_overflow = tk.BooleanVar(value=False)
         self._themed_checkbox(self.bar_overflow_controls, "Preview overflow", self.bar_preview_overflow,
                               self._refresh_preview).pack(fill="x", pady=2)
-        tk.Checkbutton(parent, text="Keep width when snapping", variable=self.bar_keep_width,
-                       onvalue="1", offvalue="0", tristatevalue=MIXED_VALUE, command=self._set_keep_bar_width,
-                       bg=theme.panel, fg=theme.text, selectcolor=theme.panel_2, activebackground=theme.panel,
-                       activeforeground=theme.accent_hi, font=("Segoe UI", 9), bd=0,
-                       highlightthickness=0, cursor="hand2", anchor="w").pack(fill="x", pady=2)
-        self._sync_bar_editor()
+        keep_width = tk.Checkbutton(parent, text="Keep width when snapping", variable=self.bar_keep_width,
+                                    onvalue="1", offvalue="0", tristatevalue=MIXED_VALUE,
+                                    command=self._set_keep_bar_width, bg=theme.panel, fg=theme.text,
+                                    selectcolor=theme.panel_2, activebackground=theme.panel,
+                                    activeforeground=theme.accent_hi, font=("Segoe UI", 9), bd=0,
+                                    highlightthickness=0, cursor="hand2", anchor="w")
+        keep_width.pack(fill="x", pady=2)
+        self._bar_only_controls = ((border_picker, "readonly"), (alignment_picker, "readonly"),
+                                   (height_picker, "normal"), (width_picker, "normal"), (keep_width, "normal"))
+        sync_resource_display(display_mode.get())
         self._check(parent, "Show resource values", "show_text")
         self._slider(parent, "Low life threshold", "low_life", 0.05, 0.95, 0.05, "%")
         self._slider(parent, "Low mana threshold", "low_mana", 0.05, 0.95, 0.05, "%")
@@ -1522,6 +1528,12 @@ class SettingsControls:
         self._apply_bar_style("size", 0 if size == "Auto" else int(size))
 
     def _sync_bar_editor(self):
+        globe = self.settings["resource_display"] == "Globe"
+        for control, bar_state in self._bar_only_controls:
+            control.configure(state="disabled" if globe else bar_state)
+        self.bar_fill_texture_picker.configure(
+            state="disabled" if globe and self.settings["resource_globe_texture"] == "Resource Flow" else "readonly"
+        )
         names = self._bar_editor_selection()
         self._inspected_bar = names[-1]
         self.bar_name.set(BAR_LABELS[names[0]] if len(names) == 1 else f"{len(names)} selected")
@@ -1535,8 +1547,9 @@ class SettingsControls:
         self.bar_text_alignment.set(self._bar_style_value("text_alignment"))
         self.bar_fill_texture.set(self._bar_style_value("fill_texture"))
         if all(name in OVERFLOW_COLORS for name in names):
-            self.bar_overflow_controls.pack(fill="x", after=self.bar_fill_texture_row)
-            self.bar_overflow_texture.set(self._bar_style_value("overflow_texture"))
+            self.bar_overflow_controls.pack(fill="x", after=self.bar_fill_texture_picker.master)
+            self.bar_overflow_picker.configure(values=GLOBE_OVERFLOW_TEXTURES if globe else OVERFLOW_TEXTURES)
+            self.bar_overflow_texture.set(self._bar_style_value(self._overflow_texture_field()))
         else:
             self.bar_overflow_controls.pack_forget()
             self.bar_preview_overflow.set(False)
@@ -1575,13 +1588,17 @@ class SettingsControls:
         self._update_overflow_swatch()
         self._refresh_preview()
 
+    def _overflow_texture_field(self):
+        return "globe_overflow_texture" if self.settings["resource_display"] == "Globe" else "overflow_texture"
+
     def _commit_overflow_texture(self):
         self.bar_preview_overflow.set(True)
         texture = self.bar_overflow_texture.get()
-        if texture == self._bar_style_value("overflow_texture"):
+        field = self._overflow_texture_field()
+        if texture == self._bar_style_value(field):
             self._refresh_preview()
         else:
-            self._apply_bar_style("overflow_texture", texture)
+            self._apply_bar_style(field, texture)
 
     def _pick_overflow_color(self):
         names = self._bar_editor_selection()

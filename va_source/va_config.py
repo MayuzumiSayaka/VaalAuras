@@ -104,6 +104,8 @@ BAR_TEXT_ANCHORS = {"Left": "w", "Middle": "center", "Right": "e"}
 OVERFLOW_COLORS = {"life": "#cb170f", "mana": "#00b0ff"}
 OVERFLOW_TEXTURES = ("Solid", "Still Flow", "Flowing")
 DEFAULT_OVERFLOW_TEXTURE = "Flowing"
+DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Rising Ridges"
+GLOBE_OVERFLOW_TEXTURES = (DEFAULT_GLOBE_OVERFLOW_TEXTURE, *OVERFLOW_TEXTURES)
 DEFAULT_FILL_TEXTURES = {"life": "Currents", "shield": "Filaments", "mana": "Nebula"}
 FILL_TEXTURES = ("Solid", *DEFAULT_FILL_TEXTURES.values())
 BAR_STYLE = {"border": "Square", "font": "Segoe UI", "size": 0, "fixed_width": 0}
@@ -408,7 +410,8 @@ DEFAULT_SETTINGS = {
         name: dict(BAR_STYLE, height=BAR_HEIGHTS[name], text_format="Values",
                    fill_texture=DEFAULT_FILL_TEXTURES.get(name, "Solid"),
                    text_alignment="Right" if name in SIDE_ORDER["left"] else "Left",
-                   **({"overflow_color": OVERFLOW_COLORS[name], "overflow_texture": DEFAULT_OVERFLOW_TEXTURE}
+                   **({"overflow_color": OVERFLOW_COLORS[name], "overflow_texture": DEFAULT_OVERFLOW_TEXTURE,
+                       "globe_overflow_texture": DEFAULT_GLOBE_OVERFLOW_TEXTURE}
                       if name in OVERFLOW_COLORS else {}))
         for name in STAT_NAMES
     },
@@ -524,6 +527,9 @@ def clean_resource_textures(style, name):
         texture = "Still Flow"
     if texture in OVERFLOW_TEXTURES:
         result["overflow_texture"] = texture
+    globe_texture = style.get("globe_overflow_texture")
+    if globe_texture in GLOBE_OVERFLOW_TEXTURES:
+        result["globe_overflow_texture"] = globe_texture
     return result
 
 

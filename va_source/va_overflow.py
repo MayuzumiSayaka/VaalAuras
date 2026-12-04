@@ -114,6 +114,14 @@ def _globe_flow_coordinates(width, height):
     return x, y
 
 
+@lru_cache(maxsize=24)
+def globe_overflow_ridges(width, height):
+    x, y = _globe_flow_coordinates(width, height)
+    diagonal = 7 * x - 12 * y + 2.8 * np.abs(x)
+    ridges = np.exp(-(np.sin(diagonal) / .32) ** 2)
+    return Image.fromarray(np.rint(132 + 121 * ridges).astype(np.uint8))
+
+
 @lru_cache(maxsize=168)
 def resource_globe_flow(width, height, resource, frame):
     """Shade a stable, resource-specific pattern with a slow moving current."""
