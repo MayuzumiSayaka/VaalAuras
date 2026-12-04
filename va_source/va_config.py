@@ -88,7 +88,7 @@ BAR_LABELS = {
 }
 BAR_COLORS = {
     "life": "#d34f49", "shield": "#55a9ed", "ward": "#a58bd2",
-    "mana": "#536fe0", "spirit": "#9a9baa", "rage": "#e6a34a", "darkness": "#8952a7",
+    "mana": "#00b0ff", "spirit": "#9a9baa", "rage": "#e6a34a", "darkness": "#8952a7",
 }
 
 BAR_W = 250
@@ -106,11 +106,12 @@ OVERFLOW_TEXTURES = ("Solid", "Still Flow", "Flowing")
 DEFAULT_OVERFLOW_TEXTURE = "Flowing"
 DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Surging"
 GLOBE_OVERFLOW_TEXTURES = (DEFAULT_GLOBE_OVERFLOW_TEXTURE, *OVERFLOW_TEXTURES)
+MANA_ENERGY_TEXTURE = "Inner Energy"
 DEFAULT_FILL_TEXTURES = {
-    "life": "Currents", "shield": "Filaments", "ward": "Filaments", "mana": "Nebula",
+    "life": "Currents", "shield": "Filaments", "ward": "Filaments", "mana": MANA_ENERGY_TEXTURE,
     "spirit": "Filaments", "rage": "Filaments", "darkness": "Filaments",
 }
-FILL_TEXTURES = ("Solid", *dict.fromkeys(DEFAULT_FILL_TEXTURES.values()))
+FILL_TEXTURES = ("Solid", "Currents", "Filaments", "Nebula", MANA_ENERGY_TEXTURE)
 BAR_STYLE = {"border": "Square", "font": "Segoe UI", "size": 0, "fixed_width": 0}
 MIXED_VALUE = "Mixed"
 SAMPLE_VALUES = {

@@ -1206,7 +1206,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         bounds = [_group_rect(group.values()) for group in clusters]
         scale = min((width / 2 - 24) / max(w for _, _, w, _ in bounds),
                     (height - 36) / max(h for _, _, _, h in bounds))
-        values = {**SAMPLE_VALUES, "life": (2900, 2450), "mana": (686, 580)}
+        values = {**SAMPLE_VALUES, "life": (2900, 2450), "mana": (530, 580)}
         views = {}
         for index, (cluster, (left, top, sw, sh)) in enumerate(zip(clusters, bounds)):
             ox = (index + .5) * width / 2 - (left + sw / 2) * scale

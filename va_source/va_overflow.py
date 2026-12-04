@@ -4,6 +4,7 @@ from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw
+from va_config import MANA_ENERGY_TEXTURE
 
 
 OVERFLOW_FLOW_FRAMES = 120
@@ -30,30 +31,46 @@ def _flow_tile(height, color, frame, resource):
     return tile.resize((width, height), Image.Resampling.LANCZOS)
 
 
-def _liquid_pixels(x, depth, phase, color, resource):
+def _tinted_liquid(body, sheen, color):
     rgb = np.asarray(ImageColor.getrgb(color), dtype=np.float32)
-    rim = np.exp(-((depth - .012) / .032) ** 2)
-    if resource == "mana":
-        bend = .9 * np.sin(2 * x + 3 * depth) + .45 * np.sin(3 * x - 5 * depth + phase)
-        cloud = (.5 + .5 * np.cos(2 * x - 5 * depth + 1.4 * bend)) ** 1.6
-        path = 3 * x + 8 * depth + 1.8 * bend
-        light = np.exp(-(np.sin(path) / .19) ** 2) * (.22 + .78 * cloud)
-        sparks = np.maximum(0, np.cos(13 * x - 23 * depth + phase)) ** 16
-        sparks *= np.maximum(0, np.cos(7 * x + 29 * depth)) ** 12
-        body = .27 + .66 * cloud + .21 * np.exp(-(np.sin(path) / .53) ** 2)
-        sheen = .14 * rim + .15 * cloud ** 2 + .54 * light + .57 * sparks
-    else:
-        # Broad red streams carry narrow, broken reflections along the surface.
-        fold = .65 * np.sin(x + 2.4 * depth) + .22 * np.sin(3 * x - 4.8 * depth + phase)
-        stream = (.5 + .5 * np.cos(2 * x - 8 * depth + fold)) ** 1.65
-        marbling = .5 + .5 * np.cos(5 * x + 13 * depth + 1.8 * fold)
-        band = .16 + .045 * np.sin(x) + .035 * np.sin(2 * x - phase)
-        reflection = np.exp(-((depth - band) / .042) ** 2)
-        body = .30 + .59 * stream + .21 * marbling + .14 * rim
-        sheen = (.15 + .13 * stream) * rim + (.05 + .19 * stream) * reflection
     pigment = body[..., None] * rgb
     pigment += (255 - pigment) * np.clip(sheen, 0, .86)[..., None]
     return np.clip(pigment + .5, 0, 255).astype(np.uint8)
+
+
+def _mana_energy_pixels(x, depth, phase, color):
+    rim = np.exp(-((depth - .012) / .032) ** 2)
+    bend = .9 * np.sin(2 * x + 3 * depth) + .45 * np.sin(3 * x - 5 * depth + phase)
+    cloud = (.5 + .5 * np.cos(2 * x - 5 * depth + 1.4 * bend)) ** 1.6
+    path = 3 * x + 8 * depth + 1.8 * bend
+    light = np.exp(-(np.sin(path) / .19) ** 2) * (.22 + .78 * cloud)
+    sparks = np.maximum(0, np.cos(13 * x - 23 * depth + phase)) ** 16
+    sparks *= np.maximum(0, np.cos(7 * x + 29 * depth)) ** 12
+    body = .27 + .66 * cloud + .21 * np.exp(-(np.sin(path) / .53) ** 2)
+    sheen = .14 * rim + .15 * cloud ** 2 + .54 * light + .57 * sparks
+    return _tinted_liquid(body, sheen, color)
+
+
+def _liquid_pixels(x, depth, phase, color, resource):
+    rim = np.exp(-((depth - .012) / .032) ** 2)
+    if resource == "mana":
+        cloud = (.5 + .5 * np.cos(2 * x - 5 * depth + .85 * np.sin(3 * x + 3 * depth))) ** 1.5
+        glow = np.exp(-((depth - .23 - .09 * np.sin(2 * x - phase)) / .33) ** 2)
+        return _tinted_liquid(.44 + .53 * cloud + .24 * glow, .38 * rim + .20 * cloud * glow, color)
+
+    # Reflections flash along folded facets while the pigment pools between them.
+    u = x + .32 * np.sin(2 * x - 5 * depth) + .21 * np.sin(5 * x + 9 * depth - phase)
+    v = depth + .12 * np.sin(3 * x - 4 * depth + phase) + .08 * np.sin(5 * x + 5 * depth)
+    broad = 3 * u - 11 * v + 1.15 * np.sin(2 * u + 8 * v)
+    fine = 7 * u + 18 * v + .95 * np.sin(4 * u - 12 * v)
+    slope = .68 * np.cos(broad) + .35 * np.cos(fine) + .16 * np.cos(13 * u - 28 * v)
+    cross = .64 * np.sin(4 * u + 13 * v) + .32 * np.sin(fine - 2 * u)
+    folds = .5 + .5 * np.sin(broad)
+    ridges = np.exp(-((slope - .53) / .16) ** 2 - ((cross - .18) / .48) ** 2)
+    gleam = np.exp(-((slope + .22) / .32) ** 2 - ((cross + .46) / .38) ** 2)
+    body = .29 + .61 * folds + .18 * (.5 + .5 * np.sin(fine))
+    sheen = .68 * ridges + .31 * gleam * folds + .17 * folds * rim
+    return _tinted_liquid(body, sheen, color)
 
 
 @lru_cache(maxsize=96)
@@ -71,6 +88,10 @@ def _orb_tile(height, color, frame, material):
     width, x, y = _flow_coordinates(height)
     phase = frame * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
     x = x - phase
+    if material == MANA_ENERGY_TEXTURE:
+        depth = y - .045 - .016 * np.sin(2 * x)
+        tile = Image.fromarray(_mana_energy_pixels(x, depth, -phase, color))
+        return tile.resize((width, height), Image.Resampling.LANCZOS)
     shear = 0.68 * np.sin(2 * x + 4.1 * y + phase) + 0.27 * np.sin(5 * x - 7 * y)
     stream = np.sin(3 * x + 5.8 * y + shear * 1.9)
     grain = np.sin(11 * x - 17 * y + 2.8 * shear) * np.sin(7 * x + 21 * y)
@@ -122,6 +143,14 @@ def _globe_flow_coordinates(width, height):
     x = np.linspace(-1, 1, width, dtype=np.float32)[None, :]
     y = np.linspace(-1, 1, height, dtype=np.float32)[:, None]
     return x, y
+
+
+@lru_cache(maxsize=96)
+def globe_mana_energy(width, height, top, color, frame):
+    x, y = _globe_flow_coordinates(width, height)
+    phase = frame * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
+    depth = ((y + 1) * (height - 1) / 2 + .5 - top) / height
+    return Image.fromarray(_mana_energy_pixels(-np.pi * x + phase, depth * 1.45, phase, color))
 
 
 @lru_cache(maxsize=96)
