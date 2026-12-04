@@ -112,7 +112,7 @@ from va_hud_layout import (
     _editable_layout, _free_hud_position, _migrate_effect_row_order, _move_center_gap,
     _move_layout_origin, _set_effect_geometry, divinity_wing_layout, migrate_skill_row_anchors,
 )
-from va_layout_anchors import clean_anchors
+from va_layout_anchors import _group_rect, clean_anchors
 from va_layout_editor import LayoutEditor
 from va_layout_presets import (
     LAYOUT_SLOTS, apply_layout, clean_layout_name, clean_module_configs, default_layout, layout_slot_label, layout_snapshot,
@@ -1113,14 +1113,16 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         win.title("Resource display")
         win.resizable(False, False)
         build_ornament_rail(win, theme).pack(fill="x")
-        body = tk.Frame(win, bg=theme.panel, padx=20, pady=16)
+        body = tk.Frame(win, bg=theme.panel, padx=24, pady=20)
         body.pack(fill="both", expand=True)
         tk.Label(body, text="Choose your resource display", bg=theme.panel, fg=theme.text,
-                 font=(theme.title_font, 20, "bold")).pack(anchor="w")
-        self._label(body, "Choose how Life, Mana, and other resources appear on your overlay.",
-                    theme.muted).pack(anchor="w", pady=(2, 14))
+                 font=(theme.title_font, 23, "bold")).pack()
+        self._label(body, "Pick how Life, Mana, and other resources appear on your overlay.",
+                    theme.muted).pack(pady=(4, 20))
         cards = tk.Frame(body, bg=theme.panel)
         cards.pack(fill="x")
+        for column in range(2):
+            cards.columnconfigure(column, weight=1, uniform="resource_layout")
 
         previews = []
         animation_job = None
@@ -1135,27 +1137,32 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._update_check_job = self.root.after(3500, lambda: self._check_for_updates_async(manual=False))
 
         for column, (mode, title, description) in enumerate((
-            ("Globe", "Globes", "Two round displays group your resources."),
-            ("Bars", "Bars", "Each resource gets its own horizontal bar."),
+            ("Globe", "Globes", "Group your resources into two globes."),
+            ("Bars", "Bars", "Show each resource in its own bar."),
         )):
             layout = default_layout(mode)
             card = tk.Frame(cards, bg=theme.panel_2, highlightthickness=1, highlightbackground=theme.panel_border)
-            card.grid(row=0, column=column, padx=(0, 10) if column == 0 else 0, sticky="nsew")
-            build_panel_sheen(card, theme).pack(fill="x")
-            preview = tk.Canvas(card, width=274, height=126, bg=theme.ink, highlightthickness=0, takefocus=False)
-            preview.pack(fill="x", padx=8, pady=(8, 0))
+            card.grid(row=0, column=column, padx=(0, 7) if column == 0 else (7, 0), sticky="nsew")
+            sheen = build_panel_sheen(card, theme)
+            sheen.configure(width=1)
+            sheen.pack(fill="x")
+            preview = tk.Canvas(card, width=296, height=150, bg=theme.ink, highlightthickness=0, takefocus=False)
+            preview.pack(padx=10, pady=(10, 0))
             previews.append((preview, self._resource_layout_preview(preview, layout, theme)))
-            details = tk.Frame(card, bg=theme.panel_2, padx=11, pady=10)
+            details = tk.Frame(card, bg=theme.panel_2, padx=20, pady=14)
             details.pack(fill="both", expand=True)
-            self._label(details, title, theme.accent_hi, 13, True).pack(anchor="w")
-            self._label(details, description, theme.muted, 9).pack(anchor="w", pady=(1, 10))
-            button = self._button(details, f"Use {title.lower()}", lambda choice=layout: finish(choice), primary=True)
+            tk.Label(details, text=title, bg=theme.panel_2, fg=theme.text,
+                     font=(theme.title_font, 17, "bold")).pack()
+            self._label(details, description, theme.muted, 9).pack(pady=(3, 14))
+            button = self._button(details, f"Use {title.lower()}", lambda choice=layout: finish(choice))
             button.pack(fill="x")
             button.bind("<Return>", lambda _, target=button: target.invoke())
             preview.configure(cursor="hand2")
             preview.bind("<Button-1>", lambda _, target=button: target.invoke())
+            preview.bind("<Enter>", lambda _, frame=card: frame.configure(highlightbackground=theme.accent))
+            preview.bind("<Leave>", lambda _, frame=card: frame.configure(highlightbackground=theme.panel_border))
 
-        self._label(body, "You can switch later from Layouts in Edit Mode.", theme.muted, 9).pack(anchor="w", pady=(12, 0))
+        self._label(body, "You can switch later from Layouts in Edit Mode.", theme.muted, 9).pack(pady=(16, 0))
         win.protocol("WM_DELETE_WINDOW", finish)
         win.bind("<Escape>", lambda _: finish())
         win.update_idletasks()
@@ -1164,8 +1171,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         win.geometry(f"{x:+d}{y:+d}")
         self._style_windows_title_bar(win)
         win.deiconify()
+        win.update_idletasks()
+        win.lift()
         win.grab_set()
-        button.focus_set()
+        win.focus_set()
 
         def animate():
             nonlocal animation_job
@@ -1184,24 +1193,30 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if theme.name == "Modern" and ImageTk is not None:
             canvas.backdrop = ImageTk.PhotoImage(render_modern_canvas_backdrop(theme, width, height), master=canvas)
             canvas.create_image(0, 0, image=canvas.backdrop, anchor="nw")
-        for x in range(width // 2 % 16, width, 16):
-            canvas.create_line(x, 0, x, height, fill=theme.grid_dim)
-        for y in range(height // 2 % 16, height, 16):
-            canvas.create_line(0, y, width, y, fill=theme.grid_dim)
+        inset, corner = 7, 8
+        left, right, top, bottom = inset, width - inset - 1, inset, height - inset - 1
+        canvas.create_polygon(left + corner, top, right - corner, top, right, top + corner,
+                              right, bottom - corner, right - corner, bottom, left + corner, bottom,
+                              left, bottom - corner, left, top + corner, fill="", outline=theme.grid_dim)
+        canvas.create_line(width // 2, 23, width // 2, height - 23, fill=theme.grid_dim)
 
         bars = _editable_layout(settings)[0]
-        left = min(rect[0] for rect in bars.values())
-        right = max(x + w for x, _, w, _ in bars.values())
-        top = min(rect[1] for rect in bars.values())
-        bottom = max(y + h for _, y, _, h in bars.values())
-        scale = min((width - 24) / (right - left), (height - 24) / (bottom - top))
-        ox, oy = (width - (left + right) * scale) / 2, (height - (top + bottom) * scale) / 2
-        values = {**SAMPLE_VALUES, "life": (2800, 2450)}
+        clusters = ({}, {})
+        for name, rect in bars.items():
+            x, _, w, _ = rect
+            clusters[int(x + w / 2 >= 0)][name] = rect
+        bounds = [_group_rect(group.values()) for group in clusters]
+        scale = min((width / 2 - 24) / max(w for _, _, w, _ in bounds),
+                    (height - 36) / max(h for _, _, _, h in bounds))
+        values = {**SAMPLE_VALUES, "life": (2900, 2450), "mana": (686, 580)}
         views = {}
-        for name, (x, y, w, h) in bars.items():
-            rect = round(ox + x * scale), round(oy + y * scale), round(w * scale), round(h * scale)
-            views[name] = _create_resource_bar(canvas, name, rect, settings, scale, scale)
-            _update_resource_bar(canvas, name, views[name], values, settings)
+        for index, (cluster, (left, top, sw, sh)) in enumerate(zip(clusters, bounds)):
+            ox = (index + .5) * width / 2 - (left + sw / 2) * scale
+            oy = height / 2 - (top + sh / 2) * scale
+            for name, (x, y, w, h) in cluster.items():
+                rect = round(ox + x * scale), round(oy + y * scale), round(w * scale), round(h * scale)
+                views[name] = _create_resource_bar(canvas, name, rect, settings, scale, scale)
+                _update_resource_bar(canvas, name, views[name], values, settings)
         return views
 
     def _layout_entries(self, source, load, *, menu=None):
