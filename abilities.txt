@@ -132,6 +132,7 @@ Explosive_Transmutation
 Exsanguinate
 Eye_of_Winter
 Falling_Thunder
+Fangs_of_Agnar
 Fangs_of_Frost
 Feast_of_Flesh
 Feral_Invocation
