@@ -17,7 +17,8 @@ from va_config import (
     OVERLAY_GRAPHICS,
     REFERENCE_SIZE,
     RESOURCE_ORNAMENT_BARS,
-    RESOURCE_GLOBE_WARD_WIDTH,
+    RESOURCE_GLOBE_TRIM,
+    RESOURCE_GLOBE_WARD_HEIGHT,
     SIDE_ORDER,
     CUSTOM_EFFECT_BARS,
     effect_bars,
@@ -253,6 +254,7 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
     if globe:
         stacks["left"] = ["life"]
     globe_size = max(8, round(settings.get("resource_globe_size", DEFAULT_SETTINGS["resource_globe_size"]) * min(sx, sy)))
+    globe_extent = globe_size + 2 * round(globe_size * RESOURCE_GLOBE_TRIM)
     visible = [name for stack in stacks.values() for name in stack if name not in hidden_bars]
     parents = _bar_parents(positions, visible)
 
@@ -274,12 +276,12 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
 
     def height(name):
         if name == "life" and globe:
-            return globe_size
+            return globe_extent + (round(globe_size * RESOURCE_GLOBE_WARD_HEIGHT) if "ward" in globe else 0)
         return max(3, round(settings["bar_styles"][name]["height"] * sy))
 
     def fixed_width(name):
         if name == "life" and globe:
-            return globe_size + (round(globe_size * RESOURCE_GLOBE_WARD_WIDTH) if "ward" in globe else 0)
+            return globe_extent
         width = settings["bar_styles"][name]["fixed_width"]
         return max(1, round(width * sx)) if width else 0
 

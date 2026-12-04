@@ -346,7 +346,9 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
     x, y, width, height = rect
     theme = overlay_theme(settings, "bars", available=available_themes)
     selection = border_color if border_color != "#000000" else None
-    shell, masks = resource_globe_art(width, height, theme, settings["colors"]["bg"], members, selection)
+    shell, masks, glass, ward_progress = resource_globe_art(
+        width, height, theme, settings["colors"]["bg"], members, selection
+    )
     photo = ImageTk.PhotoImage(shell, master=_tk_master(canvas))
     item = canvas.create_image(x, y, image=photo, anchor="nw")
     glow_item = glow_mask = None
@@ -358,21 +360,34 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
     labels = {}
     if settings["show_text"]:
         for name in members:
-            row = masks[name].crop((0, height // 2, width, height // 2 + 1)).getbbox()
-            if row is None:
+            mask = masks[name]
+            bounds = mask.getbbox()
+            if bounds is None:
                 continue
-            left, _, right, _ = row
-            tx, space = (left + right) / 2, max(1, right - left - 3)
             style = settings["bar_styles"][name]
-            size = max(5, min(round(height * .14), round(style["size"] * sy) or round(height * .11)))
+            size = max(5, min(round(width * .12), round(style["size"] * sy) or round(width * .092)))
             if name == "ward":
-                size = max(5, min(size, round(height * .08)))
+                middle = width // 2
+                arc_peak = mask.crop((middle, 0, middle + 1, height)).getbbox()
+                if arc_peak is None:
+                    continue
+                _, top, _, bottom = arc_peak
+                tx, ty, space = width / 2, (top + bottom) / 2, round(width * .32)
+                size = min(size, bottom - top - 1)
+                if size < 5:
+                    continue
+            else:
+                _, top, _, bottom = bounds
+                ty = (top + bottom) / 2
+                left, _, right, _ = mask.crop((0, int(ty), width, int(ty) + 1)).getbbox()
+                tx, space = (left + right) / 2, max(1, right - left - 3)
             font = (style["font"], -size, "bold")
-            shadow = canvas.create_text(x + tx + 1, y + height / 2 + 1, fill="#08070a", font=font)
-            text = canvas.create_text(x + tx, y + height / 2, fill="#fff2df", font=font)
+            shadow = canvas.create_text(x + tx + 1, y + ty + 1, fill="#08070a", font=font)
+            text = canvas.create_text(x + tx, y + ty, fill="#fff2df", font=font)
             labels[name] = (text, shadow, font, space)
     return {
         "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
+        "glass": glass, "ward_progress": ward_progress,
         "levels": {}, "layers": {}, "labels": labels, "last_values": {}, "last_state": None,
         "shape": _globe_shape(shell, x, y) if sys.platform != "win32" else (),
         "glow_item": glow_item, "glow_mask": glow_mask, "glow_key": None, "glow_photo": None,
@@ -389,7 +404,8 @@ def _update_resource_globe(canvas, info, values, settings):
         color = _resource_fill_color(settings, name, current, maximum, frac)
         overflow = min(1.0, 2 * (ratio - 1)) if name == "life" and ratio > 1 else 0.0
         overflow_color = _resource_overflow_color(settings, name) if overflow else None
-        state.append((name, round(frac * height), color, round(overflow * height), overflow_color))
+        fill_scale = 255 if name == "ward" else height
+        state.append((name, round(frac * fill_scale), color, round(overflow * height), overflow_color))
         if name in info["labels"] and value != info["last_values"].get(name):
             text, shadow, font, room = info["labels"][name]
             label = _resource_label(settings, name, current, maximum, ratio)
@@ -415,15 +431,26 @@ def _update_resource_globe(canvas, info, values, settings):
         key = color, overflow_color
         if info["levels"].get(name) != key:
             info["levels"][name] = key
-            info["layers"][name] = (resource_globe_liquid(mask, color),
-                                    resource_globe_liquid(mask, overflow_color) if overflow else None)
+            glass = info["glass"]
+            info["layers"][name] = (resource_globe_liquid(mask, glass, color),
+                                    resource_globe_liquid(mask, glass, overflow_color) if overflow else None)
         liquid, surplus = info["layers"][name]
+        if name == "ward":
+            if fill < 255:
+                liquid = liquid.copy()
+                sweep = info["ward_progress"].point(lambda value: 255 if value <= fill else 0)
+                liquid.putalpha(ImageChops.multiply(mask, sweep))
+            image.alpha_composite(liquid)
+            continue
         _, start, _, stop = mask.getbbox() or (0, 0, 0, height)
         for layer, level in ((liquid, fill), (surplus, overflow)):
             if level:
                 top = stop - round((stop - start) * level / height)
                 cropped = layer.crop((0, top, image.width, height))
                 image.alpha_composite(cropped, (0, top))
+                if 0 < level < height and top < stop:
+                    surface = mask.crop((0, top, image.width, top + 1)).point(lambda alpha: alpha // 3)
+                    image.paste("#fff2df", (0, top, image.width, top + 1), surface)
     info["photo"].paste(image)
     if hasattr(canvas, "invalidate_photo"):
         canvas.invalidate_photo(info["photo"])

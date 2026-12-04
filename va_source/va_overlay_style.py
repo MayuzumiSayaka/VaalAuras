@@ -2,10 +2,11 @@
 
 from functools import lru_cache
 
+import numpy as np
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageOps
 
 from va_assets import open_asset_image, resolve_asset
-from va_config import APP_DIR, DATA_DIR
+from va_config import APP_DIR, DATA_DIR, RESOURCE_GLOBE_TRIM, RESOURCE_GLOBE_WARD_HEIGHT
 
 
 _ATLAS_ROWS = {
@@ -60,72 +61,129 @@ def _resource_rail(width, height):
     return min(max(_AA, round(height * .14)), (min(width, height) - 1) // 2)
 
 
+def _globe_mask(inside):
+    return Image.fromarray(inside.astype(np.uint8) * 255)
+
+
+def _globe_rail(image, texture, radius, angle, inner, outer, visible, repeat):
+    """Wrap the rectangular bar rail tangentially around the bezel."""
+    pixels = np.asarray(texture)
+    sample = visible & (radius >= inner) & (radius <= outer)
+    u = (angle[sample] * repeat / 360 % 1 * texture.width).astype(np.intp)
+    v = ((outer - radius[sample]) / (outer - inner) * (texture.height - 1)).astype(np.intp)
+    mapped = np.zeros((image.height, image.width, 4), dtype=np.uint8)
+    mapped[sample] = pixels[v, u]
+    image.alpha_composite(Image.fromarray(mapped))
+
+
+def _globe_relief(art, size):
+    # Feather the tile corners into the ring while retaining the sculpted gem.
+    relief = art.resize((size, size), Image.Resampling.LANCZOS)
+    axis = np.arange(size, dtype=np.float32) / max(1, size - 1) * 2 - 1
+    falloff = np.clip((1.05 - np.hypot(axis[:, None], axis)) * 4.5, 0, 1)
+    alpha = Image.fromarray(np.rint(falloff * 255).astype(np.uint8))
+    relief.putalpha(ImageChops.multiply(relief.getchannel("A"), alpha))
+    return relief
+
+
 def resource_globe_art(width, height, theme, background, members, selection=None):
-    """Paint the shared bezel and return the separate liquid masks."""
-    w, h = width * _AA, height * _AA
-    diameter = min(w, h)
-    center = diameter // 2
-    rail = max(_AA, round(diameter * .047))
-    shadow, metal, light, shade = _METAL.get(theme, ("#0d141e", "#425266", "#bdd0e3", "#5d7189"))
-    size = (w, h)
+    """Paint a circular bar-texture bezel, a recessed Ward arc, and glass shading."""
+    aa = max(1, min(_AA, 900 // max(width, height)))
+    size = (width, height)
+    w, h = width * aa, height * aa
+    has_ward = "ward" in members
+    rim_scale = 1 + 2 * RESOURCE_GLOBE_TRIM
+    diameter = min(w / rim_scale, h / (rim_scale + has_ward * RESOURCE_GLOBE_WARD_HEIGHT))
+    r = diameter / 2
+    cx, cy = w / 2, h - r - diameter * RESOURCE_GLOBE_TRIM
+    x = (np.arange(w, dtype=np.float32)[None, :] + .5 - cx) / r
+    y = (np.arange(h, dtype=np.float32)[:, None] + .5 - cy) / r
+    radius = np.hypot(x, y)
+    angle = np.degrees(np.arctan2(y, x)) % 360
+    shadow, metal, light, shade = _METAL.get(theme, ("#0e1520", "#3a485a", "#c6d9e8", "#526479"))
+    rail = _ornament(theme, 0) if theme in _ATLAS_ROWS else None
+    relief = _ornament(theme, 1) if rail is not None else None
 
-    def ellipse(right, inset):
-        mask = Image.new("L", size)
-        ImageDraw.Draw(mask).ellipse((inset, inset, right - 1 - inset, h - 1 - inset), fill=255)
-        return mask
+    face = (radius <= 1) & (((x < 0) & ("life" in members)) | ((x >= 0) & ("shield" in members)))
+    ward_start, ward_end = 207, 333
+    ward = has_ward & (radius >= .984) & (radius <= 1.24) & (angle >= ward_start) & (angle <= ward_end)
+    shell = Image.new("RGBA", (w, h))
+    shell.paste(shadow, (0, 0, w, h), _globe_mask(face | ward))
 
-    def area(left, right):
-        mask = Image.new("L", size)
-        ImageDraw.Draw(mask).rectangle((left, 0, right - 1, h - 1), fill=255)
-        return mask
+    # Bright outer lip, engraved inset and dark inner rim give the frame depth.
+    directional = np.clip(((-x - y) * .19 + .52) * 255, 0, 255).astype(np.uint8)
+    bezel = ImageOps.colorize(Image.fromarray(directional), shade, light, mid=metal).convert("RGBA")
+    shell.paste(bezel, (0, 0), _globe_mask((face & (radius <= .985)) | (ward & (radius <= 1.223))))
+    if rail is not None:
+        _globe_rail(shell, rail, radius, angle, .827, .973, face, 6)
+        if has_ward:
+            _globe_rail(shell, rail, radius, angle, 1.187, 1.22, ward, 12)
+    else:
+        brushed = (.46 + .25 * np.cos(np.radians(angle + 65)) + .07 * np.cos(radius * 150)) * 255
+        steel = ImageOps.colorize(Image.fromarray(brushed.astype(np.uint8)), shadow, light, mid=metal)
+        shell.paste(steel, (0, 0), _globe_mask(face & (radius >= .842) & (radius <= .964)))
+    shell.paste(shadow, (0, 0, w, h), _globe_mask(face & (radius <= .825)))
+    shell.paste(light, (0, 0, w, h), _globe_mask(face & (radius > .805) & (radius <= .819) & (y < .38)))
 
-    face = ellipse(diameter, 0)
-    face_inner = ellipse(diameter, rail)
-    left, right = area(0, center), area(center, diameter)
-    inner = {
-        "life": ImageChops.multiply(face_inner, area(0, center - rail // 3)),
-        "shield": ImageChops.multiply(face_inner, area(center + rail // 3, diameter)),
-        "ward": ImageChops.subtract(ellipse(w, rail), ellipse(diameter, -rail // 3)),
+    glass_light = np.exp(-((x + .34) ** 2 / .14 + (y + .48) ** 2 / .055))
+    glass_shade = np.clip(1 - (radius / .85) ** 3, 0, 1)
+    globe_glass = np.clip(.11 + .49 * glass_shade + .46 * glass_light, 0, 1)
+    ward_glass = np.clip(1 - np.abs(radius - 1.107) / .094, 0, 1)
+    ward_glass *= .68 + .32 * np.cos((angle - ward_start) * np.pi / 4.5) ** 2
+    glass = Image.fromarray(np.rint(np.where(ward, ward_glass, globe_glass) * 255).astype(np.uint8))
+    empty = ImageOps.colorize(glass, shadow, metal, mid=background).convert("RGBA")
+    inset = radius <= .802
+    interiors = {
+        "life": inset & (x < -.012),
+        "shield": inset & (x >= .012),
+        "ward": ward & (radius >= 1.038) & (radius <= 1.18) & (angle >= ward_start + 2) & (angle <= ward_end - 2),
     }
-    outer = {
-        "life": ImageChops.multiply(face, left),
-        "shield": ImageChops.multiply(face, right),
-        "ward": ImageChops.subtract(ellipse(w, 0), face),
-    }
-    gradient = Image.linear_gradient("L").resize(size)
-    shell = Image.new("RGBA", size, shadow)
-    bezel = ImageOps.colorize(gradient, light, shade, mid=metal).convert("RGBA")
-    shell.paste(bezel, (0, 0), ellipse(w, _AA))
-    shell.paste(bezel, (0, 0), ellipse(diameter, _AA))
-    trace = ImageDraw.Draw(shell)
-    trace.arc((rail // 2, rail // 2, diameter - 1 - rail // 2, h - 1 - rail // 2),
-              187, 293, fill=light, width=_AA)
-    trace.arc((rail // 2, rail // 2, w - 1 - rail // 2, h - 1 - rail // 2),
-              294, 360, fill=light, width=_AA)
-    glass = ImageOps.colorize(gradient, ImageColor.getrgb(background), shadow, mid=background).convert("RGBA")
-    contour = Image.new("L", size)
     masks = {}
     for name in members:
-        contour = ImageChops.lighter(contour, outer[name])
-        shell.paste(glass, (0, 0), inner[name])
-        masks[name] = inner[name].resize((width, height), Image.Resampling.BOX)
+        cutout = _globe_mask(interiors[name])
+        shell.paste(empty, (0, 0), cutout)
+        masks[name] = cutout.resize(size, Image.Resampling.BOX)
+    if "life" in members and "shield" in members:
+        seam = _globe_mask(inset & (x >= -.012) & (x < .012))
+        shell.paste(bezel, (0, 0), seam)
+
+    if relief is not None and ("life" in members or "shield" in members):
+        ornaments = Image.new("RGBA", (w, h))
+        sides = _globe_relief(relief, max(2, round(diameter * .21)))
+        for name, sign in (("life", -1), ("shield", 1)):
+            if name in members:
+                ornaments.alpha_composite(sides, (round(cx + sign * .915 * r - sides.width / 2),
+                                                   round(cy - sides.height / 2)))
+        if "life" in members and "shield" in members:
+            seal = _globe_relief(relief, max(2, round(diameter * .195)))
+            ornaments.alpha_composite(seal, (round(cx - seal.width / 2), round(cy + .948 * r - seal.height / 2)))
+        shell.alpha_composite(ornaments)
+        uncovered = ImageChops.invert(ornaments.getchannel("A").resize(size, Image.Resampling.BOX))
+        for name in masks:
+            if name != "ward":
+                masks[name] = ImageChops.multiply(masks[name], uncovered)
+
+    shell = shell.resize(size, Image.Resampling.LANCZOS)
+    # Opaque occupied pixels work with the Windows color key and the X11 shape.
+    contour = shell.getchannel("A").point(lambda value: 255 if value >= 128 else 0)
+    shell.putalpha(contour)
     if selection:
-        edge = ImageChops.subtract(contour, contour.filter(ImageFilter.MinFilter(2 * _AA + 1)))
-        shell.paste(selection, (0, 0, w, h), edge)
-    shell = shell.resize((width, height), Image.Resampling.LANCZOS)
-    shell.putalpha(contour.resize(shell.size, Image.Resampling.BOX).point(lambda value: 255 if value >= 128 else 0))
-    for name, mask in masks.items():
-        masks[name] = ImageChops.multiply(mask, shell.getchannel("A"))
-    return shell, masks
+        edge = ImageChops.subtract(contour, contour.filter(ImageFilter.MinFilter(3)))
+        shell.paste(selection, (0, 0, width, height), edge)
+    for name in masks:
+        masks[name] = ImageChops.multiply(masks[name], contour)
+    ward_progress = None
+    if has_ward:
+        cut = np.clip((angle - (ward_start + 2)) / (ward_end - ward_start - 4), 0, 1)
+        ward_progress = Image.fromarray(np.rint(cut * 255).astype(np.uint8)).resize(size, Image.Resampling.NEAREST)
+    return shell, masks, glass.resize(size, Image.Resampling.BOX), ward_progress
 
 
-def resource_globe_liquid(mask, color):
-    """Shade the liquid with a glass highlight and depth toward the bottom."""
+def resource_globe_liquid(mask, glass, color):
     rgb = ImageColor.getrgb(color)
-    highlight = tuple(round(value * .74 + 66) for value in rgb)
-    deep = tuple(round(value * .46) for value in rgb)
-    gradient = Image.linear_gradient("L").resize(mask.size)
-    liquid = ImageOps.colorize(gradient, highlight, deep, mid=rgb).convert("RGBA")
+    highlight = tuple(round(value * .28 + 177) for value in rgb)
+    deep = tuple(round(value * .18) for value in rgb)
+    liquid = ImageOps.colorize(glass, deep, highlight, mid=rgb).convert("RGBA")
     liquid.putalpha(mask)
     return liquid
 
