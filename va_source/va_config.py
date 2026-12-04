@@ -87,8 +87,8 @@ BAR_LABELS = {
     "mana": "Mana", "spirit": "Spirit", "rage": "Rage", "darkness": "Darkness",
 }
 BAR_COLORS = {
-    "life": "#d34f49", "shield": "#55a9ed", "ward": "#a58bd2",
-    "mana": "#00b0ff", "spirit": "#9a9baa", "rage": "#e6a34a", "darkness": "#8952a7",
+    "life": "#ff0b00", "shield": "#65e9ff", "ward": "#74a9ff",
+    "mana": "#0087ff", "spirit": "#92ff00", "rage": "#ff0000", "darkness": "#8952a7",
 }
 
 BAR_W = 250
@@ -101,7 +101,7 @@ BAR_HEIGHT_RANGE = (10, 80)
 BAR_WIDTH_RANGE = (0, 1920)
 BAR_TEXT_FORMATS = ("Values", "Percentage", "Both")
 BAR_TEXT_ANCHORS = {"Left": "w", "Middle": "center", "Right": "e"}
-OVERFLOW_COLORS = {"life": "#cb170f", "mana": "#00b0ff"}
+OVERFLOW_COLORS = {"life": "#af0800", "mana": "#00b0ff"}
 OVERFLOW_TEXTURES = ("Solid", "Still Flow", "Flowing")
 DEFAULT_OVERFLOW_TEXTURE = "Flowing"
 DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Surging"
@@ -452,14 +452,14 @@ DEFAULT_SETTINGS = {
     "layout_presets": {},
     "layout_specific_config": dict(DEFAULT_LAYOUT_SPECIFIC_CONFIG),
     "colors": {
-        "life": BAR_COLORS["life"], "life_low": "#ff6b45", "life_low_glow": "#ff534f",
+        "life": BAR_COLORS["life"], "life_low": "#ff6b45", "life_low_glow": "#ff0600",
         "shield": BAR_COLORS["shield"], "ward": BAR_COLORS["ward"],
         "mana": BAR_COLORS["mana"], "mana_low": "#62c9ff", "mana_low_glow": "#50b0ff",
         "spirit": BAR_COLORS["spirit"],
         "rage": BAR_COLORS["rage"], "rage_full": "#ffd165",
         "darkness": BAR_COLORS["darkness"], "darkness_full": "#ca87ff",
         "flask_life": "#c83b35", "flask_mana": "#3868e8",
-        "bg": "#17151c", "line": "#09080c", "early_glow": "#ffba3c",
+        "bg": "#17151c", "line": "#09080c", "early_glow": "#5000ff",
     },
     "skills": {
         "enabled": True,
