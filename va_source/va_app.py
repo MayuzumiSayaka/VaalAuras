@@ -1112,6 +1112,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         win.transient(self.root)
         win.title("Resource display")
         win.resizable(False, False)
+        if icons := getattr(self, "_window_icons", None):
+            win.iconphoto(False, *icons)
         build_ornament_rail(win, theme).pack(fill="x")
         body = tk.Frame(win, bg=theme.panel, padx=24, pady=20)
         body.pack(fill="both", expand=True)
@@ -1169,9 +1171,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
         y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 2
         win.geometry(f"{x:+d}{y:+d}")
-        self._style_windows_title_bar(win)
         win.deiconify()
         win.update_idletasks()
+        self._style_windows_title_bar(win)
         win.lift()
         win.grab_set()
         win.focus_set()
