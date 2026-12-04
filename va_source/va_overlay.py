@@ -300,7 +300,7 @@ def _resource_ratio(current, maximum):
     return max(0.0, current / maximum) if current is not None and maximum and maximum > 0 else 0.0
 
 
-def _resource_fill_color(settings, name, current, maximum, frac):
+def _resource_fill_key(settings, name, current, maximum, frac):
     color_key = name
     if current is not None and maximum and maximum > 0:
         if name == "life" and settings.get("show_low_life_color", True) and frac < settings["low_life"]:
@@ -310,7 +310,7 @@ def _resource_fill_color(settings, name, current, maximum, frac):
         elif (name in ("rage", "darkness") and settings.get(f"show_full_{name}_color", True)
               and current >= maximum):
             color_key = f"{name}_full"
-    return settings["colors"][color_key]
+    return color_key
 
 
 def _resource_label(settings, name, current, maximum, ratio):
@@ -326,24 +326,29 @@ def _resource_label(settings, name, current, maximum, ratio):
     return numbers
 
 
-def _globe_label_padding(canvas, settings, members, scale, values=None):
-    """Reserve room for explicitly sized text that can extend past the frame."""
+def _globe_label_padding(canvas, settings, members, scale, globe_width, values=None):
+    """Reserve room for labels above or extending past the frame."""
     dx = dy = 0
     if not settings["show_text"]:
         return dx, dy
-    for name in members.values():
+    for pos, name in members.items():
         style = settings["bar_styles"][name]
-        if not style["size"]:
+        above = pos == "top"
+        manual_size = style["size"]
+        if not (above or manual_size):
             continue
-        font = (style["font"], -max(1, round(style["size"] * scale)), "bold")
-        current, maximum = ((MAX_RESOURCE_VALUE, MAX_RESOURCE_VALUE) if values is None
-                            else values.get(name, (None, None)))
-        ratio = MAX_RESOURCE_VALUE if values is None else _resource_ratio(current, maximum)
-        label = _resource_label(settings, name, current, maximum, ratio)
-        missing = _resource_label(settings, name, None, None, 0)
-        width = max(int(canvas.tk.call("font", "measure", font, sample)) for sample in (label, missing))
+        size = max(1, round(manual_size * scale)) if manual_size else max(5, round(globe_width * .092))
+        font = (style["font"], -size, "bold")
+        if manual_size:
+            current, maximum = ((MAX_RESOURCE_VALUE, MAX_RESOURCE_VALUE) if values is None
+                                else values.get(name, (None, None)))
+            ratio = MAX_RESOURCE_VALUE if values is None else _resource_ratio(current, maximum)
+            label = _resource_label(settings, name, current, maximum, ratio)
+            missing = _resource_label(settings, name, None, None, 0)
+            width = max(int(canvas.tk.call("font", "measure", font, sample)) for sample in (label, missing))
+            dx = max(dx, (width + 1) // 2 + 3)
         height = int(canvas.tk.call("font", "metrics", font, "-linespace"))
-        dx, dy = max(dx, (width + 1) // 2 + 3), max(dy, (height + 1) // 2 + 3)
+        dy = max(dy, height + max(2, round(globe_width * .025)) + 3 if above else (height + 1) // 2 + 3)
     return dx, dy
 
 
@@ -386,6 +391,7 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
                 "glow_key": None, "glow_photo": None,
             }
     labels = {}
+    above_label = members.get("top")
     if settings["show_text"]:
         for name in masks:
             mask = masks[name]
@@ -395,7 +401,11 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
             style = settings["bar_styles"][name]
             manual_size = style["size"]
             size = max(1, round(manual_size * sy)) if manual_size else max(5, round(width * .092))
-            if name in sweeps:
+            anchor = "center"
+            if name == above_label:
+                tx, ty, space = width / 2, shell.getbbox()[1] - max(2, round(width * .025)), max(1, width - 4)
+                anchor = "s"
+            elif name in sweeps:
                 middle = width // 2
                 arc_peak = mask.crop((middle, 0, middle + 1, height)).getbbox()
                 if arc_peak is None:
@@ -412,12 +422,12 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
                 left, _, right, _ = mask.crop((0, int(ty), width, int(ty) + 1)).getbbox()
                 tx, space = (left + right) / 2, max(1, right - left - 3)
             font = (style["font"], -size, "bold")
-            shadow = canvas.create_text(x + tx + 1, y + ty + 1, fill="#08070a", font=font)
-            text = canvas.create_text(x + tx, y + ty, fill="#fff2df", font=font)
+            shadow = canvas.create_text(x + tx + 1, y + ty + 1, fill="#08070a", font=font, anchor=anchor)
+            text = canvas.create_text(x + tx, y + ty, fill="#fff2df", font=font, anchor=anchor)
             labels[name] = (text, shadow, font, None if manual_size else space)
     return {
         "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
-        "sweeps": sweeps, "glows": glows,
+        "sweeps": sweeps, "glows": glows, "above_label": above_label,
         "labels": labels, "text_shapes": {}, "last_values": {}, "last_state": None, "texture_frame": 0,
         "animated_textures": False,
         "fill_layers": {name: (box, mask.crop(box), glass.crop(box))
@@ -434,7 +444,9 @@ def _update_resource_globe(canvas, info, values, settings):
         current, maximum = value = values.get(name, (None, None))
         ratio = _resource_ratio(*value)
         frac = min(1.0, ratio)
-        color = _resource_fill_color(settings, name, current, maximum, frac)
+        color_key = _resource_fill_key(settings, name, current, maximum, frac)
+        color = settings["colors"][color_key]
+        pulse = color_key != name
         overflow = min(1.0, 2 * (ratio - 1)) if name in OVERFLOW_COLORS and ratio > 1 else 0.0
         overflow_color = _resource_overflow_color(settings, name) if overflow else None
         style = settings["bar_styles"][name]
@@ -442,7 +454,7 @@ def _update_resource_globe(canvas, info, values, settings):
         overflow_texture = style.get("overflow_texture", DEFAULT_OVERFLOW_TEXTURE)
         fill_scale = 255 if name in info["sweeps"] else height
         fill, surplus = round(frac * fill_scale), round(overflow * fill_scale)
-        state.append((name, fill, color, material, surplus, overflow_color, overflow_texture))
+        state.append((name, fill, color, material, surplus, overflow_color, overflow_texture, pulse))
         if name in info["labels"] and value != info["last_values"].get(name):
             text, shadow, font, room = info["labels"][name]
             label = _resource_label(settings, name, current, maximum, ratio)
@@ -458,7 +470,8 @@ def _update_resource_globe(canvas, info, values, settings):
                         label = ""
             for item in (text, shadow):
                 canvas.itemconfigure(item, font=label_font, text=label)
-            if sys.platform != "win32" and room is None and (box := canvas.bbox(text, shadow)):
+            if (sys.platform != "win32" and (room is None or name == info["above_label"])
+                    and (box := canvas.bbox(text, shadow))):
                 x0, y0, x1, y1 = box
                 info["text_shapes"][name] = (x0, y0, x1 - x0, y1 - y0)
         info["last_values"][name] = value
@@ -466,8 +479,9 @@ def _update_resource_globe(canvas, info, values, settings):
         return
     info["last_state"] = state
     info["animated_textures"] = any(
-        name in info["fill_layers"] and ((fill and material != "Solid") or (surplus and overflow_texture == "Flowing"))
-        for name, fill, _, material, surplus, _, overflow_texture in state
+        name in info["fill_layers"] and ((fill and (pulse or material != "Solid"))
+                                        or (surplus and overflow_texture == "Flowing"))
+        for name, fill, _, material, surplus, _, overflow_texture, pulse in state
     )
     _paint_resource_globe(canvas, info, info["texture_frame"])
 
@@ -499,7 +513,7 @@ def _paint_resource_globe(canvas, info, frame):
     info["texture_frame"] = frame
     image = info["shell"].copy()
     height = image.height
-    for name, fill, color, material, surplus, overflow_color, overflow_texture in info["last_state"]:
+    for name, fill, color, material, surplus, overflow_color, overflow_texture, pulsing in info["last_state"]:
         if not (fill or surplus) or name not in info["fill_layers"]:
             continue
         box, mask, _ = info["fill_layers"][name]
@@ -509,6 +523,8 @@ def _paint_resource_globe(canvas, info, frame):
             if not level:
                 continue
             liquid = _globe_fill_layer(info, name, tint, texture, frame, overflow=overflow)
+            if pulsing and not overflow:
+                liquid = liquid.point(_globe_pulse_lut(frame % (OVERFLOW_FLOW_FRAMES // 3)))
             if progress := info["sweeps"].get(name):
                 if level < 255:
                     liquid = liquid.copy()
@@ -528,6 +544,13 @@ def _paint_resource_globe(canvas, info, frame):
         canvas.invalidate_photo(info["photo"])
 
 
+@lru_cache(maxsize=40)
+def _globe_pulse_lut(frame):
+    strength = .60 * (.5 - .5 * math.cos(math.tau * frame / (OVERFLOW_FLOW_FRAMES // 3)))
+    channel = tuple(round(value + (255 - value) * strength) for value in range(256))
+    return channel * 3 + tuple(range(256))
+
+
 def _update_resource_bar(canvas, name, info, values, settings):
     if info.get("globe"):
         _update_resource_globe(canvas, info, values, settings)
@@ -542,7 +565,7 @@ def _update_resource_bar(canvas, name, info, values, settings):
     if name in OVERFLOW_COLORS and ratio > 1:
         # A single fill maps the first 50% above maximum to the bar's width.
         overflow_width = fill_w * min(maximum, 2 * (current - maximum)) // maximum
-    base_color = _resource_fill_color(settings, name, current, maximum, frac)
+    base_color = settings["colors"][_resource_fill_key(settings, name, current, maximum, frac)]
     overflow_color = _resource_overflow_color(settings, name) if overflow_width else ""
     state = (filled, base_color, overflow_width, overflow_color)
     if state != info["last_state"]:
@@ -1808,7 +1831,7 @@ class OverlayRenderer:
             right, bottom = max(right, x + w), max(bottom, y + h)
         for name, (x, y, w, h) in bars.items():
             if name in globe_members:
-                px, py = _globe_label_padding(self.root, self.settings, globe_members[name], sy)
+                px, py = _globe_label_padding(self.root, self.settings, globe_members[name], sy, w)
             else:
                 text_size = round(self.settings["bar_styles"][name]["size"] * sy)
                 px = 0
@@ -1883,10 +1906,16 @@ class OverlayRenderer:
 
     def _sample_resource_values(self):
         values = SAMPLE_VALUES.copy()
+        globes = self.settings.get("resource_display") == "Globe"
         for name in RESOURCE_ORNAMENT_BARS:
-            if self.settings.get(f"{name}_low_glow"):
+            if self.settings.get(f"{name}_low_glow") or (globes and self.settings.get(f"show_low_{name}_color", True)):
                 _, maximum = values[name]
                 values[name] = int(maximum * self.settings[f"low_{name}"] * 0.78), maximum
+        if globes:
+            for name in ("rage", "darkness"):
+                if self.settings.get(f"show_full_{name}_color", True):
+                    maximum = values[name][1]
+                    values[name] = maximum, maximum
         return values
 
     def _render_resource_bar_effects(self, phase):

@@ -358,7 +358,7 @@ class LayoutPreview:
             for name, members in globes.items():
                 if name in bars:
                     x, y, w, h = bars[name]
-                    px, py = _globe_label_padding(self.preview, self.settings, members, 1, values)
+                    px, py = _globe_label_padding(self.preview, self.settings, members, 1, w, values)
                     rects.append((x - px, y - py, w + 2 * px, h + 2 * py))
         # Leave room around the HUD as drop space.
         left = min([-420] + [rect[0] - 45 for rect in rects])
