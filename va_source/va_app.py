@@ -1159,10 +1159,6 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             button = self._button(details, f"Use {title.lower()}", lambda choice=layout: finish(choice))
             button.pack(fill="x")
             button.bind("<Return>", lambda _, target=button: target.invoke())
-            preview.configure(cursor="hand2")
-            preview.bind("<Button-1>", lambda _, target=button: target.invoke())
-            preview.bind("<Enter>", lambda _, frame=card: frame.configure(highlightbackground=theme.accent))
-            preview.bind("<Leave>", lambda _, frame=card: frame.configure(highlightbackground=theme.panel_border))
 
         self._label(body, "You can switch later from Layouts in Edit Mode.", theme.muted, 9).pack(pady=(16, 0))
         win.protocol("WM_DELETE_WINDOW", finish)
