@@ -65,7 +65,7 @@ from va_effect_glow import (
 )
 from va_flasks import sample_flasks
 from va_hud_layout import _editable_layout, _hidden_live_bars, _ordered_visible, divinity_wing_layout
-from va_overflow import GLOBE_FLOW_FRAMES, OVERFLOW_FLOW_FRAMES, globe_overflow_ridges, resource_globe_flow, resource_texture_image
+from va_overflow import GLOBE_FLOW_FRAMES, OVERFLOW_FLOW_FRAMES, globe_overflow_liquid, resource_globe_flow, resource_texture_image
 from va_linux import configure_linux_overlay, set_linux_overlay_shape
 from va_overlay_style import overlay_frame, resource_globe_art, resource_globe_liquid, resource_ornament_width, slot_recess
 from va_preview_layer import _picture_font
@@ -513,7 +513,7 @@ def _update_resource_globe(canvas, info, values, settings):
     info["last_state"] = state
     info["animated_textures"] = any(
         name in info["fill_layers"] and ((fill and (pulse or material != "Solid"))
-                                        or (surplus and overflow_texture == "Flowing"))
+                                        or (surplus and overflow_texture in ("Flowing", DEFAULT_GLOBE_OVERFLOW_TEXTURE)))
         for name, fill, _, material, surplus, _, overflow_texture, pulse in state
     )
     _paint_resource_globe(canvas, info, info["texture_frame"], info["glow_phase"])
@@ -532,19 +532,13 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False, glo
         return solid
 
     width, height = mask.size
-    ridged = overflow and material == DEFAULT_GLOBE_OVERFLOW_TEXTURE
-    tile_height = min(height, 72 if material == "Resource Flow" or ridged else 40)
+    tile_height = min(height, 72 if material == "Resource Flow" else 40)
     tile_width = max(1, round(width * tile_height / height))
-    if ridged:
-        shading = globe_overflow_ridges(tile_width, tile_height)
-    elif material == "Resource Flow":
+    if material == "Resource Flow":
         shading = resource_globe_flow(tile_width, tile_height, name, frame)
     else:
-        phase = frame // 2 % OVERFLOW_FLOW_FRAMES if material != "Still Flow" else None
-        if overflow and name == "mana" and phase is not None:
-            phase = -phase % OVERFLOW_FLOW_FRAMES
-        texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase,
-                                         orb=None if overflow else material)
+        phase = frame // 2 % OVERFLOW_FLOW_FRAMES
+        texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase, orb=material)
         shading = texture.convert("L").point(lambda value: 222 + value * 33 // 255)
     if glow_phase is not None:
         shading = shading.point(_globe_fill_glow_table(glow_phase, textured=True))
@@ -568,6 +562,20 @@ def _paint_resource_globe(canvas, info, frame, glow_phase):
         for level, tint, texture, overflow in layers:
             if not level:
                 continue
+            width, depth = mask.size
+            top = depth - round(depth * level / height)
+            if overflow and texture != "Solid":
+                if top < depth:
+                    tile_height = min(depth, 96)
+                    tile_width = max(1, round(width * tile_height / depth))
+                    flow_frame = 0 if texture == "Still Flow" else frame % OVERFLOW_FLOW_FRAMES
+                    liquid = globe_overflow_liquid(tile_width, tile_height, top * tile_height / depth,
+                                                  tint, flow_frame, name,
+                                                  surging=texture == DEFAULT_GLOBE_OVERFLOW_TEXTURE)
+                    liquid = liquid.resize(mask.size, Image.Resampling.BILINEAR)
+                    liquid.putalpha(ImageChops.multiply(mask, liquid.getchannel("A")))
+                    image.alpha_composite(liquid, (x, y))
+                continue
             phase = glow_phase if pulsing and not overflow else None
             liquid = _globe_fill_layer(info, name, tint, texture, frame, overflow=overflow, glow_phase=phase)
             if not overflow and (progress := info["sweeps"].get(name)):
@@ -577,13 +585,8 @@ def _paint_resource_globe(canvas, info, frame, glow_phase):
                     liquid.putalpha(ImageChops.multiply(mask, sweep))
                 image.alpha_composite(liquid, (x, y))
                 continue
-            width, depth = mask.size
-            top = depth - round(depth * level / height)
             if top < depth:
                 image.alpha_composite(liquid.crop((0, top, width, depth)), (x, y + top))
-                if overflow and texture == DEFAULT_GLOBE_OVERFLOW_TEXTURE and 0 < top < depth:
-                    edge = mask.crop((0, top, width, top + 1))
-                    image.paste(tint, (x, y + top, x + width, y + top + 1), edge)
     info["photo"].paste(image)
     if hasattr(canvas, "invalidate_photo"):
         canvas.invalidate_photo(info["photo"])

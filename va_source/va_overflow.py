@@ -24,26 +24,25 @@ def _flow_coordinates(height):
 def _flow_tile(height, color, frame):
     width, x, y = _flow_coordinates(height)
     phase = (frame or 0) * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
-    x = x + phase
-    # Shear independent currents through the depth so the reflections move vertically
-    # as well as drifting along the bar.
-    warp = 0.55 * np.sin(x + 3.3 * y) + 0.24 * np.sin(3 * x - 4.6 * y - phase)
-    surface = 0.21 + 0.09 * np.sin(2 * x + 0.8) + 0.04 * np.sin(5 * x - phase)
-    current = 0.55 + 0.14 * np.sin(2 * x - 1.4 + 0.8 * warp) + 0.07 * np.sin(3 * x + phase)
-    light = 0.96 - 0.24 * y + 0.11 * np.sin(3 * x + 6 * y + 2 * warp)
-    light -= 0.17 * np.exp(-((y - 1) / 0.13) ** 2)
-    crest = np.exp(-((y - surface) / 0.075) ** 2)
-    ribbon = np.exp(-((y - current) / 0.13) ** 2)
-    thread = np.exp(-((y - current - 0.14) / 0.046) ** 2)
-    edge = np.exp(-((y - 0.045) / 0.049) ** 2)
-    sheen = 0.50 + 0.50 * np.sin(3 * x + warp - phase)
-    highlight = edge * 0.21 + crest * (0.07 + 0.19 * sheen) + ribbon * 0.13 + thread * (0.025 + 0.095 * sheen)
-
-    rgb = np.asarray(ImageColor.getrgb(color), dtype=np.float32)
-    shades = light[..., None] * rgb
-    pixels = shades + (255 - shades) * highlight[..., None]
-    tile = Image.fromarray(np.clip(pixels + 0.5, 0, 255).astype(np.uint8))
+    x = x + 2 * phase
+    depth = y - .20 - .11 * np.sin(2 * x) - .055 * np.sin(3 * x - phase)
+    tile = Image.fromarray(_liquid_pixels(x, depth, phase, color))
     return tile.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _liquid_pixels(x, depth, phase, color):
+    # Warped ripples bunch into bright folds, then break into small beads of foam.
+    curl = np.sin(2 * x - 6 * depth) + .43 * np.sin(3 * x + 8 * depth - phase)
+    waves = np.cos(3 * x + 9 * depth + 1.6 * curl)
+    threads = np.maximum(0, waves) ** 9
+    froth = np.maximum(0, np.cos(11 * x + 6 * depth - phase)) ** 6
+    crest = np.exp(-((depth - .018) / .055) ** 2)
+    body = .37 + .46 * (1 + waves) / 2 + .24 * np.exp(-np.maximum(depth, 0) * 2.4)
+    sheen = .29 * threads + (.40 + .32 * froth) * crest
+    rgb = np.asarray(ImageColor.getrgb(color), dtype=np.float32)
+    pigment = body[..., None] * rgb
+    whitewater = np.clip(sheen, 0, .86)[..., None]
+    return np.clip(pigment + (255 - pigment) * whitewater + .5, 0, 255).astype(np.uint8)
 
 
 @lru_cache(maxsize=96)
@@ -114,12 +113,24 @@ def _globe_flow_coordinates(width, height):
     return x, y
 
 
-@lru_cache(maxsize=24)
-def globe_overflow_ridges(width, height):
+@lru_cache(maxsize=96)
+def globe_overflow_liquid(width, height, top, color, frame, resource, *, surging):
     x, y = _globe_flow_coordinates(width, height)
-    diagonal = 7 * x - 12 * y + 2.8 * np.abs(x)
-    ridges = np.exp(-(np.sin(diagonal) / .32) ** 2)
-    return Image.fromarray(np.rint(132 + 121 * ridges).astype(np.uint8))
+    phase = frame * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
+    x = np.pi * x * (-1 if resource == "mana" else 1) + phase
+    level = top / height
+    swell = min(.8 * level, .8 * (1 - level), .09 if surging else .035)
+    surface = level + swell * (.65 * np.sin(2 * x) + .35 * np.sin(3 * x - phase))
+    depth = ((y + 1) * (height - 1) / 2 + .5) / height - surface
+    pixels = _liquid_pixels(x, depth * 1.8, phase, color)
+    alpha = np.clip(depth * height + .5, 0, 1)
+    if surging and top:
+        beads = np.exp(-((np.sin(4 * x + phase) / .15) ** 2)
+                       - ((depth + swell * (1.1 + .55 * np.cos(5 * x))) / .018) ** 2)
+        beads *= np.maximum(0, np.cos(3 * x - phase)) * min(1, swell * 20)
+        alpha = np.maximum(alpha, beads)
+        pixels = np.rint(pixels + (255 - pixels) * (.72 * beads)[..., None]).astype(np.uint8)
+    return Image.fromarray(np.dstack((pixels, np.rint(255 * alpha).astype(np.uint8))))
 
 
 @lru_cache(maxsize=168)

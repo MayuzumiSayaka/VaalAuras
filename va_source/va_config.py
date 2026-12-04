@@ -104,7 +104,7 @@ BAR_TEXT_ANCHORS = {"Left": "w", "Middle": "center", "Right": "e"}
 OVERFLOW_COLORS = {"life": "#cb170f", "mana": "#00b0ff"}
 OVERFLOW_TEXTURES = ("Solid", "Still Flow", "Flowing")
 DEFAULT_OVERFLOW_TEXTURE = "Flowing"
-DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Rising Ridges"
+DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Surging"
 GLOBE_OVERFLOW_TEXTURES = (DEFAULT_GLOBE_OVERFLOW_TEXTURE, *OVERFLOW_TEXTURES)
 DEFAULT_FILL_TEXTURES = {"life": "Currents", "shield": "Filaments", "mana": "Nebula"}
 FILL_TEXTURES = ("Solid", *DEFAULT_FILL_TEXTURES.values())
@@ -528,6 +528,8 @@ def clean_resource_textures(style, name):
     if texture in OVERFLOW_TEXTURES:
         result["overflow_texture"] = texture
     globe_texture = style.get("globe_overflow_texture")
+    if globe_texture == "Rising Ridges":
+        globe_texture = DEFAULT_GLOBE_OVERFLOW_TEXTURE
     if globe_texture in GLOBE_OVERFLOW_TEXTURES:
         result["globe_overflow_texture"] = globe_texture
     return result
