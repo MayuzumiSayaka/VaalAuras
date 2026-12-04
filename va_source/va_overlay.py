@@ -393,8 +393,11 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
             labels[name] = (text, shadow, font, space)
     return {
         "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
-        "glass": glass, "sweeps": sweeps, "glows": glows,
-        "levels": {}, "layers": {}, "labels": labels, "last_values": {}, "last_state": None,
+        "sweeps": sweeps, "glows": glows,
+        "labels": labels, "last_values": {}, "last_state": None, "texture_frame": 0, "animated_textures": False,
+        "fill_layers": {name: (box, mask.crop(box), glass.crop(box))
+                        for name, mask in masks.items() if (box := mask.getbbox())},
+        "fill_cache": {},
         "shape": _globe_shape(shell, x, y) if sys.platform != "win32" else (),
     }
 
@@ -409,8 +412,12 @@ def _update_resource_globe(canvas, info, values, settings):
         color = _resource_fill_color(settings, name, current, maximum, frac)
         overflow = min(1.0, 2 * (ratio - 1)) if name in OVERFLOW_COLORS and ratio > 1 else 0.0
         overflow_color = _resource_overflow_color(settings, name) if overflow else None
+        style = settings["bar_styles"][name]
+        material = style.get("fill_texture", "Solid")
+        overflow_texture = style.get("overflow_texture", DEFAULT_OVERFLOW_TEXTURE)
         fill_scale = 255 if name in info["sweeps"] else height
-        state.append((name, round(frac * fill_scale), color, round(overflow * fill_scale), overflow_color))
+        fill, surplus = round(frac * fill_scale), round(overflow * fill_scale)
+        state.append((name, fill, color, material, surplus, overflow_color, overflow_texture))
         if name in info["labels"] and value != info["last_values"].get(name):
             text, shadow, font, room = info["labels"][name]
             label = _resource_label(settings, name, current, maximum, ratio)
@@ -428,36 +435,64 @@ def _update_resource_globe(canvas, info, values, settings):
     if state == info["last_state"]:
         return
     info["last_state"] = state
+    info["animated_textures"] = any(
+        name in info["fill_layers"] and ((fill and material != "Solid") or (surplus and overflow_texture == "Flowing"))
+        for name, fill, _, material, surplus, _, overflow_texture in state
+    )
+    _paint_resource_globe(canvas, info, info["texture_frame"])
+
+
+def _globe_fill_layer(info, name, color, material, frame, *, overflow=False):
+    _, mask, glass = info["fill_layers"][name]
+    key = (name, overflow)
+    previous, solid = info["fill_cache"].get(key, (None, None))
+    if color != previous:
+        solid = resource_globe_liquid(mask, glass, color)
+        info["fill_cache"][key] = color, solid
+    if material == "Solid":
+        return solid
+
+    width, height = mask.size
+    tile_height = min(height, 40)
+    tile_width = max(1, round(width * tile_height / height))
+    phase = frame if material != "Still Flow" else None
+    if overflow and name == "mana" and phase is not None:
+        phase = -phase % OVERFLOW_FLOW_FRAMES
+    texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase,
+                                     orb=None if overflow else material)
+    liquid = Image.blend(solid, texture.resize(mask.size, Image.Resampling.BILINEAR), .62)
+    liquid.putalpha(mask)
+    return liquid
+
+
+def _paint_resource_globe(canvas, info, frame):
+    info["texture_frame"] = frame
     image = info["shell"].copy()
-    for name, fill, color, overflow, overflow_color in state:
-        mask = info["masks"][name]
-        if not (fill or overflow):
+    height = image.height
+    for name, fill, color, material, surplus, overflow_color, overflow_texture in info["last_state"]:
+        if not (fill or surplus) or name not in info["fill_layers"]:
             continue
-        key = color, overflow_color
-        if info["levels"].get(name) != key:
-            info["levels"][name] = key
-            glass = info["glass"]
-            info["layers"][name] = (resource_globe_liquid(mask, glass, color),
-                                    resource_globe_liquid(mask, glass, overflow_color) if overflow else None)
-        liquid, surplus = info["layers"][name]
-        if name in info["sweeps"]:
-            for layer, level in ((liquid, fill), (surplus, overflow)):
-                if level:
-                    if level < 255:
-                        layer = layer.copy()
-                        sweep = info["sweeps"][name].point(lambda value: 255 if value <= level else 0)
-                        layer.putalpha(ImageChops.multiply(mask, sweep))
-                    image.alpha_composite(layer)
-            continue
-        _, start, _, stop = mask.getbbox() or (0, 0, 0, height)
-        for layer, level in ((liquid, fill), (surplus, overflow)):
-            if level:
-                top = stop - round((stop - start) * level / height)
-                cropped = layer.crop((0, top, image.width, height))
-                image.alpha_composite(cropped, (0, top))
-                if 0 < level < height and top < stop:
-                    surface = mask.crop((0, top, image.width, top + 1)).point(lambda alpha: alpha // 3)
-                    image.paste("#fff2df", (0, top, image.width, top + 1), surface)
+        box, mask, _ = info["fill_layers"][name]
+        x, y = box[:2]
+        layers = ((fill, color, material, False), (surplus, overflow_color, overflow_texture, True))
+        for level, tint, texture, overflow in layers:
+            if not level:
+                continue
+            liquid = _globe_fill_layer(info, name, tint, texture, frame, overflow=overflow)
+            if progress := info["sweeps"].get(name):
+                if level < 255:
+                    liquid = liquid.copy()
+                    sweep = progress.crop(box).point(lambda value: 255 if value <= level else 0)
+                    liquid.putalpha(ImageChops.multiply(mask, sweep))
+                image.alpha_composite(liquid, (x, y))
+                continue
+            width, depth = mask.size
+            top = depth - round(depth * level / height)
+            if top < depth:
+                image.alpha_composite(liquid.crop((0, top, width, depth)), (x, y + top))
+                if 0 < level < height:
+                    surface = mask.crop((0, top, width, top + 1)).point(lambda alpha: alpha // 3)
+                    image.paste("#fff2df", (x, y + top, x + width, y + top + 1), surface)
     info["photo"].paste(image)
     if hasattr(canvas, "invalidate_photo"):
         canvas.invalidate_photo(info["photo"])
@@ -605,6 +640,12 @@ def _animate_resource_textures(canvas, bars, now):
     active = False
     frame = int(now * EFFECT_GLOW_FPS) % OVERFLOW_FLOW_FRAMES
     for name, info in bars.items():
+        if info.get("globe"):
+            if info["animated_textures"]:
+                active = True
+                if info["texture_frame"] != frame:
+                    _paint_resource_globe(canvas, info, frame)
+            continue
         active |= _animate_bar_texture(canvas, info, info.get("fill_texture"), frame)
         flow_frame = -frame % OVERFLOW_FLOW_FRAMES if name == "mana" else frame
         active |= _animate_bar_texture(canvas, info, info.get("overflow_texture"), flow_frame)

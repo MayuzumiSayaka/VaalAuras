@@ -31,6 +31,7 @@ from va_config import (
     RESOURCE_DISPLAY_MODES,
     RESOURCE_GLOBE_POSITIONS,
     RESOURCE_GLOBE_SIZE_RANGE,
+    resource_globe_members,
     BAR_LABELS,
     RESOURCE_BORDER_GLOW_KEYS,
     RESOURCE_CONDITIONAL_COLOR_KEYS,
@@ -1408,13 +1409,24 @@ class SettingsControls:
 
     def _select_bar_from_menu(self):
         name = next(name for name, label in BAR_LABELS.items() if label == self.bar_name.get())
-        self._select_bars((name,))
+        if self.settings["resource_display"] == "Globe":
+            anchor = next((key for key, members in resource_globe_members(self.settings).items()
+                           if name in members.values()), None)
+            self._select_bars((anchor,) if anchor else (), resource=name)
+        else:
+            self._select_bars((name,))
         self.preview.focus_set()
 
-    def _select_bars(self, names):
+    def _select_bars(self, names, *, resource=None):
         self._selected_effect_slots = ()
         self._selected_skill_elements = ()
         self._selected_bars = names
+        if resource is not None:
+            self._inspected_bar = resource
+        elif names and self.settings["resource_display"] == "Globe":
+            members = resource_globe_members(self.settings).get(names[-1], {}).values()
+            if self._inspected_bar not in members:
+                self._inspected_bar = next(iter(members), self._inspected_bar)
         self._sync_bar_editor()
         self._refresh_preview()
 
@@ -1425,6 +1437,8 @@ class SettingsControls:
         return first if all(value == first for value in values) else MIXED_VALUE
 
     def _bar_editor_selection(self):
+        if self.settings["resource_display"] == "Globe":
+            return (self._inspected_bar,)
         return self._selected_bars or (self._inspected_bar,)
 
     def _bar_style_value(self, field):

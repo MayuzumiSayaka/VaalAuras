@@ -252,6 +252,8 @@ class LayoutPreview:
         if key is None:
             return "Select one element"
         if key in BAR_LABELS:
+            if self.settings["resource_display"] == "Globe":
+                return "Left Resource Globe" if key == "life" else "Right Resource Globe"
             return BAR_LABELS[key]
         if key in FLASK_LABELS:
             return FLASK_LABELS[key]
@@ -713,10 +715,6 @@ class LayoutPreview:
         bars_active = _animate_resource_glows(
             canvases["bars"], self._preview_bar_views, values, self.settings, glow_phase
         )
-        if bars_active and (layer := self._preview_alpha_layers.get("bars")) is not None:
-            for info in self._preview_bar_views.values():
-                if info["glow_key"] is not None:
-                    layer.invalidate_photo(info["glow_photo"])
         textures_active = _animate_resource_textures(canvases["bars"], self._preview_bar_views, now)
         for layer in self._preview_alpha_layers.values():
             layer.paint(width, height)
@@ -728,20 +726,37 @@ class LayoutPreview:
                 return name
         return None
 
+    def _preview_bar_hit(self, event):
+        for key, (x, y, w, h) in reversed(self._preview_bars.items()):
+            point = (event.x - x, event.y - y)
+            if not (0 <= point[0] < w and 0 <= point[1] < h):
+                continue
+            info = self._preview_bar_views.get(key, {})
+            if not info.get("globe"):
+                return key, None
+            if not info["shell"].getpixel(point)[3]:
+                continue
+            masks = info["masks"]
+            resource = max(masks, key=lambda name: masks[name].getpixel(point))
+            return key, resource if masks[resource].getpixel(point) else None
+        return None, None
+
     def _preview_hover(self, event):
         item = (self._preview_hit(event, self._effect_slot_rects) or self._preview_hit(event, self._preview_skill_rows)
-                or self._preview_hit(event, self._preview_bars))
+                or self._preview_bar_hit(event)[0])
         self.preview.config(cursor="fleur" if item else "")
 
     def _preview_select_module(self, event):
-        key = (self._preview_hit(event, self._effect_slot_rects) or self._preview_hit(event, self._preview_skill_rows)
-               or self._preview_hit(event, self._preview_bars))
+        key = self._preview_hit(event, self._effect_slot_rects) or self._preview_hit(event, self._preview_skill_rows)
+        resource = None
+        if key is None:
+            key, resource = self._preview_bar_hit(event)
         if key and (group := _layout_selection_group(key)):
             self.preview.focus_set()
             if group == "bars":
                 current = () if self._selected_effect_slots or self._selected_skill_elements else self._selected_bars
                 selected = _toggle_layout_selection(current, self._preview_bars, key)
-                self._select_bars(selected)
+                self._select_bars(selected, resource=resource)
             else:
                 if group == "skills":
                     keys = (*self._preview_skill_rows, *self._effect_slot_rects)
@@ -759,6 +774,7 @@ class LayoutPreview:
     def _preview_press(self, event, extend=False):
         self.preview.focus_set()
         effect = self._preview_hit(event, self._effect_slot_rects)
+        name, resource = self._preview_bar_hit(event)
         if extend:
             if effect:
                 self._selected_skill_elements = ()
@@ -766,14 +782,16 @@ class LayoutPreview:
                 self._selected_effect_slots = (tuple(slot for slot in selected if slot != effect)
                                                if effect in selected else (*selected, effect))
                 self._refresh_preview()
-            elif name := self._preview_hit(event, self._preview_bars):
+            elif name:
                 selected = self._selected_bars
                 if self._selected_effect_slots or self._selected_skill_elements:
-                    self._select_bars((name,))
+                    self._select_bars((name,), resource=resource)
                 elif name not in selected:
-                    self._select_bars((*selected, name))
+                    self._select_bars((*selected, name), resource=resource)
                 elif len(selected) > 1:
                     self._select_bars(tuple(bar for bar in selected if bar != name))
+                elif resource:
+                    self._select_bars(selected, resource=resource)
             return
         if effect:
             if effect in self._selected_skill_elements:
@@ -799,10 +817,11 @@ class LayoutPreview:
             self._start_preview_drag(event, row, self._selected_skill_elements)
             self._refresh_preview()
             return
-        name = self._preview_hit(event, self._preview_bars)
         if name:
             if name not in self._selected_bars or self._selected_effect_slots or self._selected_skill_elements:
-                self._select_bars((name,))
+                self._select_bars((name,), resource=resource)
+            elif resource:
+                self._select_bars(self._selected_bars, resource=resource)
             self._start_preview_drag(event, name, self._selected_bars)
 
     def _start_preview_drag(self, event, name, selected):
