@@ -116,36 +116,75 @@ def _globe_flow_coordinates(width, height):
 
 @lru_cache(maxsize=168)
 def resource_globe_flow(width, height, resource, frame):
-    """Provide slow, low-contrast motion to shade the resource's glass fill."""
+    """Shade a stable, resource-specific pattern with a slow moving current."""
+    relief = _globe_flow_relief(width, height, resource)
     x, y = _globe_flow_coordinates(width, height)
     phase = frame * (2 * np.pi / GLOBE_FLOW_FRAMES)
+    current = (1 + np.sin(3.2 * x + 5.2 * y + .42 * np.sin(6 * x) - phase)) / 2
+    return Image.fromarray(np.rint(242 - 90 * relief + 12 * current).astype(np.uint8))
+
+
+def _crystal_facets(x, y):
+    sites = ((-.88, -.82), (-.18, -.88), (.52, -.75), (1.07, -.46), (-1.10, -.25),
+             (-.42, -.14), (.24, -.35), (.72, .12), (-.91, .51), (-.17, .46),
+             (.27, .33), (.78, .82), (-.55, .91), (.16, 1.02))
+    distance = np.stack([(x - px) ** 2 + (y - py) ** 2 for px, py in sites])
+    lower = np.partition(distance, 1, axis=0)
+    seams = np.exp(-(np.sqrt(lower[1]) - np.sqrt(lower[0])) ** 2 / .009)
+    facets = .5 + .5 * np.sin(distance.argmin(axis=0) * 2.85)
+    return seams, facets
+
+
+@lru_cache(maxsize=36)
+def _globe_flow_relief(width, height, resource):
+    x, y = _globe_flow_coordinates(width, height)
+    grain = .5 + .5 * np.sin(71 * x + 42 * y) * np.sin(53 * y - 22 * x)
     if resource == "life":
-        # Broad, folded currents with a slow downward drift.
-        fold = .7 * np.sin(2.4 * x + 1.6 * y + phase)
-        texture = .68 * np.sin(6.6 * y - 2.4 * x - phase + fold) + .32 * np.sin(3.2 * y + x + phase)
+        # A branching vein runs through dark red marbling.
+        center = .21 * np.sin(2.9 * y) - .12 * y - .14
+        veins = np.exp(-((x - center) / .055) ** 2)
+        for start, direction in ((-.64, 1), (-.25, -1), (.02, 1), (.48, -1)):
+            origin = .21 * np.sin(2.9 * start) - .12 * start - .14
+            branch_x = (x - origin) * direction
+            taper = np.clip(branch_x / .15, 0, 1) * np.clip((.95 - branch_x) / .24, 0, 1)
+            course = start - .53 * branch_x + .07 * np.sin(8 * branch_x)
+            branch = taper * np.exp(-((y - course) / .045) ** 2)
+            veins = np.maximum(veins, branch)
+        folds = (1 + np.sin(14 * x - 6 * y + 2.5 * np.sin(3.1 * y + x))) / 2
+        detail = .37 * folds + .58 * veins
     elif resource == "mana":
-        # A pair of overlapping eddies underneath soft diagonal waves.
-        bend = 1.1 * np.sin(3.7 * x - 2.6 * y + phase)
-        texture = .66 * np.cos(6.7 * x + 4.1 * y + bend - phase) + .34 * np.sin(3.3 * y - 1.4 * x + phase)
+        # Thin water contours wind around two overlapping eddies.
+        bend = 1.7 * np.sin(4.5 * x - 2.2 * y) + 1.2 * np.cos(3.3 * y + x)
+        caustics = np.exp(-(np.sin(9 * x + 8.5 * y + bend) / .35) ** 2)
+        pools = (1 + np.sin(3.2 * y - 4.1 * x + bend)) / 2
+        detail = .54 * caustics + .38 * pools
     elif resource == "shield":
-        # Diagonal, frosted layers with a broad reflective sweep.
-        facets = np.abs(np.sin(5.2 * x - 3.8 * y + .25 * np.sin(4.5 * y)))
-        texture = .54 * (2 * facets - 1) + .46 * np.sin(3.6 * x + 4.9 * y - phase)
+        # Frosted plates have hard seams and fine diagonal scratches.
+        seams, facets = _crystal_facets(x, y)
+        scratches = np.exp(-(np.sin(52 * x - 30 * y) / .25) ** 2)
+        detail = .53 * seams + .32 * facets + .10 * scratches
     elif resource == "ward":
-        # Concentric ripples travel across the band from alternating centres.
-        origin = .35 * np.cos(phase)
-        ripples = np.hypot(x - origin, .65 * y + .48)
-        texture = .72 * np.cos(9.2 * ripples - phase) + .28 * np.sin(4.7 * x + 1.2 * y + phase)
+        # Engraved bands and small seals give the Ward a forged appearance.
+        arc = np.sin(10.5 * x)
+        rings = np.exp(-((np.cos(8.5 * y + .9 * arc)) / .35) ** 2)
+        seals = np.exp(-((np.sin(14 * x) / .35) ** 2 + (y / .32) ** 2))
+        braid = (1 + np.cos(21 * x) * np.sin(9 * y)) / 2
+        detail = .50 * rings + .28 * seals + .17 * braid
     elif resource == "spirit":
-        # Layered wisps drift through a pale, soft haze.
-        wisp = .85 * np.sin(4.8 * y + phase)
-        texture = .57 * np.sin(5.3 * x + 1.8 * y + wisp - phase) + .43 * np.cos(2.9 * x - 3.2 * y + phase)
+        # Fine interleaved wisps trail through a soft, silver fog.
+        flow = 2.3 * np.sin(3.4 * y) + .7 * np.cos(8.1 * y + x)
+        fog = (1 + np.cos(5.3 * x - 4.2 * y + flow)) / 2
+        threads = np.exp(-(np.sin(18 * x + 7.4 * y + 1.7 * flow) / .34) ** 2)
+        detail = .43 * fog + .42 * threads
     elif resource == "rage":
-        # Slow heat waves rise through broad, uneven plumes.
-        plume = 1.2 * np.cos(4.5 * x + 2.3 * y - phase)
-        texture = .69 * np.sin(6.3 * y + 2.9 * x + plume + phase) + .31 * np.cos(5.5 * x + y - phase)
+        # Charred islands leave warm cracks and short ember streaks.
+        cracks, coal = _crystal_facets(y + .12 * np.sin(8 * x), x + .19 * np.sin(7 * y))
+        flecks = (1 + np.sin(31 * x + 15 * y + 2 * np.sin(27 * y))) / 2
+        detail = .61 * (1 - cracks) + .23 * coal + .10 * flecks
     else:
-        # Smooth ink blooms ebb and merge in the Darkness fill.
-        billow = np.cos(3.4 * x + 4.2 * y + phase) * np.sin(3.9 * x - 4.8 * y - phase)
-        texture = .7 * billow + .3 * np.cos(5.8 * x + 1.9 * y + .8 * np.sin(2.5 * y - phase) + phase)
-    return Image.fromarray(np.rint(238 + 13 * texture).astype(np.uint8))
+        # Dense pools of ink spread into curling, fine violet tendrils.
+        curl = 2 * np.sin(4 * y - x) + 1.1 * np.sin(6 * x + 2.8 * y)
+        ink = ((1 + np.cos(7.5 * x + 2 * y + curl)) / 2) ** 2
+        tendrils = np.exp(-(np.sin(13 * x - 12 * y + 1.5 * curl) / .32) ** 2)
+        detail = .63 * ink + .32 * tendrils
+    return np.clip(detail + .05 * grain, 0, 1)

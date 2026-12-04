@@ -67,6 +67,7 @@ from va_hud_layout import _editable_layout, _hidden_live_bars, _ordered_visible,
 from va_overflow import GLOBE_FLOW_FRAMES, OVERFLOW_FLOW_FRAMES, resource_globe_flow, resource_texture_image
 from va_linux import configure_linux_overlay, set_linux_overlay_shape
 from va_overlay_style import overlay_frame, resource_globe_art, resource_globe_liquid, resource_ornament_width, slot_recess
+from va_preview_layer import _picture_font
 from va_skills import _GLORY_SKILLS, _skill_name_key
 from va_theme import GOLD_HI, KEY, build_ornament_rail, get_app_theme
 
@@ -349,7 +350,7 @@ def _globe_label_padding(canvas, settings, members, scale, globe_width, values=N
             width = max(int(canvas.tk.call("font", "measure", font, sample)) for sample in (label, missing))
             dx = max(dx, (width + 1) // 2 + 3)
         height = int(canvas.tk.call("font", "metrics", font, "-linespace"))
-        dy = max(dy, height + max(2, round(globe_width * .025)) + 3 if above else (height + 1) // 2 + 3)
+        dy = max(dy, height + 3 if above else (height + 1) // 2 + 3)
     return dx, dy
 
 
@@ -402,10 +403,11 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
             style = settings["bar_styles"][name]
             manual_size = style["size"]
             size = max(1, round(manual_size * sy)) if manual_size else max(5, round(width * .092))
-            anchor = "center"
             if name == above_label:
-                tx, ty, space = width / 2, shell.getbbox()[1] - max(2, round(width * .025)), max(1, width - 4)
-                anchor = "s"
+                font = (style["font"], -size, "bold")
+                item_id = canvas.create_image(x + width // 2, y + shell.getbbox()[1] - 1, anchor="s", state="hidden")
+                labels[name] = (item_id, None, font, None if manual_size else max(1, width - 4))
+                continue
             elif name in sweeps:
                 middle = width // 2
                 arc_peak = mask.crop((middle, 0, middle + 1, height)).getbbox()
@@ -423,8 +425,8 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
                 left, _, right, _ = mask.crop((0, int(ty), width, int(ty) + 1)).getbbox()
                 tx, space = (left + right) / 2, max(1, right - left - 3)
             font = (style["font"], -size, "bold")
-            shadow = canvas.create_text(x + tx + 1, y + ty + 1, fill="#08070a", font=font, anchor=anchor)
-            text = canvas.create_text(x + tx, y + ty, fill="#fff2df", font=font, anchor=anchor)
+            shadow = canvas.create_text(x + tx + 1, y + ty + 1, fill="#08070a", font=font)
+            text = canvas.create_text(x + tx, y + ty, fill="#fff2df", font=font)
             labels[name] = (text, shadow, font, None if manual_size else space)
     return {
         "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
@@ -436,6 +438,25 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
         "fill_cache": {},
         "shape": _globe_shape(shell, x, y) if sys.platform != "win32" else (),
     }
+
+
+def _update_globe_arc_label(canvas, info, item, font, text):
+    if not text:
+        canvas.itemconfigure(item, state="hidden")
+        return
+    family = canvas.tk.call("font", "actual", font, "-family")
+    picture = _picture_font(family, -font[1], True)
+    left, top, right, bottom = picture.getbbox(text)
+    label = Image.new("RGBA", (right - left + 1, bottom - top))
+    draw = ImageDraw.Draw(label)
+    draw.text((1 - left, -top), text, font=picture, fill="#08070a")
+    draw.text((-left, -top), text, font=picture, fill="#fff2df")
+    # Trim font padding so the one-pixel gap is measured from the ink.
+    if box := label.getbbox():
+        photo = info["above_photo"] = ImageTk.PhotoImage(label.crop(box), master=_tk_master(canvas))
+        canvas.itemconfigure(item, image=photo, state="normal")
+    else:
+        canvas.itemconfigure(item, state="hidden")
 
 
 def _update_resource_globe(canvas, info, values, settings):
@@ -469,12 +490,17 @@ def _update_resource_globe(canvas, info, values, settings):
                     label = f"{ratio:.0%}" if maximum and current is not None else "\u2014"
                     if int(canvas.tk.call("font", "measure", label_font, label)) > room:
                         label = ""
-            for item in (text, shadow):
-                canvas.itemconfigure(item, font=label_font, text=label)
-            if (sys.platform != "win32" and (room is None or name == info["above_label"])
-                    and (box := canvas.bbox(text, shadow))):
+            items = (text,) if shadow is None else (text, shadow)
+            if shadow is None:
+                _update_globe_arc_label(canvas, info, text, label_font, label)
+            else:
+                for item in items:
+                    canvas.itemconfigure(item, font=label_font, text=label)
+            if sys.platform != "win32" and (room is None or shadow is None) and (box := canvas.bbox(*items)):
                 x0, y0, x1, y1 = box
                 info["text_shapes"][name] = (x0, y0, x1 - x0, y1 - y0)
+            else:
+                info["text_shapes"].pop(name, None)
         info["last_values"][name] = value
     if state == info["last_state"]:
         return
@@ -498,7 +524,7 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False):
         return solid
 
     width, height = mask.size
-    tile_height = min(height, 40)
+    tile_height = min(height, 72 if material == "Resource Flow" else 40)
     tile_width = max(1, round(width * tile_height / height))
     if material == "Resource Flow":
         shading = resource_globe_flow(tile_width, tile_height, name, frame)
