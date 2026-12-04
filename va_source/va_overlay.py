@@ -714,7 +714,7 @@ def _animate_resource_glows(canvas, bars, values, settings, phase):
     return active
 
 
-def _animate_bar_texture(canvas, info, texture, frame):
+def _animate_bar_texture(canvas, info, texture, frame, *, resource=None):
     if texture is None:
         return False
     fill = texture["fill"]
@@ -727,7 +727,8 @@ def _animate_bar_texture(canvas, info, texture, frame):
             canvas.itemconfigure(texture["item"], state="hidden")
             return False
         width, height = info["fill_rect"][2:]
-        image = resource_texture_image(width, height, info["radius"], *fill, frame=key[1], orb=texture["orb"])
+        image = resource_texture_image(width, height, info["radius"], *fill, frame=key[1],
+                                       orb=texture["orb"], resource=resource)
         photo = texture["photo"]
         if photo is None:
             texture["photo"] = ImageTk.PhotoImage(image, master=canvas)
@@ -756,7 +757,7 @@ def _animate_resource_textures(canvas, bars, now, *, glow_phase=None):
             continue
         active |= _animate_bar_texture(canvas, info, info.get("fill_texture"), frame)
         flow_frame = -frame % OVERFLOW_FLOW_FRAMES if name == "mana" else frame
-        active |= _animate_bar_texture(canvas, info, info.get("overflow_texture"), flow_frame)
+        active |= _animate_bar_texture(canvas, info, info.get("overflow_texture"), flow_frame, resource=name)
     return active
 
 
