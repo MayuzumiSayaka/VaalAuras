@@ -23,12 +23,14 @@ from va_config import (
     LAYOUT_GRID,
     OVERLAY_ALPHA_MODULES,
     REFERENCE_SIZE,
+    SAMPLE_VALUES,
     SIDE_ORDER,
     active_warcry_skills,
     app_theme_name,
     effect_bar_label,
     exerted_counter_config,
     is_warcry_skill,
+    resource_globe_members,
 )
 from va_effect_glow import effect_glow_frame
 from va_flasks import sample_flasks
@@ -41,7 +43,7 @@ from va_layout_menu import LayoutMenu
 from va_layout_presets import SKILL_BINDING_FIELDS
 from va_overlay import (
     ImageTk, _animate_resource_glows, _animate_resource_textures, _create_resource_bar, _draw_divinity_wings,
-    _update_resource_bar,
+    _globe_label_padding, _update_resource_bar,
 )
 from va_perf_monitor import PerfGraphWidget
 from va_preview_layer import PreviewOpacityLayer
@@ -351,6 +353,13 @@ class LayoutPreview:
         bars, rows, slots, icons, _ = self._layout_geometry(hidden_bars=hidden_bars)
         wings = divinity_wing_layout(self.settings, bars)
         rects = [*bars.values(), *rows.values(), *slots.values(), *icons.values(), *(rect for _, rect in wings)]
+        if globes := resource_globe_members(self.settings):
+            values = SAMPLE_VALUES if self.preview_mode.get() == "Sample" else self._values()
+            for name, members in globes.items():
+                if name in bars:
+                    x, y, w, h = bars[name]
+                    px, py = _globe_label_padding(self.preview, self.settings, members, 1, values)
+                    rects.append((x - px, y - py, w + 2 * px, h + 2 * py))
         # Leave room around the HUD as drop space.
         left = min([-420] + [rect[0] - 45 for rect in rects])
         right = max([420] + [rect[0] + rect[2] + 45 for rect in rects])

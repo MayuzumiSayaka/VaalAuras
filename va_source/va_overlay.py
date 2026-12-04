@@ -37,6 +37,7 @@ from va_config import (
     EFFECT_SLOT_KEYS,
     FLASK_SLOT_KEYS,
     KEY_TEXT_RANGES,
+    MAX_RESOURCE_VALUE,
     OVERLAY_ALPHA_MODULES,
     OVERLAY_GRAPHICS,
     OVERLAY_THEME_MODULES,
@@ -325,6 +326,27 @@ def _resource_label(settings, name, current, maximum, ratio):
     return numbers
 
 
+def _globe_label_padding(canvas, settings, members, scale, values=None):
+    """Reserve room for explicitly sized text that can extend past the frame."""
+    dx = dy = 0
+    if not settings["show_text"]:
+        return dx, dy
+    for name in members.values():
+        style = settings["bar_styles"][name]
+        if not style["size"]:
+            continue
+        font = (style["font"], -max(1, round(style["size"] * scale)), "bold")
+        current, maximum = ((MAX_RESOURCE_VALUE, MAX_RESOURCE_VALUE) if values is None
+                            else values.get(name, (None, None)))
+        ratio = MAX_RESOURCE_VALUE if values is None else _resource_ratio(current, maximum)
+        label = _resource_label(settings, name, current, maximum, ratio)
+        missing = _resource_label(settings, name, None, None, 0)
+        width = max(int(canvas.tk.call("font", "measure", font, sample)) for sample in (label, missing))
+        height = int(canvas.tk.call("font", "metrics", font, "-linespace"))
+        dx, dy = max(dx, (width + 1) // 2 + 3), max(dy, (height + 1) // 2 + 3)
+    return dx, dy
+
+
 def _globe_shape(image, x, y):
     # X11 makes the overlay transparent outside these occupied spans.
     width, height = image.size
@@ -371,7 +393,8 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
             if bounds is None:
                 continue
             style = settings["bar_styles"][name]
-            size = max(5, min(round(width * .12), round(style["size"] * sy) or round(width * .092)))
+            manual_size = style["size"]
+            size = max(1, round(manual_size * sy)) if manual_size else max(5, round(width * .092))
             if name in sweeps:
                 middle = width // 2
                 arc_peak = mask.crop((middle, 0, middle + 1, height)).getbbox()
@@ -379,9 +402,10 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
                     continue
                 _, top, _, bottom = arc_peak
                 tx, ty, space = width / 2, (top + bottom) / 2, round(width * .32)
-                size = min(size, bottom - top - 1)
-                if size < 5:
-                    continue
+                if not manual_size:
+                    size = min(size, bottom - top - 1)
+                    if size < 5:
+                        continue
             else:
                 _, top, _, bottom = bounds
                 ty = (top + bottom) / 2
@@ -390,11 +414,12 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
             font = (style["font"], -size, "bold")
             shadow = canvas.create_text(x + tx + 1, y + ty + 1, fill="#08070a", font=font)
             text = canvas.create_text(x + tx, y + ty, fill="#fff2df", font=font)
-            labels[name] = (text, shadow, font, space)
+            labels[name] = (text, shadow, font, None if manual_size else space)
     return {
         "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
         "sweeps": sweeps, "glows": glows,
-        "labels": labels, "last_values": {}, "last_state": None, "texture_frame": 0, "animated_textures": False,
+        "labels": labels, "text_shapes": {}, "last_values": {}, "last_state": None, "texture_frame": 0,
+        "animated_textures": False,
         "fill_layers": {name: (box, mask.crop(box), glass.crop(box))
                         for name, mask in masks.items() if (box := mask.getbbox())},
         "fill_cache": {},
@@ -421,16 +446,21 @@ def _update_resource_globe(canvas, info, values, settings):
         if name in info["labels"] and value != info["last_values"].get(name):
             text, shadow, font, room = info["labels"][name]
             label = _resource_label(settings, name, current, maximum, ratio)
-            size = -font[1]
-            while size > 5 and int(canvas.tk.call("font", "measure", (font[0], -size, font[2]), label)) > room:
-                size -= 1
-            label_font = (font[0], -size, font[2])
-            if int(canvas.tk.call("font", "measure", label_font, label)) > room:
-                label = f"{ratio:.0%}" if maximum and current is not None else "\u2014"
+            label_font = font
+            if room is not None:
+                size = -font[1]
+                while size > 5 and int(canvas.tk.call("font", "measure", (font[0], -size, font[2]), label)) > room:
+                    size -= 1
+                label_font = (font[0], -size, font[2])
                 if int(canvas.tk.call("font", "measure", label_font, label)) > room:
-                    label = ""
+                    label = f"{ratio:.0%}" if maximum and current is not None else "\u2014"
+                    if int(canvas.tk.call("font", "measure", label_font, label)) > room:
+                        label = ""
             for item in (text, shadow):
                 canvas.itemconfigure(item, font=label_font, text=label)
+            if sys.platform != "win32" and room is None and (box := canvas.bbox(text, shadow)):
+                x0, y0, x1, y1 = box
+                info["text_shapes"][name] = (x0, y0, x1 - x0, y1 - y0)
         info["last_values"][name] = value
     if state == info["last_state"]:
         return
@@ -1777,11 +1807,14 @@ class OverlayRenderer:
             left, top = min(left, x), min(top, y)
             right, bottom = max(right, x + w), max(bottom, y + h)
         for name, (x, y, w, h) in bars.items():
-            text_size = round(self.settings["bar_styles"][name]["size"] * sy)
-            pad = (max(0, math.ceil((text_size * 1.4 - h) / 2))
-                   if self.settings["show_text"] and name not in globe_members else 0)
-            left, top = min(left, x), min(top, y - pad)
-            right, bottom = max(right, x + w), max(bottom, y + h + pad)
+            if name in globe_members:
+                px, py = _globe_label_padding(self.root, self.settings, globe_members[name], sy)
+            else:
+                text_size = round(self.settings["bar_styles"][name]["size"] * sy)
+                px = 0
+                py = max(0, math.ceil((text_size * 1.4 - h) / 2)) if self.settings["show_text"] else 0
+            left, top = min(left, x - px), min(top, y - py)
+            right, bottom = max(right, x + w + px), max(bottom, y + h + py)
         for x, y, w, h in (*rows.values(), *slots.values()):
             left, top = min(left, x), min(top, y)
             right, bottom = max(right, x + w), max(bottom, y + h)
@@ -2025,6 +2058,9 @@ class OverlayRenderer:
 
         if sys.platform != "win32":
             shapes = {canvas: list(rects) for canvas, rects in cache["shape_static"].items()}
+            if bar_canvas := canvases.get("bars"):
+                for info in cache["bars"].values():
+                    shapes[bar_canvas].extend(info.get("text_shapes", {}).values())
             for slot, _ in effect_views:
                 if slot in cache["effects"]:
                     shapes[canvases[self._effect_module(slot)]].append(cache["effects"][slot]["rect"])
