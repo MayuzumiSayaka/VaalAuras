@@ -31,8 +31,11 @@ def _flow_tile(height, color, frame, resource):
     return tile.resize((width, height), Image.Resampling.LANCZOS)
 
 
-def _tinted_liquid(body, sheen, color, *, reflection_tint=0):
+def _tinted_liquid(body, sheen, color, *, reflection_tint=0, saturation=0):
     rgb = np.asarray(ImageColor.getrgb(color), dtype=np.float32)
+    if saturation and (peak := rgb.max()):
+        floor = saturation * rgb.min()
+        rgb = (rgb - floor) * (peak / (peak - floor))
     pigment = body[..., None] * rgb
     reflection = 255 - reflection_tint * (255 - rgb)
     pigment += (reflection - pigment) * np.clip(sheen, 0, .86)[..., None]
@@ -52,13 +55,7 @@ def _mana_energy_pixels(x, depth, phase, color):
     return _tinted_liquid(body, sheen, color)
 
 
-def _liquid_pixels(x, depth, phase, color, resource):
-    rim = np.exp(-((depth - .012) / .032) ** 2)
-    if resource == "mana":
-        cloud = (.5 + .5 * np.cos(2 * x - 5 * depth + .85 * np.sin(3 * x + 3 * depth))) ** 1.5
-        glow = np.exp(-((depth - .23 - .09 * np.sin(2 * x - phase)) / .33) ** 2)
-        return _tinted_liquid(.44 + .53 * cloud + .24 * glow, .38 * rim + .20 * cloud * glow, color)
-
+def _blood_pixels(x, depth, phase, color):
     # Reflections flash along folded facets while the pigment pools between them.
     u = x + .32 * np.sin(2 * x - 5 * depth) + .21 * np.sin(5 * x + 9 * depth - phase)
     v = depth + .12 * np.sin(3 * x - 4 * depth + phase) + .08 * np.sin(5 * x + 5 * depth)
@@ -70,8 +67,28 @@ def _liquid_pixels(x, depth, phase, color, resource):
     ridges = np.exp(-((slope - .53) / .23) ** 2 - ((cross - .18) / .57) ** 2)
     gleam = np.exp(-((slope + .22) / .36) ** 2 - ((cross + .46) / .42) ** 2)
     body = .29 + .61 * folds + .18 * (.5 + .5 * np.sin(fine))
+    rim = np.exp(-((depth - .012) / .032) ** 2)
     sheen = .60 * ridges + .28 * gleam * folds + .15 * folds * rim
-    return _tinted_liquid(body, sheen, color, reflection_tint=.68)
+    return _tinted_liquid(body, sheen, color, reflection_tint=.68, saturation=.85)
+
+
+def _liquid_pixels(x, depth, phase, color, resource):
+    rim = np.exp(-((depth - .012) / .032) ** 2)
+    if resource == "mana":
+        cloud = (.5 + .5 * np.cos(2 * x - 5 * depth + .85 * np.sin(3 * x + 3 * depth))) ** 1.5
+        glow = np.exp(-((depth - .23 - .09 * np.sin(2 * x - phase)) / .33) ** 2)
+        return _tinted_liquid(.44 + .53 * cloud + .24 * glow, .38 * rim + .20 * cloud * glow, color)
+
+    # A lit surface feeds bands of red light and small motes moving up through the surplus.
+    bend = .70 * np.sin(2 * x + 4 * depth) + .31 * np.sin(5 * x - 7 * depth + phase)
+    current = (.5 + .5 * np.cos(2 * x + 7 * depth + bend)) ** 1.35
+    band = .26 + .11 * np.sin(x + .5 * bend)
+    bloom = np.exp(-((depth - band) / .21) ** 2)
+    motes = np.maximum(0, np.cos(8 * x + 2 * depth + bend)) ** 11
+    motes *= np.maximum(0, np.cos(17 * depth + 3 * x + 2 * phase)) ** 9
+    body = .44 + .58 * current + .21 * bloom
+    sheen = (.38 + .32 * current) * rim + .28 * bloom * current + .46 * motes
+    return _tinted_liquid(body, sheen, color, reflection_tint=.67)
 
 
 @lru_cache(maxsize=96)
@@ -147,11 +164,15 @@ def _globe_flow_coordinates(width, height):
 
 
 @lru_cache(maxsize=96)
-def globe_mana_energy(width, height, top, color, frame):
+def globe_fill_texture(width, height, top, color, frame, material):
     x, y = _globe_flow_coordinates(width, height)
     phase = frame * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
     depth = ((y + 1) * (height - 1) / 2 + .5 - top) / height
-    return Image.fromarray(_mana_energy_pixels(-np.pi * x + phase, depth * 1.45, phase, color))
+    if material == MANA_ENERGY_TEXTURE:
+        pixels = _mana_energy_pixels(-np.pi * x + phase, depth * 1.45, phase, color)
+    else:
+        pixels = _blood_pixels(np.pi * x + phase, depth * 1.45, phase, color)
+    return Image.fromarray(pixels)
 
 
 @lru_cache(maxsize=96)

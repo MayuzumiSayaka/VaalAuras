@@ -44,6 +44,7 @@ from va_config import (
     OVERLAY_THEME_MODULES,
     OVERFLOW_COLORS,
     FILL_TEXTURES,
+    LIFE_GLOBE_TEXTURE,
     MANA_ENERGY_TEXTURE,
     REFERENCE_SIZE,
     RESOURCE_BORDER_GLOW_KEYS,
@@ -67,7 +68,7 @@ from va_effect_glow import (
 from va_flasks import sample_flasks
 from va_hud_layout import _editable_layout, _hidden_live_bars, _ordered_visible, divinity_wing_layout
 from va_overflow import (
-    GLOBE_FLOW_FRAMES, OVERFLOW_FLOW_FRAMES, globe_mana_energy, globe_overflow_liquid,
+    GLOBE_FLOW_FRAMES, OVERFLOW_FLOW_FRAMES, globe_fill_texture, globe_overflow_liquid,
     resource_globe_flow, resource_texture_image,
 )
 from va_linux import configure_linux_overlay, set_linux_overlay_shape
@@ -484,7 +485,7 @@ def _update_resource_globe(canvas, info, values, settings):
         style = settings["bar_styles"][name]
         material = style.get("fill_texture", "Solid")
         if globe_texture == "Resource Flow":
-            material = MANA_ENERGY_TEXTURE if name == "mana" else globe_texture
+            material = {"life": LIFE_GLOBE_TEXTURE, "mana": MANA_ENERGY_TEXTURE}.get(name, globe_texture)
         overflow_texture = style.get("globe_overflow_texture", DEFAULT_GLOBE_OVERFLOW_TEXTURE)
         fill_scale = 255 if name in info["sweeps"] else height
         fill, surplus = round(frac * fill_scale), round(overflow * height)
@@ -528,16 +529,16 @@ def _update_resource_globe(canvas, info, values, settings):
 def _globe_fill_layer(info, name, color, material, frame, *, overflow=False, glow_phase=None, top=0):
     _, mask, glass = info["fill_layers"][name]
     width, height = mask.size
-    if material == MANA_ENERGY_TEXTURE:
+    if material in (LIFE_GLOBE_TEXTURE, MANA_ENERGY_TEXTURE):
         tile_height = min(height, 96)
         tile_width = max(1, round(width * tile_height / height))
-        energy = globe_mana_energy(tile_width, tile_height, top * tile_height / height, color,
-                                   frame % OVERFLOW_FLOW_FRAMES)
+        liquid = globe_fill_texture(tile_width, tile_height, top * tile_height / height, color,
+                                    frame % OVERFLOW_FLOW_FRAMES, material)
         if glow_phase is not None:
-            energy = energy.point(_globe_fill_glow_table(glow_phase, textured=True) * 3)
-        energy = energy.resize(mask.size, Image.Resampling.BILINEAR)
-        energy.putalpha(mask)
-        return energy
+            liquid = liquid.point(_globe_fill_glow_table(glow_phase, textured=True) * 3)
+        liquid = liquid.resize(mask.size, Image.Resampling.BILINEAR)
+        liquid.putalpha(mask)
+        return liquid
     key = (name, overflow)
     previous, solid = info["fill_cache"].get(key, (None, None))
     if color != previous:

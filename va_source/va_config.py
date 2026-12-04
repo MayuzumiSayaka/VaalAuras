@@ -106,6 +106,7 @@ OVERFLOW_TEXTURES = ("Solid", "Still Flow", "Flowing")
 DEFAULT_OVERFLOW_TEXTURE = "Flowing"
 DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Surging"
 GLOBE_OVERFLOW_TEXTURES = (DEFAULT_GLOBE_OVERFLOW_TEXTURE, *OVERFLOW_TEXTURES)
+LIFE_GLOBE_TEXTURE = "Blood"
 MANA_ENERGY_TEXTURE = "Inner Energy"
 DEFAULT_FILL_TEXTURES = {
     "life": "Currents", "shield": "Filaments", "ward": "Filaments", "mana": MANA_ENERGY_TEXTURE,
@@ -365,7 +366,7 @@ DEFAULT_SETTINGS = {
     "resource_display": "Bars",
     "resource_globe_size": 100,
     "resource_globe_order": list(STAT_NAMES),
-    "resource_globe_texture": "Bar textures",
+    "resource_globe_texture": "Resource Flow",
     "app_theme": DEFAULT_APP_THEME,
     "skipped_update_version": "",
     "last_manual_update_check": 0.0,
