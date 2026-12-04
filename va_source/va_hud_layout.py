@@ -17,6 +17,7 @@ from va_config import (
     OVERLAY_GRAPHICS,
     REFERENCE_SIZE,
     RESOURCE_ORNAMENT_BARS,
+    RESOURCE_GLOBE_WARD_WIDTH,
     SIDE_ORDER,
     CUSTOM_EFFECT_BARS,
     effect_bars,
@@ -25,6 +26,7 @@ from va_config import (
     exerted_counter_config,
     is_warcry_skill,
     overlay_theme,
+    resource_globe_members,
 )
 from va_debuff_rules import DEBUFF_SLOTS
 from va_layout_anchors import (
@@ -111,7 +113,7 @@ def _flask_slots(settings, bars, sx=1.0, sy=1.0, moving=None, draft=None):
         pad = max(4, round(6 * sx))
         if (overlay_theme(settings, "bars") == "Divinity"
                 and settings.get("show_divinity_wings", True)
-                and "life" in bars):
+                and "life" in bars and not resource_globe_members(settings)):
             wing_h = round(bars["life"][3] * 1.48)
             wing_w = round(wing_h * .82)
             wing_out = wing_w - round(wing_w * .12)
@@ -209,7 +211,7 @@ def divinity_wing_layout(settings, bars, sx=1.0, sy=1.0, *, origin=(0, 0), avail
 
     wings = []
     for name in RESOURCE_ORNAMENT_BARS:
-        if name not in bars:
+        if name not in bars or (name == "life" and resource_globe_members(settings)):
             continue
         x, y, w, h = bars[name]
         bottom = y + h
@@ -247,6 +249,10 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
         positions = {**positions, moving: draft}
 
     stacks = {side: _ordered_visible(settings, side) for side in SIDE_ORDER}
+    globe = resource_globe_members(settings)
+    if globe:
+        stacks["left"] = ["life"]
+    globe_size = max(8, round(settings.get("resource_globe_size", DEFAULT_SETTINGS["resource_globe_size"]) * min(sx, sy)))
     visible = [name for stack in stacks.values() for name in stack if name not in hidden_bars]
     parents = _bar_parents(positions, visible)
 
@@ -267,10 +273,15 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
     dock_gap = max(1, round(DOCK_GAP * sy))
 
     def height(name):
+        if name == "life" and globe:
+            return globe_size
         return max(3, round(settings["bar_styles"][name]["height"] * sy))
 
     def fixed_width(name):
-        return settings["bar_styles"][name]["fixed_width"]
+        if name == "life" and globe:
+            return globe_size + (round(globe_size * RESOURCE_GLOBE_WARD_WIDTH) if "ward" in globe else 0)
+        width = settings["bar_styles"][name]["fixed_width"]
+        return max(1, round(width * sx)) if width else 0
 
     cfg = settings["skills"]
     groups = {}
@@ -296,8 +307,7 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
         )
 
     def place(name, x, y, width):
-        if fixed_width(name):
-            own_width = max(1, round(fixed_width(name) * sx))
+        if own_width := fixed_width(name):
             x += (width - own_width) // 2
             width = own_width
         for child in bar_docks.get((name, "above"), ()):
@@ -319,7 +329,7 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
             if first:
                 y -= above_height(name)
                 first = False
-            width = max(1, round(fixed_width(name) * sx)) if fixed_width(name) else bar_w
+            width = fixed_width(name) or bar_w
             bar_x = x + bar_w - width if side == "left" else x
             y = place(name, bar_x, y, width) + bar_gap
 
@@ -354,8 +364,8 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
         placement = positions.get(name, {})
         if "x" in placement:
             x, y = round(placement["x"] * sx), round(placement["y"] * sy)
-            width = fixed_width(name) or placement.get("width", BAR_W)
-            place(name, x, y - above_height(name), max(1, round(width * sx)))
+            width = fixed_width(name) or max(1, round(placement.get("width", BAR_W) * sx))
+            place(name, x, y - above_height(name), width)
     return bars, rows, slots
 
 
@@ -480,6 +490,11 @@ def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=
                     inherited[key] = exerted_parent
     if anchors is None:
         anchors = settings["layout_anchors"]
+    first_charm = CHARM_SLOT_KEYS["1"]
+    if ("life" in bars and resource_globe_members(settings)
+            and anchors.get(first_charm) == DEFAULT_SETTINGS["layout_anchors"][first_charm]):
+        # The stock charm position fits below the bars. Let it follow the taller globe.
+        anchors = {key: link for key, link in anchors.items() if key != first_charm}
     if moving is not None:
         anchors = {key: val for key, val in anchors.items() if key != moving}
     icon_parents = {}
@@ -518,7 +533,6 @@ def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=
     screen = (-round(settings["center_x"] * sx), -round(settings["frame_y"] * sy),
               round(REFERENCE_SIZE[0] * sx), round(REFERENCE_SIZE[1] * sy))
     placed = resolve_positions(base, anchors, inherited, screen, sx, sy)
-    first_charm = CHARM_SLOT_KEYS["1"]
     if (first_charm in icons and first_charm != moving and first_charm not in anchors
             and "1" not in settings["charms"]["positions"]):
         visible_bars = {key: placed[key] for key in bars if not depends_on(key, first_charm, anchors, inherited)}

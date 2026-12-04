@@ -62,6 +62,10 @@ DEFAULT_RESOURCE_ANCHORS = {
     },
 }
 STAT_NAMES = ("life", "shield", "ward", "mana", "spirit", "rage", "darkness")
+RESOURCE_DISPLAY_MODES = ("Bars", "Globe")
+RESOURCE_GLOBE_SIZE_RANGE = (64, 320)
+RESOURCE_GLOBE_MEMBERS = ("life", "shield", "ward")
+RESOURCE_GLOBE_WARD_WIDTH = 0.24
 RESOURCE_ORNAMENT_BARS = ("life", "mana")
 RESOURCE_BORDER_GLOW_KEYS = tuple(f"{name}_low_glow" for name in RESOURCE_ORNAMENT_BARS)
 RESOURCE_CONDITIONAL_COLOR_KEYS = (
@@ -350,6 +354,8 @@ DEFAULT_SETTINGS = {
     "detection_system": "",
     "gpu_device": "",
     "show_text": True,
+    "resource_display": "Bars",
+    "resource_globe_size": 100,
     "app_theme": DEFAULT_APP_THEME,
     "skipped_update_version": "",
     "last_manual_update_check": 0.0,
@@ -474,6 +480,12 @@ DEFAULT_SETTINGS = {
         "show_unconfigured": True, "rules": {},
     },
 }
+
+
+def resource_globe_members(settings):
+    if settings.get("resource_display") != "Globe":
+        return ()
+    return tuple(name for name in RESOURCE_GLOBE_MEMBERS if settings["bar_visibility"].get(name, True))
 
 
 def clean_resource_textures(style, name):

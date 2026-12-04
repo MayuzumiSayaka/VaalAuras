@@ -21,8 +21,9 @@ from va_sound_alerts import normalize_sound_alerts
 LAYOUT_SLOTS = tuple(str(number) for number in range(1, 11))
 MAX_LAYOUT_NAME_LENGTH = 32
 POSITION_FIELDS = ("gap", "center_x", "frame_y")
+RESOURCE_DISPLAY_FIELDS = ("resource_display", "resource_globe_size")
 LAYOUT_FIELDS = (*POSITION_FIELDS, "bar_visibility", "bar_order_left", "bar_order_right",
-                 "bar_positions", "layout_anchors")
+                 "bar_positions", "layout_anchors", *RESOURCE_DISPLAY_FIELDS)
 BAR_SIZE_FIELDS = ("height", "fixed_width")
 BAR_COLOR_KEYS = (*STAT_NAMES, *RESOURCE_BORDER_GLOW_KEYS, "life_low", "mana_low",
                   "rage_full", "darkness_full", "bg", "line")
@@ -411,7 +412,7 @@ def _merge_layout_anchors(anchors, custom_anchors):
 
 
 def layout_snapshot(settings, *, include_custom=True, previous=None, name=None):
-    layout = {field: settings[field] for field in LAYOUT_FIELDS}
+    layout = {field: settings.get(field, DEFAULT_SETTINGS[field]) for field in LAYOUT_FIELDS}
     layout["bar_styles"] = {name: {field: style[field] for field in BAR_SIZE_FIELDS}
                             for name, style in settings["bar_styles"].items()}
     skills = settings["skills"]
@@ -456,7 +457,7 @@ def apply_layout(settings, layout, *, include_custom=True):
     if not include_custom:
         layout["layout_anchors"] = _merge_layout_anchors(layout["layout_anchors"], settings["layout_anchors"])
     for field in LAYOUT_FIELDS:
-        settings[field] = layout[field]
+        settings[field] = layout.get(field, deepcopy(DEFAULT_SETTINGS[field]))
     for name, sizes in layout["bar_styles"].items():
         settings["bar_styles"][name].update(sizes)
     for group in EFFECT_GROUPS:

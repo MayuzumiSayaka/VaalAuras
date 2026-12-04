@@ -74,6 +74,13 @@ def resource_glow_image(width, height, radius, color, frame, *, framed=True):
     return Image.fromarray(rgba)
 
 
+def resource_globe_glow_image(mask, color, frame):
+    pulse = 0.66 + 0.30 * math.cos(math.tau * frame / _FRAMES * 2)
+    image = Image.new("RGBA", mask.size, color)
+    image.putalpha(mask.point(lambda value: round(value * pulse)))
+    return image
+
+
 @lru_cache(maxsize=16)
 def _inset_effect_geometry(width, height):
     distance, angle, _ = _rounded_glow_geometry(width, height)

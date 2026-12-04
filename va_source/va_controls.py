@@ -28,6 +28,8 @@ from va_config import (
     APP_VERSION,
     BADGE_OPACITY_RANGE,
     BAR_HEIGHT_RANGE,
+    RESOURCE_DISPLAY_MODES,
+    RESOURCE_GLOBE_SIZE_RANGE,
     BAR_LABELS,
     RESOURCE_BORDER_GLOW_KEYS,
     RESOURCE_CONDITIONAL_COLOR_KEYS,
@@ -64,6 +66,7 @@ from va_config import (
     OVERFLOW_TEXTURES,
     FILL_TEXTURES,
     OVERFLOW_COLORS,
+    SIDE_ORDER,
     STAT_NAMES,
     TIMER_TEXT_RANGES,
     _read_buff_categories,
@@ -1268,6 +1271,29 @@ class SettingsControls:
         self._slider(parent, "Alpha", "overlay_alpha.bars", 0, 100, 1, "%")
         self._build_layout_specific_switch(parent, "bars")
         self._section_label(parent, "Appearance")
+        display_mode = tk.StringVar(value=self.settings["resource_display"])
+
+        def sync_resource_display(value):
+            display_mode.set(value)
+            if value == "Globe":
+                globe_controls.pack(fill="x", after=display_picker.master)
+            else:
+                globe_controls.pack_forget()
+
+        def set_resource_display():
+            value = display_mode.get()
+            self.settings["resource_display"] = value
+            sync_resource_display(value)
+            self._render_bar_controls()
+            self._settings_changed()
+            self._refresh_preview()
+
+        display_picker = self._choice(parent, "Life, shield and ward", display_mode, RESOURCE_DISPLAY_MODES,
+                                      set_resource_display)
+        globe_controls = tk.Frame(parent, bg=theme.panel)
+        self._slider(globe_controls, "Globe diameter", "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE, 1, " px")
+        self._layout_controls["resource_display"] = sync_resource_display
+        sync_resource_display(display_mode.get())
         self.bar_name = tk.StringVar()
         self.bar_border = tk.StringVar()
         self.bar_height = tk.StringVar()
@@ -3216,8 +3242,10 @@ class SettingsControls:
                 self._select_catalog_effect(group)
             if (group in ICON_SLOT_KEYS or group == "overlay_alpha"
                     or key.startswith(("skills.cd_text_", "skills.key_text_"))
-                    or key in ("low_life", "low_mana")):
+                    or key in ("low_life", "low_mana", "resource_globe_size")):
                 self._appearance_changed()
+                if key == "resource_globe_size":
+                    self._refresh_preview()
             else:
                 self._settings_changed()
 
@@ -3246,7 +3274,7 @@ class SettingsControls:
 
         variable = tk.DoubleVar(value=float(get_val()))
         group, _, field = key.partition(".")
-        if (key in POSITION_FIELDS or group == "skills" and field in SKILL_LAYOUT_FIELDS
+        if (key in (*POSITION_FIELDS, "resource_globe_size") or group == "skills" and field in SKILL_LAYOUT_FIELDS
                 or group in EFFECT_SLOT_KEYS and field in EFFECT_LAYOUT_FIELDS
                 or group == "charms" and field in CHARM_LAYOUT_FIELDS
                 or group == "flasks" and field in FLASK_LAYOUT_FIELDS):
@@ -3339,23 +3367,27 @@ class SettingsControls:
         columns.pack(fill="x")
         bars, _, _, _, _ = self._layout_geometry()
         for col, (side, title) in enumerate((("left", "LEFT STACK"), ("right", "RIGHT STACK"))):
+            globe = side == "left" and self.settings["resource_display"] == "Globe"
             panel = tk.Frame(columns, bg=theme.panel_2, highlightbackground=theme.line, highlightthickness=1)
             panel.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 7, 0))
             columns.columnconfigure(col, weight=1)
-            self._label(panel, title, theme.muted, 7, True, bg=theme.panel_2).pack(anchor="w", padx=8, pady=(6, 3))
-            order = self._bar_control_order(side, bars)
+            self._label(panel, "RESOURCE GLOBE" if globe else title, theme.muted, 7, True,
+                        bg=theme.panel_2).pack(anchor="w", padx=8, pady=(6, 3))
+            order = SIDE_ORDER[side] if globe else self._bar_control_order(side, bars)
             visible = [name for name in order if name in bars]
             for name in order:
                 row = tk.Frame(panel, bg=theme.panel_2)
                 row.pack(fill="x", padx=6, pady=1)
                 variable = self._bar_visibility_vars[name]
-                variable.set(name in bars)
+                variable.set(self.settings["bar_visibility"].get(name, True) if globe else name in bars)
                 tk.Checkbutton(row, text=BAR_LABELS[name], variable=variable,
                                command=lambda n=name, v=variable: self._set_bar_visible(n, v.get()),
                                bg=theme.panel_2, fg=theme.text, selectcolor=theme.panel_3,
                                activebackground=theme.panel_2,
                                activeforeground=theme.accent_hi, font=("Segoe UI", 8), bd=0,
                                highlightthickness=0, cursor="hand2", anchor="w").pack(side="left", fill="x", expand=True)
+                if globe:
+                    continue
                 up = tk.Button(row, text="↑", width=2, command=lambda s=side, n=name: self._move_bar(s, n, -1),
                                bg=theme.panel_3, fg=theme.text, activebackground=theme.accent, relief="flat", bd=0,
                                font=("Segoe UI", 8, "bold"), cursor="hand2",

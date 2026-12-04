@@ -34,6 +34,9 @@ from va_config import (
     APP_THEMES,
     BADGE_OPACITY_RANGE,
     BAR_HEIGHT_RANGE,
+    RESOURCE_DISPLAY_MODES,
+    RESOURCE_GLOBE_SIZE_RANGE,
+    resource_globe_members,
     BAR_TEXT_ANCHORS,
     BAR_TEXT_FORMATS,
     BAR_W,
@@ -628,6 +631,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     elif key == "overlay_graphics":
                         if value in OVERLAY_GRAPHICS:
                             settings[key] = value
+                    elif key == "resource_display":
+                        if value in RESOURCE_DISPLAY_MODES:
+                            settings[key] = value
+                    elif key == "resource_globe_size":
+                        if type(value) is int:
+                            low, high = RESOURCE_GLOBE_SIZE_RANGE
+                            settings[key] = max(low, min(high, value))
                     elif key == "overlay_alpha":
                         if isinstance(value, dict):
                             for module in OVERLAY_ALPHA_MODULES:
@@ -1612,6 +1622,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         draft_settings = copy.deepcopy(self.settings)
 
         def size_options(name):
+            if name == "life" and draft_settings["resource_display"] == "Globe":
+                return [("Globe diameter", draft_settings, "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE)]
             if name in STAT_NAMES:
                 style = draft_settings["bar_styles"][name]
                 return [("Bar height", style, "height", *BAR_HEIGHT_RANGE),
@@ -1688,6 +1700,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             if group in CUSTOM_EFFECT_BARS else f"{group[:-1].title()} {slot}")
                       for key, (group, slot) in ICON_SLOT_GROUPS.items() if
                       group not in CUSTOM_EFFECT_BARS or draft_settings[group]["kind"]}
+            if draft_settings["resource_display"] == "Globe":
+                result["life"] = "Resource Globe"
             for slot in draft_settings["skills"]["slots"]:
                 result[f"row:{slot['row']}"] = f"Skill row {slot['row'] + 1}"
                 tag = slot.get("key") or slot.get("name") or slot.get("detect_id") or slot["id"]
@@ -2473,9 +2487,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
 
                 overlay_visible_now = True
                 overlay_effects = self._effect_views(sample=True) if self.overlay_test_mode else effect_views
-                hidden_bars = self._overlay_hidden_bars()
+                globe_members = resource_globe_members(self.settings)
+                resource_values = self._values() if globe_members and not self.overlay_test_mode else None
+                hidden_bars = self._overlay_hidden_bars(resource_values)
+                globe_values = tuple(resource_values[name] for name in globe_members) if resource_values else ()
                 cur_overlay_ver = (
-                    self._stats_version, self._skills_version, hidden_bars,
+                    self._stats_version, self._skills_version, hidden_bars, globe_values,
                     self._ui_dirty_counter, self.overlay_test_mode, cd_anim, overlay_effects,
                     self._charm_views, self._flask_views,
                     self._sample_glow_frame(time.monotonic()) if self.overlay_test_mode and show_demo else 0,
@@ -2484,7 +2501,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     monitor = self._current_monitor()
                     if monitor:
                         try:
-                            self._render_overlay_inplace(monitor, overlay_effects, hidden_bars)
+                            self._render_overlay_inplace(monitor, overlay_effects, hidden_bars,
+                                                         resource_values=resource_values)
                         except (tk.TclError, IndexError):
                             self._overlay_cache["ui_key"] = None
                             self._overlay_cache["layout_sig"] = None

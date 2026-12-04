@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 
-from PIL import Image, ImageChops, ImageDraw, ImageOps
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageOps
 
 from va_assets import open_asset_image, resolve_asset
 from va_config import APP_DIR, DATA_DIR
@@ -58,6 +58,76 @@ def resource_ornament_width(width, height):
 
 def _resource_rail(width, height):
     return min(max(_AA, round(height * .14)), (min(width, height) - 1) // 2)
+
+
+def resource_globe_art(width, height, theme, background, members, selection=None):
+    """Paint the shared bezel and return the separate liquid masks."""
+    w, h = width * _AA, height * _AA
+    diameter = min(w, h)
+    center = diameter // 2
+    rail = max(_AA, round(diameter * .047))
+    shadow, metal, light, shade = _METAL.get(theme, ("#0d141e", "#425266", "#bdd0e3", "#5d7189"))
+    size = (w, h)
+
+    def ellipse(right, inset):
+        mask = Image.new("L", size)
+        ImageDraw.Draw(mask).ellipse((inset, inset, right - 1 - inset, h - 1 - inset), fill=255)
+        return mask
+
+    def area(left, right):
+        mask = Image.new("L", size)
+        ImageDraw.Draw(mask).rectangle((left, 0, right - 1, h - 1), fill=255)
+        return mask
+
+    face = ellipse(diameter, 0)
+    face_inner = ellipse(diameter, rail)
+    left, right = area(0, center), area(center, diameter)
+    inner = {
+        "life": ImageChops.multiply(face_inner, area(0, center - rail // 3)),
+        "shield": ImageChops.multiply(face_inner, area(center + rail // 3, diameter)),
+        "ward": ImageChops.subtract(ellipse(w, rail), ellipse(diameter, -rail // 3)),
+    }
+    outer = {
+        "life": ImageChops.multiply(face, left),
+        "shield": ImageChops.multiply(face, right),
+        "ward": ImageChops.subtract(ellipse(w, 0), face),
+    }
+    gradient = Image.linear_gradient("L").resize(size)
+    shell = Image.new("RGBA", size, shadow)
+    bezel = ImageOps.colorize(gradient, light, shade, mid=metal).convert("RGBA")
+    shell.paste(bezel, (0, 0), ellipse(w, _AA))
+    shell.paste(bezel, (0, 0), ellipse(diameter, _AA))
+    trace = ImageDraw.Draw(shell)
+    trace.arc((rail // 2, rail // 2, diameter - 1 - rail // 2, h - 1 - rail // 2),
+              187, 293, fill=light, width=_AA)
+    trace.arc((rail // 2, rail // 2, w - 1 - rail // 2, h - 1 - rail // 2),
+              294, 360, fill=light, width=_AA)
+    glass = ImageOps.colorize(gradient, ImageColor.getrgb(background), shadow, mid=background).convert("RGBA")
+    contour = Image.new("L", size)
+    masks = {}
+    for name in members:
+        contour = ImageChops.lighter(contour, outer[name])
+        shell.paste(glass, (0, 0), inner[name])
+        masks[name] = inner[name].resize((width, height), Image.Resampling.BOX)
+    if selection:
+        edge = ImageChops.subtract(contour, contour.filter(ImageFilter.MinFilter(2 * _AA + 1)))
+        shell.paste(selection, (0, 0, w, h), edge)
+    shell = shell.resize((width, height), Image.Resampling.LANCZOS)
+    shell.putalpha(contour.resize(shell.size, Image.Resampling.BOX).point(lambda value: 255 if value >= 128 else 0))
+    for name, mask in masks.items():
+        masks[name] = ImageChops.multiply(mask, shell.getchannel("A"))
+    return shell, masks
+
+
+def resource_globe_liquid(mask, color):
+    """Shade the liquid with a glass highlight and depth toward the bottom."""
+    rgb = ImageColor.getrgb(color)
+    highlight = tuple(round(value * .74 + 66) for value in rgb)
+    deep = tuple(round(value * .46) for value in rgb)
+    gradient = Image.linear_gradient("L").resize(mask.size)
+    liquid = ImageOps.colorize(gradient, highlight, deep, mid=rgb).convert("RGBA")
+    liquid.putalpha(mask)
+    return liquid
 
 
 def _resource_frame(width, height, theme, radius, selection, endcaps):

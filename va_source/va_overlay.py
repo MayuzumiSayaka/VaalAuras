@@ -11,7 +11,7 @@ from itertools import groupby
 from tkinter import font as tkfont
 from typing import NamedTuple
 
-from PIL import Image, ImageColor, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageOps
 
 from va_assets import open_asset_image
 from va_capture_backend import _open_mss, make_click_through, set_foreground_window
@@ -52,19 +52,20 @@ from va_config import (
     exerted_counter_config,
     is_warcry_skill,
     overlay_theme,
+    resource_globe_members,
     skill_name_key,
 )
 from va_debuff_rules import DEBUFF_SLOTS, place_debuffs
 from va_debuff_tracking import CAPTURED_ICON_SIZE, TrackedDebuff
 from va_effect_glow import (
     DEFAULT_GLOW_STYLE, EFFECT_GLOW_FPS, configured_glow_style, effect_glow_image, ready_glow_image,
-    resource_glow_image,
+    resource_globe_glow_image, resource_glow_image,
 )
 from va_flasks import sample_flasks
 from va_hud_layout import _editable_layout, _hidden_live_bars, _ordered_visible, divinity_wing_layout
 from va_overflow import OVERFLOW_FLOW_FRAMES, resource_texture_image
 from va_linux import configure_linux_overlay, set_linux_overlay_shape
-from va_overlay_style import overlay_frame, resource_ornament_width, slot_recess
+from va_overlay_style import overlay_frame, resource_globe_art, resource_globe_liquid, resource_ornament_width, slot_recess
 from va_skills import _GLORY_SKILLS, _skill_name_key
 from va_theme import GOLD_HI, KEY, build_ornament_rail, get_app_theme
 
@@ -220,6 +221,8 @@ def _bar_texture(canvas, rect, *, animated, orb=None):
 
 def _create_resource_bar(canvas, name, rect, settings, sx, sy, border_color="#000000", *,
                          available_themes=OVERLAY_GRAPHICS):
+    if name == "life" and (members := resource_globe_members(settings)):
+        return _create_resource_globe(canvas, rect, settings, sy, members, border_color, available_themes)
     x, y, w, h = rect
     colors = settings["colors"]
     style = settings["bar_styles"][name]
@@ -292,10 +295,146 @@ def _resource_overflow_color(settings, name):
     return settings["bar_styles"][name].get("overflow_color", OVERFLOW_COLORS[name])
 
 
+def _resource_ratio(current, maximum):
+    return max(0.0, current / maximum) if current is not None and maximum and maximum > 0 else 0.0
+
+
+def _resource_fill_color(settings, name, current, maximum, frac):
+    color_key = name
+    if current is not None and maximum and maximum > 0:
+        if name == "life" and settings.get("show_low_life_color", True) and frac < settings["low_life"]:
+            color_key = "life_low"
+        elif name == "mana" and settings.get("show_low_mana_color", True) and frac <= settings["low_mana"]:
+            color_key = "mana_low"
+        elif (name in ("rage", "darkness") and settings.get(f"show_full_{name}_color", True)
+              and current >= maximum):
+            color_key = f"{name}_full"
+    return settings["colors"][color_key]
+
+
+def _resource_label(settings, name, current, maximum, ratio):
+    if current is None or maximum is None:
+        return f"{BAR_LABELS[name]}   \u2014"
+    text_format = settings["bar_styles"][name]["text_format"]
+    numbers = f"{current:,} / {maximum:,}"
+    percentage = f"{ratio:.0%}" if maximum else "\u2014"
+    if text_format == "Percentage":
+        return percentage
+    if text_format == "Both":
+        return f"{numbers} ({percentage})"
+    return numbers
+
+
+def _globe_shape(image, x, y):
+    # X11 makes the overlay transparent outside these occupied spans.
+    width, height = image.size
+    alpha = image.getchannel("A").tobytes()
+    spans = []
+    for row in range(height):
+        data = alpha[row * width:(row + 1) * width]
+        start = data.find(b"\xff")
+        while start >= 0:
+            end = data.find(b"\x00", start)
+            if end < 0:
+                end = width
+            spans.append((x + start, y + row, end - start, 1))
+            start = data.find(b"\xff", end)
+    return spans
+
+
+def _create_resource_globe(canvas, rect, settings, sy, members, border_color, available_themes):
+    x, y, width, height = rect
+    theme = overlay_theme(settings, "bars", available=available_themes)
+    selection = border_color if border_color != "#000000" else None
+    shell, masks = resource_globe_art(width, height, theme, settings["colors"]["bg"], members, selection)
+    photo = ImageTk.PhotoImage(shell, master=_tk_master(canvas))
+    item = canvas.create_image(x, y, image=photo, anchor="nw")
+    glow_item = glow_mask = None
+    if "life" in masks:
+        life = masks["life"]
+        rim = ImageChops.subtract(life.filter(ImageFilter.MaxFilter(5)), life)
+        glow_mask = ImageChops.multiply(rim, shell.getchannel("A"))
+        glow_item = canvas.create_image(x, y, anchor="nw", state="hidden")
+    labels = {}
+    if settings["show_text"]:
+        for name in members:
+            row = masks[name].crop((0, height // 2, width, height // 2 + 1)).getbbox()
+            if row is None:
+                continue
+            left, _, right, _ = row
+            tx, space = (left + right) / 2, max(1, right - left - 3)
+            style = settings["bar_styles"][name]
+            size = max(5, min(round(height * .14), round(style["size"] * sy) or round(height * .11)))
+            if name == "ward":
+                size = max(5, min(size, round(height * .08)))
+            font = (style["font"], -size, "bold")
+            shadow = canvas.create_text(x + tx + 1, y + height / 2 + 1, fill="#08070a", font=font)
+            text = canvas.create_text(x + tx, y + height / 2, fill="#fff2df", font=font)
+            labels[name] = (text, shadow, font, space)
+    return {
+        "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
+        "levels": {}, "layers": {}, "labels": labels, "last_values": {}, "last_state": None,
+        "shape": _globe_shape(shell, x, y) if sys.platform != "win32" else (),
+        "glow_item": glow_item, "glow_mask": glow_mask, "glow_key": None, "glow_photo": None,
+    }
+
+
+def _update_resource_globe(canvas, info, values, settings):
+    height = info["shell"].height
+    state = []
+    for name in info["masks"]:
+        current, maximum = value = values.get(name, (None, None))
+        ratio = _resource_ratio(*value)
+        frac = min(1.0, ratio)
+        color = _resource_fill_color(settings, name, current, maximum, frac)
+        overflow = min(1.0, 2 * (ratio - 1)) if name == "life" and ratio > 1 else 0.0
+        overflow_color = _resource_overflow_color(settings, name) if overflow else None
+        state.append((name, round(frac * height), color, round(overflow * height), overflow_color))
+        if name in info["labels"] and value != info["last_values"].get(name):
+            text, shadow, font, room = info["labels"][name]
+            label = _resource_label(settings, name, current, maximum, ratio)
+            size = -font[1]
+            while size > 5 and int(canvas.tk.call("font", "measure", (font[0], -size, font[2]), label)) > room:
+                size -= 1
+            label_font = (font[0], -size, font[2])
+            if int(canvas.tk.call("font", "measure", label_font, label)) > room:
+                label = f"{ratio:.0%}" if maximum and current is not None else "\u2014"
+                if int(canvas.tk.call("font", "measure", label_font, label)) > room:
+                    label = ""
+            for item in (text, shadow):
+                canvas.itemconfigure(item, font=label_font, text=label)
+        info["last_values"][name] = value
+    if state == info["last_state"]:
+        return
+    info["last_state"] = state
+    image = info["shell"].copy()
+    for name, fill, color, overflow, overflow_color in state:
+        mask = info["masks"][name]
+        if not (fill or overflow):
+            continue
+        key = color, overflow_color
+        if info["levels"].get(name) != key:
+            info["levels"][name] = key
+            info["layers"][name] = (resource_globe_liquid(mask, color),
+                                    resource_globe_liquid(mask, overflow_color) if overflow else None)
+        liquid, surplus = info["layers"][name]
+        _, start, _, stop = mask.getbbox() or (0, 0, 0, height)
+        for layer, level in ((liquid, fill), (surplus, overflow)):
+            if level:
+                top = stop - round((stop - start) * level / height)
+                cropped = layer.crop((0, top, image.width, height))
+                image.alpha_composite(cropped, (0, top))
+    info["photo"].paste(image)
+    if hasattr(canvas, "invalidate_photo"):
+        canvas.invalidate_photo(info["photo"])
+
+
 def _update_resource_bar(canvas, name, info, values, settings):
+    if info.get("globe"):
+        _update_resource_globe(canvas, info, values, settings)
+        return
     current, maximum = values.get(name, (None, None))
-    valid = current is not None and maximum is not None
-    ratio = max(0.0, current / maximum) if valid and maximum and maximum > 0 else 0.0
+    ratio = _resource_ratio(current, maximum)
     frac = min(1.0, ratio)
     _, y, _, h = info["rect"]
     fill_x, fill_y, fill_w, fill_h = info["fill_rect"]
@@ -304,17 +443,7 @@ def _update_resource_bar(canvas, name, info, values, settings):
     if name in OVERFLOW_COLORS and ratio > 1:
         # A single fill maps the first 50% above maximum to the bar's width.
         overflow_width = fill_w * min(maximum, 2 * (current - maximum)) // maximum
-    colors = settings["colors"]
-    color_key = name
-    if valid and maximum > 0:
-        if name == "life" and settings.get("show_low_life_color", True) and frac < settings["low_life"]:
-            color_key = "life_low"
-        elif name == "mana" and settings.get("show_low_mana_color", True) and frac <= settings["low_mana"]:
-            color_key = "mana_low"
-        elif (name in ("rage", "darkness") and settings.get(f"show_full_{name}_color", True)
-              and current >= maximum):
-            color_key = f"{name}_full"
-    base_color = colors[color_key]
+    base_color = _resource_fill_color(settings, name, current, maximum, frac)
     overflow_color = _resource_overflow_color(settings, name) if overflow_width else ""
     state = (filled, base_color, overflow_width, overflow_color)
     if state != info["last_state"]:
@@ -338,18 +467,7 @@ def _update_resource_bar(canvas, name, info, values, settings):
         if (texture := info.get("overflow_texture")) is not None:
             texture["fill"] = (overflow_offset, overflow_width, overflow_color) if overflow_width else None
     if info["text_id"] is not None:
-        if valid:
-            text_format = settings["bar_styles"][name]["text_format"]
-            numbers = f"{current:,} / {maximum:,}"
-            percentage = f"{ratio:.0%}" if maximum else "—"
-            if text_format == "Percentage":
-                label = percentage
-            elif text_format == "Both":
-                label = f"{numbers} ({percentage})"
-            else:
-                label = numbers
-        else:
-            label = f"{BAR_LABELS[name]}   —"
+        label = _resource_label(settings, name, current, maximum, ratio)
         if label != info["last_label"]:
             info["last_label"] = label
             if info["label_fit"]:
@@ -387,7 +505,7 @@ def _animate_resource_glows(canvas, bars, values, settings, phase):
     active = False
     for name in RESOURCE_ORNAMENT_BARS:
         info = bars.get(name)
-        if info is None or info["glow_item"] is None:
+        if info is None or info.get("glow_item") is None:
             continue
         setting = f"{name}_low_glow"
         current, maximum = values.get(name, (None, None))
@@ -402,14 +520,19 @@ def _animate_resource_glows(canvas, bars, values, settings, phase):
         if key is None:
             canvas.itemconfigure(info["glow_item"], state="hidden")
             continue
-        _, _, width, height = info["rect"]
-        image = resource_glow_image(width, height, info["glow_radius"], ImageColor.getrgb(key[0]), phase,
-                                    framed=bool(info["skin"]))
+        color = ImageColor.getrgb(key[0])
+        if info.get("globe"):
+            image = resource_globe_glow_image(info["glow_mask"], color, phase)
+        else:
+            _, _, width, height = info["rect"]
+            image = resource_glow_image(width, height, info["glow_radius"], color, phase, framed=bool(info["skin"]))
         if info["glow_photo"] is None:
             info["glow_photo"] = ImageTk.PhotoImage(image, master=canvas)
             canvas.itemconfigure(info["glow_item"], image=info["glow_photo"])
         else:
             info["glow_photo"].paste(image)
+            if hasattr(canvas, "invalidate_photo"):
+                canvas.invalidate_photo(info["glow_photo"])
         if previous is None:
             canvas.itemconfigure(info["glow_item"], state="normal")
     return active
@@ -1471,10 +1594,17 @@ class OverlayRenderer:
             values = self._values()
             hidden_bars = _hidden_live_bars(self.settings, values)
             canvas = self._overlay_cache["canvases"].get("bars")
+            globe_members = resource_globe_members(self.settings)
+            globe = self._overlay_cache["bars"].get("life", {})
             for side in ("left", "right"):
                 for name in _ordered_visible(self.settings, side):
                     value = values.get(name, (None, None))
                     if name in hidden_bars or None in value:
+                        continue
+                    if name in globe_members:
+                        if (canvas is None or globe.get("last_values", {}).get(name) != value
+                                or canvas.itemcget(globe["item"], "state") == "hidden"):
+                            missing.append(("resource_globe_not_rendered", name))
                         continue
                     info = self._overlay_cache["bars"].get(name)
                     if (canvas is None or info is None or info.get("last_value") != value
@@ -1564,12 +1694,14 @@ class OverlayRenderer:
                         if key.startswith("exerted:") and alpha["skills"]}
         left, top, right, bottom = 0, 0, 1, 1
         wings = divinity_wing_layout(self.settings, bars, sx, sy)
+        globe_members = resource_globe_members(self.settings)
         for x, y, w, h in (*charms.values(), *flasks.values(), *exerted_bars.values(), *(rect for _, rect in wings)):
             left, top = min(left, x), min(top, y)
             right, bottom = max(right, x + w), max(bottom, y + h)
         for name, (x, y, w, h) in bars.items():
             text_size = round(self.settings["bar_styles"][name]["size"] * sy)
-            pad = max(0, math.ceil((text_size * 1.4 - h) / 2)) if self.settings["show_text"] else 0
+            pad = (max(0, math.ceil((text_size * 1.4 - h) / 2))
+                   if self.settings["show_text"] and not (name == "life" and globe_members) else 0)
             left, top = min(left, x), min(top, y - pad)
             right, bottom = max(right, x + w), max(bottom, y + h + pad)
         for x, y, w, h in (*rows.values(), *slots.values()):
@@ -1635,8 +1767,8 @@ class OverlayRenderer:
             window.geometry(f"{width}x{height}+{x}+{y}")
             canvas.configure(width=width, height=height)
 
-    def _overlay_hidden_bars(self):
-        return () if self.overlay_test_mode else _hidden_live_bars(self.settings, self._values())
+    def _overlay_hidden_bars(self, values=None):
+        return () if self.overlay_test_mode else _hidden_live_bars(self.settings, values or self._values())
 
     def _sample_resource_values(self):
         values = SAMPLE_VALUES.copy()
@@ -1667,7 +1799,7 @@ class OverlayRenderer:
         return values
 
 
-    def _render_overlay_inplace(self, monitor, effect_views, hidden_bars):
+    def _render_overlay_inplace(self, monitor, effect_views, hidden_bars, *, resource_values=None):
         canvas = self.overlay_canvas
         if canvas is None:
             return
@@ -1682,6 +1814,7 @@ class OverlayRenderer:
             flask_cfg = self.settings["flasks"]
             visible_slots = [slot for slot in cfg["slots"] if slot["id"] in slots]
             wings = divinity_wing_layout(self.settings, bars, sx, sy)
+            globe_members = resource_globe_members(self.settings)
             plan = _overlay_layer_plan(self.settings)
             exerted_sig = tuple(
                 (k, tuple(sorted(exerted_counter_config(self.settings, k).items())))
@@ -1693,11 +1826,12 @@ class OverlayRenderer:
                 tuple(charms.items()), tuple(flasks.items()), tuple(exerted_bars.items()), exerted_sig,
                 flask_cfg.get("border"), flask_cfg.get("show_text"),
                 flask_cfg.get("orientation"),
-                wings,
+                wings, globe_members,
                 tuple(overlay_theme(self.settings, module) for module in OVERLAY_THEME_MODULES),
                 self.settings["show_text"], self.settings["low_life"], self.settings["low_mana"],
                 tuple(self.settings["colors"].items()),
-                tuple(tuple(self.settings["bar_styles"][name].items()) for name in bars),
+                tuple(tuple(self.settings["bar_styles"][name].items())
+                      for name in dict.fromkeys((*bars, *globe_members))),
                 cfg["cd_text_size"], cfg["cd_text_x"], cfg["cd_text_y"],
                 tuple(cfg.get(field, DEFAULT_KEY_TEXT[field]) for field in DEFAULT_KEY_TEXT),
                 tuple((group, kind,
@@ -1721,7 +1855,10 @@ class OverlayRenderer:
                     static_shapes[bar_canvas].extend((wx - left, wy - top, ww, wh) for _, (wx, wy, ww, wh) in wings)
                     for name, (x, y, w, h) in bars.items():
                         rect = x - left, y - top, w, h
-                        cache["bars"][name] = _create_resource_bar(bar_canvas, name, rect, self.settings, sx, sy)
+                        info = cache["bars"][name] = _create_resource_bar(bar_canvas, name, rect, self.settings, sx, sy)
+                        if info.get("globe"):
+                            static_shapes[bar_canvas].extend(info["shape"])
+                            continue
                         text_size = round(self.settings["bar_styles"][name]["size"] * sy)
                         pad = max(0, math.ceil((text_size * 1.4 - h) / 2)) if self.settings["show_text"] else 0
                         static_shapes[bar_canvas].append((rect[0], rect[1] - pad, rect[2], rect[3] + 2 * pad))
@@ -1760,9 +1897,14 @@ class OverlayRenderer:
                     canvas.tag_raise("effect_timer")
 
         canvases = cache["canvases"]
-        if appearance_changed or cache["last_stats_ver"] != self._stats_version or self.overlay_test_mode:
+        globe_view = cache["bars"].get("life", {})
+        globe_values_changed = resource_values is not None and any(
+            resource_values.get(name) != globe_view["last_values"].get(name) for name in globe_view.get("masks", ())
+        )
+        if (appearance_changed or cache["last_stats_ver"] != self._stats_version
+                or self.overlay_test_mode or globe_values_changed):
             cache["last_stats_ver"] = self._stats_version
-            values = self._sample_resource_values() if self.overlay_test_mode else self._values()
+            values = self._sample_resource_values() if self.overlay_test_mode else (resource_values or self._values())
             for name, info in cache["bars"].items():
                 _update_resource_bar(canvases["bars"], name, info, values, self.settings)
 
