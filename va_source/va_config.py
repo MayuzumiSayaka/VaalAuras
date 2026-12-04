@@ -106,8 +106,11 @@ OVERFLOW_TEXTURES = ("Solid", "Still Flow", "Flowing")
 DEFAULT_OVERFLOW_TEXTURE = "Flowing"
 DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Surging"
 GLOBE_OVERFLOW_TEXTURES = (DEFAULT_GLOBE_OVERFLOW_TEXTURE, *OVERFLOW_TEXTURES)
-DEFAULT_FILL_TEXTURES = {"life": "Currents", "shield": "Filaments", "mana": "Nebula"}
-FILL_TEXTURES = ("Solid", *DEFAULT_FILL_TEXTURES.values())
+DEFAULT_FILL_TEXTURES = {
+    "life": "Currents", "shield": "Filaments", "ward": "Filaments", "mana": "Nebula",
+    "spirit": "Filaments", "rage": "Filaments", "darkness": "Filaments",
+}
+FILL_TEXTURES = ("Solid", *dict.fromkeys(DEFAULT_FILL_TEXTURES.values()))
 BAR_STYLE = {"border": "Square", "font": "Segoe UI", "size": 0, "fixed_width": 0}
 MIXED_VALUE = "Mixed"
 SAMPLE_VALUES = {
@@ -408,7 +411,7 @@ DEFAULT_SETTINGS = {
     "bar_order_right": ["rage", "darkness", "spirit", "mana"],
     "bar_styles": {
         name: dict(BAR_STYLE, height=BAR_HEIGHTS[name], text_format="Values",
-                   fill_texture=DEFAULT_FILL_TEXTURES.get(name, "Solid"),
+                   fill_texture=DEFAULT_FILL_TEXTURES[name],
                    text_alignment="Right" if name in SIDE_ORDER["left"] else "Left",
                    **({"overflow_color": OVERFLOW_COLORS[name], "overflow_texture": DEFAULT_OVERFLOW_TEXTURE,
                        "globe_overflow_texture": DEFAULT_GLOBE_OVERFLOW_TEXTURE}
