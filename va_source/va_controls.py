@@ -1330,7 +1330,7 @@ class SettingsControls:
                 self._choice(globe_controls, position.title(), assignments[index], tuple(resources),
                              lambda i=index: swap_assignment(i))
                 index += 1
-        self._section_label(globe_controls, "Resource styling")
+        self._section_label(globe_controls, "Styling")
         self._layout_controls["resource_globe_order"] = sync_assignments
         sync_assignments(self.settings["resource_globe_order"])
         self._layout_controls["resource_display"] = sync_resource_display
