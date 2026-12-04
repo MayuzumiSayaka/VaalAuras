@@ -724,7 +724,7 @@ class LayoutPreview:
         bars_active = _animate_resource_glows(
             canvases["bars"], self._preview_bar_views, values, self.settings, glow_phase
         )
-        textures_active = _animate_resource_textures(canvases["bars"], self._preview_bar_views, now)
+        textures_active = _animate_resource_textures(canvases["bars"], self._preview_bar_views, now, glow_phase=glow_phase)
         for layer in self._preview_alpha_layers.values():
             layer.paint(width, height)
         return effects_active or bars_active or textures_active

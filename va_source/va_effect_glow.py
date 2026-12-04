@@ -74,8 +74,12 @@ def resource_glow_image(width, height, radius, color, frame, *, framed=True):
     return Image.fromarray(rgba)
 
 
+def resource_globe_pulse(frame):
+    return .5 + .5 * math.cos(math.tau * frame / _FRAMES * 2)
+
+
 def resource_globe_glow_image(mask, color, frame):
-    pulse = 0.66 + 0.30 * math.cos(math.tau * frame / _FRAMES * 2)
+    pulse = .36 + .60 * resource_globe_pulse(frame)
     image = Image.new("RGBA", mask.size, color)
     image.putalpha(mask.point(lambda value: round(value * pulse)))
     return image

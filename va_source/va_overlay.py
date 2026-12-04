@@ -61,7 +61,7 @@ from va_debuff_rules import DEBUFF_SLOTS, place_debuffs
 from va_debuff_tracking import CAPTURED_ICON_SIZE, TrackedDebuff
 from va_effect_glow import (
     DEFAULT_GLOW_STYLE, EFFECT_GLOW_FPS, configured_glow_style, effect_glow_image, ready_glow_image,
-    resource_globe_glow_image, resource_glow_image,
+    effect_glow_frame, resource_globe_glow_image, resource_globe_pulse, resource_glow_image,
 )
 from va_flasks import sample_flasks
 from va_hud_layout import _editable_layout, _hidden_live_bars, _ordered_visible, divinity_wing_layout
@@ -86,7 +86,6 @@ _SWIPE_CACHE_MAX = CD_SWIPE_STEPS * 4
 _ICON_CACHE_MAX = 256
 _GLOW_CACHE_MAX = CD_GLOW_FRAMES * 4
 _CD_FONT_CACHE_MAX = 64
-_GLOBE_PULSE_FRAMES = 80
 
 
 def _tk_master(widget):
@@ -316,6 +315,11 @@ def _resource_fill_key(settings, name, current, maximum, frac):
     return color_key
 
 
+def _resource_low_glow(settings, name, current, maximum):
+    return (settings.get(f"{name}_low_glow", False) and current is not None and maximum is not None
+            and maximum > 0 and current / maximum <= settings[f"low_{name}"])
+
+
 def _resource_label(settings, name, current, maximum, ratio):
     if current is None or maximum is None:
         return f"{BAR_LABELS[name]}   \u2014"
@@ -433,7 +437,7 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
         "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
         "sweeps": sweeps, "glows": glows, "above_label": above_label,
         "labels": labels, "text_shapes": {}, "last_values": {}, "last_state": None, "texture_frame": 0,
-        "animated_textures": False,
+        "animated_textures": False, "glow_phase": 0,
         "fill_layers": {name: (box, mask.crop(box), glass.crop(box))
                         for name, mask in masks.items() if (box := mask.getbbox())},
         "fill_cache": {},
@@ -469,7 +473,8 @@ def _update_resource_globe(canvas, info, values, settings):
         ratio = _resource_ratio(*value)
         frac = min(1.0, ratio)
         color = settings["colors"][name]
-        pulse = _resource_fill_key(settings, name, current, maximum, frac) != name
+        pulse = (_resource_fill_key(settings, name, current, maximum, frac) != name
+                 or _resource_low_glow(settings, name, current, maximum))
         overflow = min(1.0, 2 * (ratio - 1)) if name in OVERFLOW_COLORS and ratio > 1 else 0.0
         overflow_color = _resource_overflow_color(settings, name) if overflow else None
         style = settings["bar_styles"][name]
@@ -511,10 +516,10 @@ def _update_resource_globe(canvas, info, values, settings):
                                         or (surplus and overflow_texture == "Flowing"))
         for name, fill, _, material, surplus, _, overflow_texture, pulse in state
     )
-    _paint_resource_globe(canvas, info, info["texture_frame"])
+    _paint_resource_globe(canvas, info, info["texture_frame"], info["glow_phase"])
 
 
-def _globe_fill_layer(info, name, color, material, frame, *, overflow=False):
+def _globe_fill_layer(info, name, color, material, frame, *, overflow=False, glow_phase=None):
     _, mask, glass = info["fill_layers"][name]
     key = (name, overflow)
     previous, solid = info["fill_cache"].get(key, (None, None))
@@ -522,6 +527,8 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False):
         solid = resource_globe_liquid(mask, glass, color)
         info["fill_cache"][key] = color, solid
     if material == "Solid":
+        if glow_phase is not None:
+            return solid.point(_globe_fill_glow_table(glow_phase, textured=False))
         return solid
 
     width, height = mask.size
@@ -539,14 +546,17 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False):
         texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase,
                                          orb=None if overflow else material)
         shading = texture.convert("L").point(lambda value: 222 + value * 33 // 255)
-    shading = shading.resize(mask.size, Image.Resampling.BILINEAR).convert("RGB")
-    liquid = ImageChops.multiply(solid.convert("RGB"), shading)
+    if glow_phase is not None:
+        shading = shading.point(_globe_fill_glow_table(glow_phase, textured=True))
+    shading = shading.resize(mask.size, Image.Resampling.BILINEAR)
+    liquid = ImageChops.multiply(solid.convert("RGB"), shading.convert("RGB"))
     liquid.putalpha(mask)
     return liquid
 
 
-def _paint_resource_globe(canvas, info, frame):
+def _paint_resource_globe(canvas, info, frame, glow_phase):
     info["texture_frame"] = frame
+    info["glow_phase"] = glow_phase
     image = info["shell"].copy()
     height = image.height
     for name, fill, color, material, surplus, overflow_color, overflow_texture, pulsing in info["last_state"]:
@@ -558,9 +568,8 @@ def _paint_resource_globe(canvas, info, frame):
         for level, tint, texture, overflow in layers:
             if not level:
                 continue
-            liquid = _globe_fill_layer(info, name, tint, texture, frame, overflow=overflow)
-            if pulsing and not overflow:
-                liquid = liquid.point(_globe_pulse_lut(frame % _GLOBE_PULSE_FRAMES))
+            phase = glow_phase if pulsing and not overflow else None
+            liquid = _globe_fill_layer(info, name, tint, texture, frame, overflow=overflow, glow_phase=phase)
             if not overflow and (progress := info["sweeps"].get(name)):
                 if level < 255:
                     liquid = liquid.copy()
@@ -580,9 +589,14 @@ def _paint_resource_globe(canvas, info, frame):
         canvas.invalidate_photo(info["photo"])
 
 
-@lru_cache(maxsize=_GLOBE_PULSE_FRAMES)
-def _globe_pulse_lut(frame):
-    strength = .89 + .11 * math.cos(math.tau * frame / _GLOBE_PULSE_FRAMES)
+@lru_cache(maxsize=168)
+def _globe_fill_glow_table(frame, *, textured):
+    pulse = resource_globe_pulse(frame)
+    strength = .72 + .28 * pulse
+    if textured:
+        # Raise the light ridges as the rim peaks while preserving the resource hue.
+        return tuple(round(value * strength + (255 - value) * pulse * max(0, (value - 165) / 90) * .72)
+                     for value in range(256))
     channel = tuple(round(value * strength) for value in range(256))
     return channel * 3 + tuple(range(256))
 
@@ -669,8 +683,7 @@ def _animate_resource_glows(canvas, bars, values, settings, phase):
             continue
         setting = f"{name}_low_glow"
         current, maximum = values.get(name, (None, None))
-        low = (settings.get(setting) and current is not None and maximum is not None and maximum > 0
-               and current / maximum <= settings[f"low_{name}"])
+        low = _resource_low_glow(settings, name, current, maximum)
         key = (settings["colors"][setting], phase) if low else None
         active |= key is not None
         previous = info["glow_key"]
@@ -725,17 +738,18 @@ def _animate_bar_texture(canvas, info, texture, frame):
     return animated
 
 
-def _animate_resource_textures(canvas, bars, now):
+def _animate_resource_textures(canvas, bars, now, *, glow_phase=None):
     active = False
     tick = int(now * EFFECT_GLOW_FPS)
     frame = tick % OVERFLOW_FLOW_FRAMES
+    glow_phase = effect_glow_frame(now) if glow_phase is None else glow_phase
     for name, info in bars.items():
         if info.get("globe"):
             if info["animated_textures"]:
                 active = True
                 globe_frame = tick % GLOBE_FLOW_FRAMES
-                if info["texture_frame"] != globe_frame:
-                    _paint_resource_globe(canvas, info, globe_frame)
+                if (info["texture_frame"], info["glow_phase"]) != (globe_frame, glow_phase):
+                    _paint_resource_globe(canvas, info, globe_frame, glow_phase)
             continue
         active |= _animate_bar_texture(canvas, info, info.get("fill_texture"), frame)
         flow_frame = -frame % OVERFLOW_FLOW_FRAMES if name == "mana" else frame
@@ -1963,7 +1977,7 @@ class OverlayRenderer:
         cache = self._overlay_cache
         canvas = cache.get("canvases", {}).get("bars")
         glow = _animate_resource_glows(canvas, cache["bars"], values, self.settings, phase)
-        textures = _animate_resource_textures(canvas, cache["bars"], time.monotonic())
+        textures = _animate_resource_textures(canvas, cache["bars"], time.monotonic(), glow_phase=phase)
         return glow or textures
 
     def _values(self):
