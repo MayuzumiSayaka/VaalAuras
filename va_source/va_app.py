@@ -74,6 +74,7 @@ from va_config import (
     LEGACY_V18_SKILL_REGIONS,
     OVERLAY_ALPHA_MODULES,
     OVERLAY_GRAPHICS,
+    SAMPLE_VALUES,
     OVERLAY_THEME_MODULES,
     REFERENCE_SIZE,
     SEARCH,
@@ -114,11 +115,11 @@ from va_hud_layout import (
 from va_layout_anchors import clean_anchors
 from va_layout_editor import LayoutEditor
 from va_layout_presets import (
-    LAYOUT_SLOTS, apply_layout, clean_layout_name, clean_module_configs, layout_slot_label, layout_snapshot,
+    LAYOUT_SLOTS, apply_layout, clean_layout_name, clean_module_configs, default_layout, layout_slot_label, layout_snapshot,
 )
 from va_layout_share import IMPORT_SECTIONS, copy_local_layout_sounds, decode_layout, encode_layout, select_layout_settings
 from va_linux import toplevel_window_id as _linux_toplevel_window_id
-from va_overlay import OverlayRenderer, _draw_divinity_wings
+from va_overlay import ImageTk, OverlayRenderer, _animate_resource_textures, _create_resource_bar, _draw_divinity_wings, _update_resource_bar
 from va_perf_monitor import (
     exception_details,
     PERF_OVERLAY_POSITIONS,
@@ -134,7 +135,7 @@ from va_preview import LayoutPreview
 from va_resources import SpatialAnchorMemory, Stat
 from va_skills import _SkillCatalog, _skill_name_key
 from va_sound_alerts import DEFAULT_ALERT_VOLUME, SoundAlertState, SoundPlayer, normalize_sound_alerts
-from va_theme import build_panel_sheen
+from va_theme import build_ornament_rail, build_panel_sheen, render_modern_canvas_backdrop
 from va_updater import (
     UPDATE_CHECK_INTERVAL_SECONDS,
     check_for_update,
@@ -363,7 +364,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self.root.after(40, self._poll_layout_shortcut)
         self.root.after(500, self._refresh_monitors)
         if not any(arg == "--smoke-test" or arg.startswith("--smoke-test=") for arg in sys.argv[1:]):
-            self._update_check_job = self.root.after(3500, lambda: self._check_for_updates_async(manual=False))
+            if self._first_launch:
+                root.after_idle(self._choose_resource_layout)
+            else:
+                self._update_check_job = self.root.after(3500, lambda: self._check_for_updates_async(manual=False))
 
     def _live_sound_alerts(self, group):
         return (self._tracks_sound(group) and self.status in ("running", "warning")
@@ -412,7 +416,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 loaded = json.load(file)
         except (OSError, ValueError):
             loaded = {}
-        return self._settings_with_presets(loaded)
+        settings = self._settings_with_presets(loaded)
+        self._first_launch = not isinstance(loaded, dict) or not loaded
+        if self._first_launch:
+            apply_layout(settings, default_layout("Bars"))
+        return settings
 
     def _settings_with_presets(self, loaded):
         settings = self._settings_from_data(loaded)
@@ -1097,6 +1105,105 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._apply_overlay_geometry()
         self._schedule_save()
 
+    def _choose_resource_layout(self):
+        theme = self._app_theme()
+        win = tk.Toplevel(self.root, bg=theme.panel)
+        win.withdraw()
+        win.transient(self.root)
+        win.title("Resource display")
+        win.resizable(False, False)
+        build_ornament_rail(win, theme).pack(fill="x")
+        body = tk.Frame(win, bg=theme.panel, padx=20, pady=16)
+        body.pack(fill="both", expand=True)
+        tk.Label(body, text="Choose your resource display", bg=theme.panel, fg=theme.text,
+                 font=(theme.title_font, 20, "bold")).pack(anchor="w")
+        self._label(body, "Choose how Life, Mana, and other resources appear on your overlay.",
+                    theme.muted).pack(anchor="w", pady=(2, 14))
+        cards = tk.Frame(body, bg=theme.panel)
+        cards.pack(fill="x")
+
+        previews = []
+        animation_job = None
+
+        def finish(layout=None):
+            if animation_job is not None:
+                win.after_cancel(animation_job)
+            win.destroy()
+            if layout is not None:
+                self._apply_saved_layout(layout)
+            self._save_settings()
+            self._update_check_job = self.root.after(3500, lambda: self._check_for_updates_async(manual=False))
+
+        for column, (mode, title, description) in enumerate((
+            ("Globe", "Globes", "Two round displays group your resources."),
+            ("Bars", "Bars", "Each resource gets its own horizontal bar."),
+        )):
+            layout = default_layout(mode)
+            card = tk.Frame(cards, bg=theme.panel_2, highlightthickness=1, highlightbackground=theme.panel_border)
+            card.grid(row=0, column=column, padx=(0, 10) if column == 0 else 0, sticky="nsew")
+            build_panel_sheen(card, theme).pack(fill="x")
+            preview = tk.Canvas(card, width=274, height=126, bg=theme.ink, highlightthickness=0, takefocus=False)
+            preview.pack(fill="x", padx=8, pady=(8, 0))
+            previews.append((preview, self._resource_layout_preview(preview, layout, theme)))
+            details = tk.Frame(card, bg=theme.panel_2, padx=11, pady=10)
+            details.pack(fill="both", expand=True)
+            self._label(details, title, theme.accent_hi, 13, True).pack(anchor="w")
+            self._label(details, description, theme.muted, 9).pack(anchor="w", pady=(1, 10))
+            button = self._button(details, f"Use {title.lower()}", lambda choice=layout: finish(choice), primary=True)
+            button.pack(fill="x")
+            button.bind("<Return>", lambda _, target=button: target.invoke())
+            preview.configure(cursor="hand2")
+            preview.bind("<Button-1>", lambda _, target=button: target.invoke())
+
+        self._label(body, "You can switch later from Layouts in Edit Mode.", theme.muted, 9).pack(anchor="w", pady=(12, 0))
+        win.protocol("WM_DELETE_WINDOW", finish)
+        win.bind("<Escape>", lambda _: finish())
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 2
+        win.geometry(f"{x:+d}{y:+d}")
+        self._style_windows_title_bar(win)
+        win.deiconify()
+        win.grab_set()
+        button.focus_set()
+
+        def animate():
+            nonlocal animation_job
+            now = time.monotonic()
+            for preview, views in previews:
+                _animate_resource_textures(preview, views, now)
+            animation_job = win.after(round(1000 / EFFECT_GLOW_FPS), animate)
+
+        animate()
+
+    def _resource_layout_preview(self, canvas, layout, theme):
+        settings = copy.deepcopy(self.settings)
+        apply_layout(settings, layout)
+        settings["show_text"] = False
+        width, height = (int(canvas.cget(option)) for option in ("width", "height"))
+        if theme.name == "Modern" and ImageTk is not None:
+            canvas.backdrop = ImageTk.PhotoImage(render_modern_canvas_backdrop(theme, width, height), master=canvas)
+            canvas.create_image(0, 0, image=canvas.backdrop, anchor="nw")
+        for x in range(width // 2 % 16, width, 16):
+            canvas.create_line(x, 0, x, height, fill=theme.grid_dim)
+        for y in range(height // 2 % 16, height, 16):
+            canvas.create_line(0, y, width, y, fill=theme.grid_dim)
+
+        bars = _editable_layout(settings)[0]
+        left = min(rect[0] for rect in bars.values())
+        right = max(x + w for x, _, w, _ in bars.values())
+        top = min(rect[1] for rect in bars.values())
+        bottom = max(y + h for _, y, _, h in bars.values())
+        scale = min((width - 24) / (right - left), (height - 24) / (bottom - top))
+        ox, oy = (width - (left + right) * scale) / 2, (height - (top + bottom) * scale) / 2
+        values = {**SAMPLE_VALUES, "life": (2800, 2450)}
+        views = {}
+        for name, (x, y, w, h) in bars.items():
+            rect = round(ox + x * scale), round(oy + y * scale), round(w * scale), round(h * scale)
+            views[name] = _create_resource_bar(canvas, name, rect, settings, scale, scale)
+            _update_resource_bar(canvas, name, views[name], values, settings)
+        return views
+
     def _layout_entries(self, source, load, *, menu=None):
         presets = self.settings["layout_presets"]
 
@@ -1122,7 +1229,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             if slot in LAYOUT_SLOTS and slot in presets:
                 load(presets[slot])
 
-        load_entries = [("Default", lambda: load(layout_snapshot(DEFAULT_SETTINGS)))]
+        load_entries = [
+            ("Default globe layout", lambda: load(default_layout("Globe"))),
+            ("Default bar layout", lambda: load(default_layout("Bars"))),
+        ]
         save_entries = []
         rename_entries = []
         delete_entries = []

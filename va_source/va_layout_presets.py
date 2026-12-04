@@ -453,6 +453,72 @@ def layout_snapshot(settings, *, include_custom=True, previous=None, name=None):
     return deepcopy(layout)
 
 
+def _centered_anchor(x, y, *, snap_x=None, snap_y=None):
+    placement = {"primary": dict(target="screen", edge="center", x=x, y=y)}
+    for role, snap in (("snap_x", snap_x), ("snap_y", snap_y)):
+        if snap:
+            target, edge = snap
+            placement[role] = dict(target=target, edge=edge)
+    return placement
+
+
+def default_layout(display):
+    """Return one of the built-in starter layouts."""
+    layout = layout_snapshot(DEFAULT_SETTINGS)
+    layout.update(resource_display=display, resource_globe_size=90, resource_globe_texture="Resource Flow")
+    layout["bar_visibility"].update(spirit=True, darkness=False)
+    layout["skills"]["slot_size"] = 36
+    for group in EFFECT_GROUPS:
+        layout[group].update(positions={}, slot_size=32)
+    layout["charms"].update(positions={}, slot_size=24)
+    layout["flasks"].update(positions={}, orientation="Horizontal", width=10, height=51)
+
+    anchor = _centered_anchor
+    anchors = {
+        "charm_1": anchor(25, 47),
+        "charm_2": anchor(0, 47, snap_x=("charm_1", "left")),
+        "charm_3": anchor(-25, 47, snap_x=("charm_2", "left")),
+        "flask_life": anchor(-66.5, 54, snap_y=("row:0", "above")),
+        "flask_mana": anchor(66.5, 54, snap_y=("row:0", "above")),
+        "row:1": anchor(0, 115),
+        "darkness": anchor(238, 125.5),
+        "exerted:infernal cry": anchor(0, 54),
+        "exerted:fortifying cry": anchor(0, 43),
+    }
+    if display == "Globe":
+        effect_x, effect_y = 194, -9
+        anchors.update({
+            "life": anchor(-144, 69.5, snap_x=("flask_life", "left")),
+            "mana": anchor(144, 69.5, snap_x=("flask_mana", "right")),
+            "ward": anchor(-238, 67.5),
+            "shield": anchor(-238, 83.5),
+            "rage": anchor(238, 67.5),
+            "spirit": anchor(238, 83.5),
+        })
+    else:
+        effect_x, effect_y = 208, 22
+        anchors.update({
+            "life": anchor(-153, 83.5, snap_x=("row:0", "left")),
+            "mana": anchor(158.5, 83.5, snap_x=("row:0", "right")),
+            "ward": anchor(-153, 46.5, snap_x=("flask_life", "left"), snap_y=("shield", "above")),
+            "shield": anchor(-153, 62.5, snap_x=("flask_life", "left"), snap_y=("life", "above")),
+            "rage": anchor(158.5, 46.5, snap_x=("flask_mana", "right"), snap_y=("spirit", "above")),
+            "spirit": anchor(158.5, 62.5, snap_x=("flask_mana", "right"), snap_y=("mana", "above")),
+        })
+        for name, style in layout["bar_styles"].items():
+            if name != "darkness":
+                style["fixed_width"] = 131
+    anchors["buff_1"] = anchor(-effect_x, effect_y)
+    for slot in range(1, 9):
+        row, column = divmod(slot - 1, 4)
+        anchors[str(slot)] = anchor(effect_x - 33 * column, effect_y - 33 * row)
+    for slot in (1, 2):
+        anchors[str(slot)]["snap_x"] = dict(target=str(slot + 1), edge="right")
+        anchors[str(slot)]["snap_y"] = dict(target=str(slot + 4), edge="below")
+    layout["layout_anchors"] = anchors
+    return layout
+
+
 def apply_layout(settings, layout, *, include_custom=True):
     layout = deepcopy(layout)
     if not include_custom:
