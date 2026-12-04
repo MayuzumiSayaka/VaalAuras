@@ -31,10 +31,11 @@ def _flow_tile(height, color, frame, resource):
     return tile.resize((width, height), Image.Resampling.LANCZOS)
 
 
-def _tinted_liquid(body, sheen, color):
+def _tinted_liquid(body, sheen, color, *, reflection_tint=0):
     rgb = np.asarray(ImageColor.getrgb(color), dtype=np.float32)
     pigment = body[..., None] * rgb
-    pigment += (255 - pigment) * np.clip(sheen, 0, .86)[..., None]
+    reflection = 255 - reflection_tint * (255 - rgb)
+    pigment += (reflection - pigment) * np.clip(sheen, 0, .86)[..., None]
     return np.clip(pigment + .5, 0, 255).astype(np.uint8)
 
 
@@ -66,11 +67,11 @@ def _liquid_pixels(x, depth, phase, color, resource):
     slope = .68 * np.cos(broad) + .35 * np.cos(fine) + .16 * np.cos(13 * u - 28 * v)
     cross = .64 * np.sin(4 * u + 13 * v) + .32 * np.sin(fine - 2 * u)
     folds = .5 + .5 * np.sin(broad)
-    ridges = np.exp(-((slope - .53) / .16) ** 2 - ((cross - .18) / .48) ** 2)
-    gleam = np.exp(-((slope + .22) / .32) ** 2 - ((cross + .46) / .38) ** 2)
+    ridges = np.exp(-((slope - .53) / .23) ** 2 - ((cross - .18) / .57) ** 2)
+    gleam = np.exp(-((slope + .22) / .36) ** 2 - ((cross + .46) / .42) ** 2)
     body = .29 + .61 * folds + .18 * (.5 + .5 * np.sin(fine))
-    sheen = .68 * ridges + .31 * gleam * folds + .17 * folds * rim
-    return _tinted_liquid(body, sheen, color)
+    sheen = .60 * ridges + .28 * gleam * folds + .15 * folds * rim
+    return _tinted_liquid(body, sheen, color, reflection_tint=.68)
 
 
 @lru_cache(maxsize=96)
