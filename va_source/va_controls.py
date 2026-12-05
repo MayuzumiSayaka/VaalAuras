@@ -33,6 +33,7 @@ from va_config import (
     RESOURCE_GLOBE_SIZE_RANGE,
     RESOURCE_GLOBE_TEXTURES,
     GLOBE_OVERFLOW_TEXTURES,
+    dedicated_globe_resources,
     resource_globe_members,
     BAR_LABELS,
     RESOURCE_BORDER_GLOW_KEYS,
@@ -1311,12 +1312,13 @@ class SettingsControls:
         resources = {BAR_LABELS[name]: name for name in STAT_NAMES}
         split_label = "Split resources"
         whole_globes, whole_pickers, split_controls = {}, {}, {}
+        top_arcs, top_pickers = {}, {}
 
         def sync_assignments(order):
-            dedicated = self.settings["resource_globe_single"].values()
+            dedicated = dedicated_globe_resources(self.settings)
             choices = tuple(label for label, name in resources.items() if name not in dedicated)
             for name, control, picker in zip(order, assignments, split_pickers):
-                control.set("On whole globe" if name in dedicated else BAR_LABELS[name])
+                control.set("Used elsewhere" if name in dedicated else BAR_LABELS[name])
                 picker.configure(values=choices)
 
         def swap_assignment(index):
@@ -1330,30 +1332,55 @@ class SettingsControls:
             self._refresh_preview()
 
         def sync_whole_globes(single):
+            top = self.settings["resource_globe_top"]
+            dedicated = dedicated_globe_resources(self.settings)
             for globe, variable in whole_globes.items():
                 resource = single.get(globe)
+                arc = top.get(globe)
                 variable.set(BAR_LABELS[resource] if resource else split_label)
                 whole_pickers[globe].configure(values=(
                     split_label, *(label for label, name in resources.items()
-                                   if name == resource or name not in single.values()),
+                                   if name in (resource, arc) or name not in dedicated),
                 ))
+                top_arcs[globe].set(BAR_LABELS[arc] if arc else "None")
+                picker = top_pickers[globe]
+                picker.configure(values=("None", *(label for label, name in resources.items()
+                                                   if name == arc or name not in dedicated)))
                 if resource:
                     split_controls[globe].pack_forget()
+                    picker.master.pack(fill="x", pady=4)
                 else:
+                    picker.master.pack_forget()
                     split_controls[globe].pack(fill="x")
             sync_assignments(self.settings["resource_globe_order"])
 
-        def set_whole_globe(globe):
-            single = self.settings["resource_globe_single"]
-            resource = resources.get(whole_globes[globe].get())
-            if resource:
-                single[globe] = resource
-            else:
-                single.pop(globe, None)
-            sync_whole_globes(single)
+        def refresh_globe_choice(globe, resource):
+            sync_whole_globes(self.settings["resource_globe_single"])
             self._render_bar_controls()
             self._settings_changed()
             self._select_bars((globe,), resource=resource)
+
+        def set_whole_globe(globe):
+            single = self.settings["resource_globe_single"]
+            top = self.settings["resource_globe_top"]
+            resource = resources.get(whole_globes[globe].get())
+            if resource:
+                single[globe] = resource
+                if top.get(globe) == resource:
+                    top.pop(globe)
+            else:
+                single.pop(globe, None)
+                top.pop(globe, None)
+            refresh_globe_choice(globe, resource)
+
+        def set_top_arc(globe):
+            top = self.settings["resource_globe_top"]
+            resource = resources.get(top_arcs[globe].get())
+            if resource:
+                top[globe] = resource
+            else:
+                top.pop(globe, None)
+            refresh_globe_choice(globe, resource or self.settings["resource_globe_single"][globe])
 
         index = 0
         for (globe, positions), side in zip(RESOURCE_GLOBE_POSITIONS.items(), ("Left globe", "Right globe")):
@@ -1363,6 +1390,9 @@ class SettingsControls:
             whole_globes[globe] = tk.StringVar()
             whole_pickers[globe] = self._choice(group, "Whole globe", whole_globes[globe], (),
                                                 lambda key=globe: set_whole_globe(key))
+            top_arcs[globe] = tk.StringVar()
+            top_pickers[globe] = self._choice(group, "Top arc", top_arcs[globe], (),
+                                              lambda key=globe: set_top_arc(key))
             split = split_controls[globe] = tk.Frame(group, bg=theme.panel)
             for position in positions:
                 split_pickers.append(self._choice(split, position.title(), assignments[index], (),
@@ -3475,24 +3505,27 @@ class SettingsControls:
         columns = tk.Frame(self.bar_controls, bg=theme.panel)
         columns.pack(fill="x")
         bars, _, _, _, _ = self._layout_geometry()
+        globe = self.settings["resource_display"] == "Globe"
+        globe_members = resource_globe_members(self.settings)
+        dedicated = dedicated_globe_resources(self.settings)
         for col, (side, title) in enumerate((("left", "LEFT STACK"), ("right", "RIGHT STACK"))):
-            globe = self.settings["resource_display"] == "Globe"
             panel = tk.Frame(columns, bg=theme.panel_2, highlightbackground=theme.line, highlightthickness=1)
             panel.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 7, 0))
             columns.columnconfigure(col, weight=1)
             self._label(panel, f"{side.upper()} GLOBE" if globe else title, theme.muted, 7, True,
                         bg=theme.panel_2).pack(anchor="w", padx=8, pady=(6, 3))
             if globe:
-                single = self.settings["resource_globe_single"]
                 anchor = "life" if side == "left" else "mana"
-                if anchor in single:
-                    self._label(panel, BAR_LABELS[single[anchor]], theme.text, 8, bg=theme.panel_2).pack(
-                        anchor="w", padx=8, pady=(0, 6))
+                members = globe_members.get(anchor, {})
+                if "full" in members:
+                    for resource in members.values():
+                        self._label(panel, BAR_LABELS[resource], theme.text, 8, bg=theme.panel_2).pack(
+                            anchor="w", padx=8, pady=(0, 6))
                     continue
                 groups = tuple(RESOURCE_GLOBE_POSITIONS.values())
                 order = self.settings["resource_globe_order"]
                 order = order[:len(groups[0])] if side == "left" else order[len(groups[0]):]
-                order = [name for name in order if name not in single.values()]
+                order = [name for name in order if name not in dedicated]
             else:
                 order = self._bar_control_order(side, bars)
             visible = [name for name in order if name in bars]

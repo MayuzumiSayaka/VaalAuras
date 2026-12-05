@@ -367,6 +367,7 @@ DEFAULT_SETTINGS = {
     "resource_globe_size": 100,
     "resource_globe_order": list(STAT_NAMES),
     "resource_globe_single": {},
+    "resource_globe_top": {},
     "resource_globe_texture": "Resource Flow",
     "app_theme": DEFAULT_APP_THEME,
     "skipped_update_version": "",
@@ -495,15 +496,23 @@ DEFAULT_SETTINGS = {
 }
 
 
-def clean_single_globes(value):
-    """Keep at most one dedicated globe for each resource."""
-    single = {}
+def clean_globe_assignments(value, *, whole=None):
+    """Keep unique resource assignments. Top arcs require a whole globe."""
+    assignments = {}
     if isinstance(value, dict):
-        for globe in RESOURCE_GLOBE_POSITIONS:
+        reserved = set(whole.values()) if whole is not None else set()
+        for globe in (RESOURCE_GLOBE_POSITIONS if whole is None else whole):
             resource = value.get(globe)
-            if resource in STAT_NAMES and resource not in single.values():
-                single[globe] = resource
-    return single
+            if resource in STAT_NAMES and resource not in reserved:
+                assignments[globe] = resource
+                reserved.add(resource)
+    return assignments
+
+
+def dedicated_globe_resources(settings):
+    whole = settings.get("resource_globe_single", {})
+    top = settings.get("resource_globe_top", {})
+    return set(whole.values()) | {top[globe] for globe in whole if globe in top}
 
 
 def resource_globe_members(settings):
@@ -512,12 +521,17 @@ def resource_globe_members(settings):
     visibility = settings["bar_visibility"]
     assigned = iter(settings.get("resource_globe_order", STAT_NAMES))
     single = settings.get("resource_globe_single", {})
+    top = settings.get("resource_globe_top", {})
+    dedicated = dedicated_globe_resources(settings)
     globes = {}
     for globe, positions in RESOURCE_GLOBE_POSITIONS.items():
         members = {pos: name for pos, name in zip(positions, assigned)
-                   if name not in single.values() and visibility.get(name, name != "spirit")}
+                   if name not in dedicated and visibility.get(name, name != "spirit")}
         if globe in single:
-            globes[globe] = {"full": single[globe]}
+            members = {"full": single[globe]}
+            if globe in top:
+                members["top"] = top[globe]
+            globes[globe] = members
             continue
         if "bottom" in members and len(members) < len(positions):
             # Only the fourth visible resource occupies the lower arc.

@@ -24,7 +24,7 @@ EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "icons_per_row", "column_ga
 _OPTIONAL_KEYS = frozenset((
     "show_flasks", "flasks", "sound_alerts", "detection_system", "gpu_device", "app_theme",
     "layout_specific_config", "perf_monitor", "low_mana", "overlay_alpha", "hotkeys", "last_manual_update_check",
-    "resource_globe_single",
+    "resource_globe_single", "resource_globe_top",
     *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS,
 ))
 
@@ -123,6 +123,7 @@ def select_layout_settings(current, incoming, sections):
     incoming = deepcopy(incoming)
     incoming.setdefault("low_mana", DEFAULT_SETTINGS["low_mana"])
     incoming.setdefault("resource_globe_single", {})
+    incoming.setdefault("resource_globe_top", {})
     incoming["overlay_alpha"] = {**DEFAULT_SETTINGS["overlay_alpha"], **incoming.get("overlay_alpha", {})}
     for key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS):
         incoming.setdefault(key, DEFAULT_SETTINGS[key])
@@ -152,7 +153,7 @@ def select_layout_settings(current, incoming, sections):
 
     if "bars" in sections:
         for field in ("show_text", "show_divinity_wings", "low_life", "low_mana", "bar_visibility", "resource_display",
-                      "resource_globe_order", "resource_globe_texture", "resource_globe_single",
+                      "resource_globe_order", "resource_globe_texture", "resource_globe_single", "resource_globe_top",
                       *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS):
             settings[field] = incoming[field]
         settings["colors"].update({key: color for key, color in incoming["colors"].items()

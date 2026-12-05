@@ -37,7 +37,7 @@ from va_config import (
     RESOURCE_DISPLAY_MODES,
     RESOURCE_GLOBE_SIZE_RANGE,
     RESOURCE_GLOBE_TEXTURES,
-    clean_single_globes,
+    clean_globe_assignments,
     resource_globe_members,
     BAR_TEXT_ANCHORS,
     BAR_TEXT_FORMATS,
@@ -656,7 +656,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if value in RESOURCE_GLOBE_TEXTURES:
                             settings[key] = value
                     elif key == "resource_globe_single":
-                        settings[key] = clean_single_globes(value)
+                        settings[key] = clean_globe_assignments(value)
                     elif key == "overlay_alpha":
                         if isinstance(value, dict):
                             for module in OVERLAY_ALPHA_MODULES:
@@ -701,6 +701,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         settings[key] = value
         except (OSError, json.JSONDecodeError, TypeError): pass
 
+        settings["resource_globe_top"] = clean_globe_assignments(
+            settings["resource_globe_top"], whole=settings["resource_globe_single"],
+        )
         self._settings_migrated = loaded_version < DEFAULT_SETTINGS["config_version"]
         if loaded_version < 7:
             # Compact the saved Q/E/R/T/F and LMB/MMB/RMB layouts as a whole.
