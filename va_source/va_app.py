@@ -37,6 +37,7 @@ from va_config import (
     RESOURCE_DISPLAY_MODES,
     RESOURCE_GLOBE_SIZE_RANGE,
     RESOURCE_GLOBE_TEXTURES,
+    clean_single_globes,
     resource_globe_members,
     BAR_TEXT_ANCHORS,
     BAR_TEXT_FORMATS,
@@ -654,6 +655,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     elif key == "resource_globe_texture":
                         if value in RESOURCE_GLOBE_TEXTURES:
                             settings[key] = value
+                    elif key == "resource_globe_single":
+                        settings[key] = clean_single_globes(value)
                     elif key == "overlay_alpha":
                         if isinstance(value, dict):
                             for module in OVERLAY_ALPHA_MODULES:

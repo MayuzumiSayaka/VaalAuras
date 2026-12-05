@@ -1801,25 +1801,26 @@ class OverlayRenderer:
             canvas = self._overlay_cache["canvases"].get("bars")
             globes = {name: self._overlay_cache["bars"].get(anchor, {}) for anchor, members in
                       resource_globe_members(self.settings).items() for name in members.values()}
-            for side in ("left", "right"):
-                for name in _ordered_visible(self.settings, side):
-                    value = values.get(name, (None, None))
-                    if name in hidden_bars or None in value:
-                        continue
-                    if name in globes:
-                        globe = globes[name]
-                        if (canvas is None or globe.get("last_values", {}).get(name) != value
-                                or canvas.itemcget(globe["item"], "state") == "hidden"):
-                            missing.append(("resource_globe_not_rendered", name))
-                        continue
-                    info = self._overlay_cache["bars"].get(name)
-                    if (canvas is None or info is None or info.get("last_value") != value
-                            or (info["last_state"][0] > 0
-                                and canvas.itemcget(info["fill_id"], "state") == "hidden")
-                            or ((text_id := info["text_id"]) is not None
-                                and (canvas.itemcget(text_id, "state") == "hidden"
-                                     or canvas.itemcget(text_id, "text") != info["last_label"]))):
-                        missing.append(("resource_bar_not_rendered", name))
+            names = (globes if self.settings["resource_display"] == "Globe" else
+                     [name for side in ("left", "right") for name in _ordered_visible(self.settings, side)])
+            for name in names:
+                value = values.get(name, (None, None))
+                if name in hidden_bars or None in value:
+                    continue
+                if name in globes:
+                    globe = globes[name]
+                    if (canvas is None or globe.get("last_values", {}).get(name) != value
+                            or canvas.itemcget(globe["item"], "state") == "hidden"):
+                        missing.append(("resource_globe_not_rendered", name))
+                    continue
+                info = self._overlay_cache["bars"].get(name)
+                if (canvas is None or info is None or info.get("last_value") != value
+                        or (info["last_state"][0] > 0
+                            and canvas.itemcget(info["fill_id"], "state") == "hidden")
+                        or ((text_id := info["text_id"]) is not None
+                            and (canvas.itemcget(text_id, "state") == "hidden"
+                                 or canvas.itemcget(text_id, "text") != info["last_label"]))):
+                    missing.append(("resource_bar_not_rendered", name))
         if self.settings["skills"]["enabled"] and alpha["skills"]:
             canvas = self._overlay_cache["canvases"].get("skills")
             for slot, step, text, glow in cooldowns:

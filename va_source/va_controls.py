@@ -1307,11 +1307,17 @@ class SettingsControls:
         self._choice(globe_controls, "Globe texture", globe_texture, RESOURCE_GLOBE_TEXTURES, set_globe_texture)
         self._layout_controls["resource_globe_texture"] = globe_texture.set
         assignments = [tk.StringVar() for _ in STAT_NAMES]
+        split_pickers = []
         resources = {BAR_LABELS[name]: name for name in STAT_NAMES}
+        split_label = "Split resources"
+        whole_globes, whole_pickers, split_controls = {}, {}, {}
 
         def sync_assignments(order):
-            for name, control in zip(order, assignments):
-                control.set(BAR_LABELS[name])
+            dedicated = self.settings["resource_globe_single"].values()
+            choices = tuple(label for label, name in resources.items() if name not in dedicated)
+            for name, control, picker in zip(order, assignments, split_pickers):
+                control.set("On whole globe" if name in dedicated else BAR_LABELS[name])
+                picker.configure(values=choices)
 
         def swap_assignment(index):
             order = self.settings["resource_globe_order"].copy()
@@ -1323,16 +1329,49 @@ class SettingsControls:
             self._settings_changed()
             self._refresh_preview()
 
+        def sync_whole_globes(single):
+            for globe, variable in whole_globes.items():
+                resource = single.get(globe)
+                variable.set(BAR_LABELS[resource] if resource else split_label)
+                whole_pickers[globe].configure(values=(
+                    split_label, *(label for label, name in resources.items()
+                                   if name == resource or name not in single.values()),
+                ))
+                if resource:
+                    split_controls[globe].pack_forget()
+                else:
+                    split_controls[globe].pack(fill="x")
+            sync_assignments(self.settings["resource_globe_order"])
+
+        def set_whole_globe(globe):
+            single = self.settings["resource_globe_single"]
+            resource = resources.get(whole_globes[globe].get())
+            if resource:
+                single[globe] = resource
+            else:
+                single.pop(globe, None)
+            sync_whole_globes(single)
+            self._render_bar_controls()
+            self._settings_changed()
+            self._select_bars((globe,), resource=resource)
+
         index = 0
-        for side, positions in zip(("Left globe", "Right globe"), RESOURCE_GLOBE_POSITIONS.values()):
-            self._section_label(globe_controls, side)
+        for (globe, positions), side in zip(RESOURCE_GLOBE_POSITIONS.items(), ("Left globe", "Right globe")):
+            group = tk.Frame(globe_controls, bg=theme.panel)
+            group.pack(fill="x")
+            self._section_label(group, side)
+            whole_globes[globe] = tk.StringVar()
+            whole_pickers[globe] = self._choice(group, "Whole globe", whole_globes[globe], (),
+                                                lambda key=globe: set_whole_globe(key))
+            split = split_controls[globe] = tk.Frame(group, bg=theme.panel)
             for position in positions:
-                self._choice(globe_controls, position.title(), assignments[index], tuple(resources),
-                             lambda i=index: swap_assignment(i))
+                split_pickers.append(self._choice(split, position.title(), assignments[index], (),
+                                                  lambda i=index: swap_assignment(i)))
                 index += 1
         self._section_label(globe_controls, "Styling")
         self._layout_controls["resource_globe_order"] = sync_assignments
-        sync_assignments(self.settings["resource_globe_order"])
+        self._layout_controls["resource_globe_single"] = sync_whole_globes
+        sync_whole_globes(self.settings["resource_globe_single"])
         self._layout_controls["resource_display"] = sync_resource_display
         self.bar_name = tk.StringVar()
         self.bar_border = tk.StringVar()
@@ -3444,9 +3483,16 @@ class SettingsControls:
             self._label(panel, f"{side.upper()} GLOBE" if globe else title, theme.muted, 7, True,
                         bg=theme.panel_2).pack(anchor="w", padx=8, pady=(6, 3))
             if globe:
+                single = self.settings["resource_globe_single"]
+                anchor = "life" if side == "left" else "mana"
+                if anchor in single:
+                    self._label(panel, BAR_LABELS[single[anchor]], theme.text, 8, bg=theme.panel_2).pack(
+                        anchor="w", padx=8, pady=(0, 6))
+                    continue
                 groups = tuple(RESOURCE_GLOBE_POSITIONS.values())
                 order = self.settings["resource_globe_order"]
                 order = order[:len(groups[0])] if side == "left" else order[len(groups[0]):]
+                order = [name for name in order if name not in single.values()]
             else:
                 order = self._bar_control_order(side, bars)
             visible = [name for name in order if name in bars]

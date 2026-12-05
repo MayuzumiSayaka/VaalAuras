@@ -21,7 +21,8 @@ from va_sound_alerts import normalize_sound_alerts
 LAYOUT_SLOTS = tuple(str(number) for number in range(1, 11))
 MAX_LAYOUT_NAME_LENGTH = 32
 POSITION_FIELDS = ("gap", "center_x", "frame_y")
-RESOURCE_DISPLAY_FIELDS = ("resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture")
+RESOURCE_DISPLAY_FIELDS = ("resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
+                           "resource_globe_single")
 LAYOUT_FIELDS = (*POSITION_FIELDS, "bar_visibility", "bar_order_left", "bar_order_right",
                  "bar_positions", "layout_anchors", *RESOURCE_DISPLAY_FIELDS)
 BAR_SIZE_FIELDS = ("height", "fixed_width")

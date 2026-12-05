@@ -366,6 +366,7 @@ DEFAULT_SETTINGS = {
     "resource_display": "Bars",
     "resource_globe_size": 100,
     "resource_globe_order": list(STAT_NAMES),
+    "resource_globe_single": {},
     "resource_globe_texture": "Resource Flow",
     "app_theme": DEFAULT_APP_THEME,
     "skipped_update_version": "",
@@ -494,14 +495,30 @@ DEFAULT_SETTINGS = {
 }
 
 
+def clean_single_globes(value):
+    """Keep at most one dedicated globe for each resource."""
+    single = {}
+    if isinstance(value, dict):
+        for globe in RESOURCE_GLOBE_POSITIONS:
+            resource = value.get(globe)
+            if resource in STAT_NAMES and resource not in single.values():
+                single[globe] = resource
+    return single
+
+
 def resource_globe_members(settings):
     if settings.get("resource_display") != "Globe":
         return {}
     visibility = settings["bar_visibility"]
     assigned = iter(settings.get("resource_globe_order", STAT_NAMES))
+    single = settings.get("resource_globe_single", {})
     globes = {}
     for globe, positions in RESOURCE_GLOBE_POSITIONS.items():
-        members = {pos: name for pos, name in zip(positions, assigned) if visibility.get(name, name != "spirit")}
+        members = {pos: name for pos, name in zip(positions, assigned)
+                   if name not in single.values() and visibility.get(name, name != "spirit")}
+        if globe in single:
+            globes[globe] = {"full": single[globe]}
+            continue
         if "bottom" in members and len(members) < len(positions):
             # Only the fourth visible resource occupies the lower arc.
             slot = next(pos for pos in ("top", "left", "right") if pos not in members)

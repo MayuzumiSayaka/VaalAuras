@@ -93,6 +93,7 @@ def resource_globe_art(width, height, theme, background, members, selection=None
     w, h = width * aa, height * aa
     has_top = "top" in members
     has_bottom = "bottom" in members
+    full = "full" in members
     rim_scale = 1 + 2 * RESOURCE_GLOBE_TRIM
     diameter = min(w / rim_scale, h / (rim_scale + (has_top + has_bottom) * RESOURCE_GLOBE_ARC_HEIGHT))
     r = diameter / 2
@@ -109,7 +110,7 @@ def resource_globe_art(width, height, theme, background, members, selection=None
 
     stroke = aa / r
     division = stroke / 2 if modern and width % 2 == 0 else 0
-    face = (radius <= 1) & (((x < division) & ("left" in members)) | ((x >= division) & ("right" in members)))
+    face = (radius <= 1) & (full | ((x < division) & ("left" in members)) | ((x >= division) & ("right" in members)))
     arc_angles = {pos: limits for pos, limits in (("top", (207, 333)), ("bottom", (27, 153))) if pos in members}
     arc_inner = 1.02 if modern else .984
     arcs = {pos: (radius >= arc_inner) & (radius <= 1.24) & (angle >= start) & (angle <= end)
@@ -142,6 +143,7 @@ def resource_globe_art(width, height, theme, background, members, selection=None
     inset = radius <= (1 - stroke if modern else .802)
     seam_size = stroke / (2 if "left" in members and "right" in members else 1) if modern else .012
     interiors = {
+        "full": inset,
         "left": inset & (x < division - seam_size),
         "right": inset & (x >= division + seam_size),
     }
@@ -164,14 +166,14 @@ def resource_globe_art(width, height, theme, background, members, selection=None
         seam = _globe_mask(inset & (x >= -.012) & (x < .012))
         shell.paste(bezel, (0, 0), seam)
 
-    if relief is not None and ("left" in members or "right" in members):
+    if relief is not None and (full or "left" in members or "right" in members):
         ornaments = Image.new("RGBA", (w, h))
         sides = _globe_relief(relief, max(2, round(diameter * .21)))
         for pos, sign in (("left", -1), ("right", 1)):
-            if pos in members:
+            if full or pos in members:
                 ornaments.alpha_composite(sides, (round(cx + sign * .915 * r - sides.width / 2),
                                                    round(cy - sides.height / 2)))
-        if "left" in members and "right" in members:
+        if full or ("left" in members and "right" in members):
             seal = _globe_relief(relief, max(2, round(diameter * .195)))
             ornaments.alpha_composite(seal, (round(cx - seal.width / 2), round(cy + .948 * r - seal.height / 2)))
         shell.alpha_composite(ornaments)
