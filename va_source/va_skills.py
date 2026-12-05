@@ -1393,13 +1393,19 @@ class _SkillCatalog:
             if inner_scores[best] <= 0.13 and runner_up - inner_scores[best] >= 0.035:
                 return self._template_names[best]
         # Compare relative lightness and color to match dimmed or desaturated icons.
-        if candidate_grids and _has_skill_artwork_detail(rim_crop):
+        if candidate_grids:
             dimmed_scores = self._batch_dimmed_scores(np.stack(candidate_grids))
             ranked = np.argsort(dimmed_scores)
             best = ranked[0]
             runner_up = dimmed_scores[ranked[1]] if len(ranked) > 1 else math.inf
-            if dimmed_scores[best] <= 0.165 and runner_up - dimmed_scores[best] >= 0.030:
-                return self._template_names[best]
+            name = self._template_names[best]
+            score = dimmed_scores[best]
+            lead = runner_up - score
+            if score <= 0.165 and lead >= 0.030:
+                # At zero Glory the artwork can be as dark as the empty slot bevel.
+                dimmed_glory = lead >= 0.035 and _skill_name_key(name) in _GLORY_SKILLS
+                if dimmed_glory or _has_skill_artwork_detail(rim_crop):
+                    return name
         return None
 
     def _inner_skill_scores(self, image):
