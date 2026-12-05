@@ -26,6 +26,17 @@ FLASK_TARGETS = {"Life Flask": "life", "Mana Flask": "mana"}
 DEFAULT_ALERT_VOLUME = 100
 
 
+def cooldown_swipe_finished(watching, slot_id, state, now, *, native_active, dynamic):
+    if state is not None and state.swipe_step_at(now):
+        if native_active:
+            watching.add(slot_id)
+    elif slot_id in watching and (not dynamic or not native_active):
+        # A dynamic swipe can disappear temporarily while the game is hard to read.
+        watching.remove(slot_id)
+        return True
+    return False
+
+
 def normalize_sound_alerts(value):
     alerts = {}
     if not isinstance(value, dict):

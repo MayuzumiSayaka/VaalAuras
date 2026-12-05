@@ -32,6 +32,7 @@ from va_config import (
     CD_MIN_READY_BRIGHTNESS,
     CD_SAMPLE_RADII,
     CD_SCAN_SECTORS,
+    CD_SWIPE_STEPS,
     REFERENCE_SIZE,
     SKILL_REGION_ROWS,
 )
@@ -63,6 +64,15 @@ class _SkillCooldownState(NamedTuple):
         if swipe is None:
             return self.fraction
         return min(self.fraction, max(swipe.remaining - self.swipe_limit, swipe.remaining_at(now)))
+
+    def swipe_step_at(self, now):
+        if self.swipe_duration > 0:
+            # Leave a 15-degree opening so the first frame shows a swipe even on small icons.
+            progress = min(1.0, max(0.0, self.timer_end - now) / self.swipe_duration)
+            return math.ceil(progress * (CD_SWIPE_STEPS - 4))
+        if self.fraction > 0 and now < self.swipe_until:
+            return min(CD_SWIPE_STEPS, math.ceil(self.swipe_fraction_at(now) * CD_SWIPE_STEPS))
+        return 0
 
 
 def _skill_row_bounds(boxes):

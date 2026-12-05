@@ -856,15 +856,8 @@ class OverlayRenderer:
             return None
 
         rem = state.timer_end - now
-        step = 0
-        if state.swipe_duration > 0:
-            if rem > 0:
-                # Leave a 15-degree opening so the first frame shows a swipe even on small icons.
-                progress = min(1.0, rem / state.swipe_duration)
-                step = math.ceil(progress * (CD_SWIPE_STEPS - 4))
-        else:
-            if state.fraction > 0 and now < state.swipe_until:
-                step = min(CD_SWIPE_STEPS, math.ceil(state.swipe_fraction_at(now) * CD_SWIPE_STEPS))
+        step = state.swipe_step_at(now)
+        if state.swipe_duration <= 0:
             if slot.get("dynamic_cd", False):
                 rem = state.dynamic_timer.remaining_at(now) if state.dynamic_timer is not None else 0.0
             elif total > 1.0:

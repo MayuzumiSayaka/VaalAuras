@@ -80,7 +80,7 @@ from va_resources import (
     _resource_scan_ink,
     _small_resource_max_change,
 )
-from va_sound_alerts import RESOURCE_SOUND_STATS
+from va_sound_alerts import RESOURCE_SOUND_STATS, cooldown_swipe_finished
 from va_skills import (
     _GLORY_SKILLS, _SkillGloryTracker, _SkillSwipeTracker, _auto_skill_regions,
     _has_skill_artwork_detail, _is_empty_skill_slot, _skill_artwork_roi, _skill_counts_in_frame, _skill_exerted_in_frame,
@@ -568,6 +568,7 @@ class CaptureWorker:
                 pending_resource_reads = set()
                 verified_maximums = {}
                 swipe_trackers = {}
+                watched_cooldown_swipes = set()
                 glory_trackers = {}
                 exerted_trackers = {}
                 exerted_cache = {}
@@ -2174,6 +2175,8 @@ class CaptureWorker:
                             live_skill_reading = not (resuming_hud or area_loaded or force_recal)
                             skill_alerts = live_skill_reading and self._tracks_sound("skills")
                             glory_alerts = live_skill_reading and self._tracks_sound("glory")
+                            if not skill_alerts or last_sent_skills is None:
+                                watched_cooldown_swipes.clear()
                             previous_cooldowns, _, previous_glory = last_sent_skills or ({}, {}, {})
                             capture_x, capture_y, _, _ = lower_box
                             def cached_skill_dimmed(slot_id, crop_img, ref):
@@ -2239,12 +2242,12 @@ class CaptureWorker:
                                         warcry=sid in layout["warcry_cooldown_slots"],
                                     )
                                     swipe_trackers[sid] = tracker
-                                was_on_cooldown = tracker.swipe_end is not None
+                                dynamic_cd = sid in layout["dynamic_cooldown_slots"]
                                 state = tracker.observe(
                                     cpu_frame, x0 - capture_x, y0 - capture_y,
                                     bool(visual_cds[idx]), configured_cd, skill_sample_time,
                                     recover_stalls=recover_stalls,
-                                    dynamic_cd=sid in layout["dynamic_cooldown_slots"],
+                                    dynamic_cd=dynamic_cd,
                                     defer_ready_glow=layout["defer_skill_ready_glow"],
                                 )
                                 if state is not None:
@@ -2277,7 +2280,10 @@ class CaptureWorker:
                                             swipe_fraction=round(state.fraction, 3) if state else None,
                                             timer_s=round(timer_s, 3) if timer_s is not None else None,
                                         )
-                                if skill_alerts and was_on_cooldown and tracker.swipe_end is None:
+                                if skill_alerts and cooldown_swipe_finished(
+                                    watched_cooldown_swipes, sid, state, skill_sample_time,
+                                    native_active=tracker.swipe_end is not None, dynamic=dynamic_cd,
+                                ):
                                     ready_slots.add(sid)
                             for sid, reference in layout["dim_references"].items():
                                 cd_state = cooldowns.get(sid)
@@ -2290,17 +2296,17 @@ class CaptureWorker:
                                     crop = cpu_frame[y0 - capture_y:y1 - capture_y, x0 - capture_x:x1 - capture_x]
                                     if cached_skill_dimmed(sid, crop, reference) is True:
                                         glory[sid] = (True, None)
-                            for group, slots in (("skills", ready_slots), ("glory", full_glory_slots)):
-                                if slots:
-                                    names = {_skill_name_key(slot["name"]) for slot in self.settings["skills"]["slots"]
-                                             if slot["id"] in slots}
-                                    self.messages.put(("sound_skill_ready", (stop_event, group, sorted(names - {""}))))
                             counts = _skill_counts_in_frame(cpu_frame, skill_boxes, (capture_x, capture_y),
                                                            count_cache)
                             skill_state = (cooldowns, counts, glory)
                             if skill_state != last_sent_skills:
                                 self.messages.put(("skills", skill_state))
                                 last_sent_skills = skill_state
+                            for group, slots in (("skills", ready_slots), ("glory", full_glory_slots)):
+                                if slots:
+                                    names = {_skill_name_key(slot["name"]) for slot in self.settings["skills"]["slots"]
+                                             if slot["id"] in slots}
+                                    self.messages.put(("sound_skill_ready", (stop_event, group, sorted(names - {""}))))
                             if active_warcry_boxes:
                                 exerted = _skill_exerted_in_frame(
                                     cpu_frame, active_warcry_boxes, (capture_x, capture_y),
