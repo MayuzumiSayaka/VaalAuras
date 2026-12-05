@@ -2848,16 +2848,20 @@ class SettingsControls:
         if self._settings_page == "Sounds":
             self._refresh_sound_settings()
 
-    def _apply_detected_skills(self, matches):
+    def _apply_detected_skills(self, matches, *, only_unassigned=False):
         if not self.settings["skills"]["auto_identify"]:
-            return
+            return False
+        applied = False
         changed_with_cd = []
         for idx, slot in enumerate(self.settings["skills"]["slots"]):
             if not slot.get("enabled", True):
                 continue
+            old_name = slot.get("name", "").strip()
+            if only_unassigned and old_name:
+                continue
             name = matches.get(slot.get("detect_id") or slot["key"])
             if name and _skill_name_key(name) != _skill_name_key(slot["name"]):
-                old_name = slot.get("name", "").strip()
+                applied = True
                 old_cd = float(slot.get("cooldown", 0.0) or 0.0)
                 if old_name and old_cd > 0:
                     tag = slot.get("key") or slot.get("detect_id") or slot["id"]
@@ -2868,6 +2872,7 @@ class SettingsControls:
                     self._on_skill_name_changed(idx, name)
         if changed_with_cd:
             self._prompt_reset_changed_cooldowns(changed_with_cd)
+        return applied
 
     def _reset_skill_cooldowns(self, slot_ids):
         targets = set(slot_ids)

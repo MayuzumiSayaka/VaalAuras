@@ -1478,6 +1478,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if (not self.settings["skills"]["auto_identify"] or getattr(self, "layout_editor", None) is not None
                 or getattr(self, "_skill_rescan_request", None) is not None):
             return
+        if (self._apply_detected_skills(matches, only_unassigned=True)
+                and getattr(self, "_skill_switch_prompt", None) is not None):
+            # The open prompt was tied to the assignments before those slots filled.
+            self._dismiss_skill_switch_prompt()
+            self._skill_switch_signature = frozenset()
         changed, matching = [], set()
         for slot in self.settings["skills"]["slots"]:
             if not slot.get("enabled", True):
@@ -1503,8 +1508,6 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             if previous and {slot for slot, _, _ in previous} <= matching:
                 self._dismiss_skill_switch_prompt()
                 self._skill_switch_signature = frozenset()
-            if not getattr(self, "_skill_switch_signature", frozenset()):
-                self._apply_detected_skills(matches)
             return
         signature = frozenset((slot, _skill_name_key(assigned), _skill_name_key(detected))
                               for slot, _, assigned, detected in changed)
