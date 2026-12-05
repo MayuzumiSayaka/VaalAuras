@@ -358,7 +358,7 @@ def available_detection_systems(platform: str | None = None, gpus=None) -> tuple
 
 
 DEFAULT_SETTINGS = {
-    "config_version": 19,
+    "config_version": 20,
     "hotkeys": DEFAULT_HOTKEYS.copy(),
     "detection_system": "",
     "gpu_device": "",

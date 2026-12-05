@@ -458,13 +458,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     loaded_version = int(loaded.get("config_version", 6))
                 except (TypeError, ValueError):
                     loaded_version = 6
-                if loaded_version < DEFAULT_SETTINGS["config_version"]:
+                if loaded_version < 19:
                     for key in ("bar_positions", "layout_anchors"):
                         if key not in loaded:
                             settings[key].clear()
                 for key, value in loaded.items():
                     if key == "hotkeys":
-                        settings[key] = normalize_hotkeys(value)
+                        settings[key] = normalize_hotkeys(value, migrate_ctrl_defaults=loaded_version < 20)
                     elif key == "sound_alerts":
                         settings[key] = normalize_sound_alerts(value)
                     elif key == "colors" and isinstance(value, dict):
@@ -1319,6 +1319,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "hotkeys",
                               "last_manual_update_check"):
                 settings.pop(local_key, None)
+            if settings.get("config_version") == 20:
+                settings["config_version"] = 19  # Version 20 only migrates local hotkeys.
             copy_local_layout_sounds(settings, {})
             code = encode_layout(settings)
         except (ValueError, OverflowError) as error:

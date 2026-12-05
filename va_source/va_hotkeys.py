@@ -29,6 +29,15 @@ from va_linux import (
 
 
 DEFAULT_HOTKEYS = {
+    "overlay": "Shift+1",
+    "visibility": "Shift+2",
+    "activate": "Shift+3",
+    "calibration": "Shift+4",
+    "unlock": "Shift+Alt+L",
+    "cooldown_modifier": "Shift+Y",
+}
+
+_LEGACY_HOTKEYS = {
     "overlay": "Ctrl+1",
     "visibility": "Ctrl+2",
     "activate": "Ctrl+3",
@@ -94,10 +103,11 @@ def _parse_hotkey(binding):
     return tuple(modifier for modifier in _MODIFIERS if modifier in modifiers), key
 
 
-def normalize_hotkeys(value):
+def normalize_hotkeys(value, *, migrate_ctrl_defaults=False):
     if not isinstance(value, dict):
         return DEFAULT_HOTKEYS.copy()
-    bindings = DEFAULT_HOTKEYS.copy()
+    defaults = _LEGACY_HOTKEYS if migrate_ctrl_defaults else DEFAULT_HOTKEYS
+    bindings = defaults.copy()
     adding_calibration = "calibration" not in value
     adding_cooldown_modifier = "cooldown_modifier" not in value
     if adding_calibration:
@@ -110,20 +120,25 @@ def normalize_hotkeys(value):
             modifiers, key = parsed
             chord = "+".join((*modifiers, key))
             if action == "visibility" and "test_overlay" in value and chord == "Ctrl+S":
-                continue  # Move the previous default to Ctrl+2 when upgrading.
+                continue  # Replace the previous visibility default when upgrading.
             bindings[action] = chord
     # Reject duplicate assignments while allowing users to swap two defaults.
     while len(set(bindings.values())) < len(bindings):
         counts = Counter(bindings.values())
         for action, key in bindings.items():
             if counts[key] > 1:
-                bindings[action] = DEFAULT_HOTKEYS[action]
+                bindings[action] = defaults[action]
+    if migrate_ctrl_defaults:
+        for action, previous in _LEGACY_HOTKEYS.items():
+            if bindings.get(action) == previous:
+                preferred = DEFAULT_HOTKEYS[action]
+                chords = (preferred, *(f"Shift+F{number}" for number in range(1, 7)))
+                bindings[action] = next(chord for chord in chords if chord not in bindings.values())
     if adding_calibration:
-        # Keep older custom bindings if they already use Ctrl+4.
-        chords = (f"Ctrl+{number}" for number in range(4, 9))
+        chords = (f"Shift+{number}" for number in range(4, 10))
         bindings["calibration"] = next(chord for chord in chords if chord not in bindings.values())
     if adding_cooldown_modifier:
-        chords = ("Ctrl+Y", "Ctrl+Shift+Y", "Ctrl+Alt+Y", "Alt+Y", "Shift+Alt+Y", "Shift+Y")
+        chords = ("Shift+Y", "Shift+Alt+Y", *(f"Shift+F{number}" for number in range(1, 7)))
         bindings["cooldown_modifier"] = next(chord for chord in chords if chord not in bindings.values())
     return bindings
 
