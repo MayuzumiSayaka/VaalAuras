@@ -3,7 +3,7 @@
 from functools import lru_cache
 
 import numpy as np
-from PIL import Image, ImageColor, ImageDraw
+from PIL import Image, ImageColor, ImageDraw, ImageFilter
 from va_config import GLOBE_FLOW_MATERIALS, MANA_ENERGY_TEXTURE, RESOURCE_MATERIALS
 
 
@@ -72,7 +72,52 @@ def _blood_pixels(x, depth, phase, color):
     return _tinted_liquid(body, sheen, color, reflection_tint=.68, saturation=.85)
 
 
-def _resource_material_pixels(x, y, phase, color, material, aspect):
+@lru_cache(maxsize=24)
+def _ward_engraving(width, height):
+    # Original angular marks with shared stems and split chisel ends.
+    glyphs = (
+        (((-.33, -.29), (0, -.45), (.33, -.29), (.33, .05), (0, .39), (-.33, .05), (-.33, -.29)),
+         ((0, -.29), (0, .49)), ((-.21, .03), (0, -.13), (.21, .03)), ((-.19, .40), (0, .23), (.19, .40))),
+        (((0, -.46), (0, .44)), ((-.31, -.32), (0, -.07), (.29, -.36)),
+         ((-.34, .23), (0, -.04), (.33, .23)), ((-.18, .41), (0, .25), (.18, .41))),
+        (((-.34, -.22), (0, -.45), (.28, -.21), (0, .03), (-.34, -.22)),
+         ((0, -.45), (0, .44)), ((0, .16), (.31, .12), (.31, .34), (.13, .46))),
+        (((-.25, -.44), (-.25, .26), (0, .47), (.25, .26), (.25, -.44)),
+         ((-.25, -.17), (0, .04), (.25, -.17)), ((0, .04), (0, .29))),
+    )
+    count = max(1, round(width / (1.14 * height)))
+    cell = width / count
+    size = min(cell * .86, height * .86)
+    scale = 2
+    mask = Image.new("L", (width * scale, height * scale))
+    draw = ImageDraw.Draw(mask)
+    for column in range(count):
+        center = (column + .5) * cell
+        for stroke in glyphs[column % len(glyphs)]:
+            points = [((center + size * px) * scale, (.55 * height + size * py) * scale) for px, py in stroke]
+            draw.line(points, fill=255, width=max(1, round(size * .065 * scale)), joint="curve")
+    mask = mask.resize((width, height), Image.Resampling.LANCZOS)
+    glow = mask.filter(ImageFilter.GaussianBlur(max(.7, size * .065)))
+    return np.asarray(mask, dtype=np.float32) / 255, np.asarray(glow, dtype=np.float32) / 255
+
+
+def _ward_pixels(x, y, phase, color):
+    rune, halo = _ward_engraving(x.shape[1], y.shape[0])
+    # The cuts and pitting stay fixed while light travels through the inlay.
+    grain = np.sin(77 * x + 43 * y) * np.sin(49 * y - 58 * x)
+    hammered = (.5 + .5 * np.sin(11 * x + 25 * y + 1.8 * np.cos(7 * x - 19 * y))) ** 2
+    scoring = np.maximum(0, np.cos(26 * x + 16 * y + 1.3 * np.sin(4 * x))) ** 15
+    bevel = np.maximum(0, np.roll(rune, (1, 1), axis=(0, 1)) - rune)
+    band = np.exp(-((y - .12) / .018) ** 2) + np.exp(-((y - .91) / .018) ** 2)
+    glint = (.5 + .5 * np.cos(3 * x + 5.3 * y - phase)) ** 4
+    charge = (.5 + .5 * np.cos(2 * x - 3.3 * y - phase)) ** 3
+    body = .20 + .22 * hammered + .09 * grain + .17 * band - .16 * rune - .08 * scoring
+    sheen = .13 * bevel + .09 * band + .10 * glint * hammered + .28 * halo * charge
+    sheen += rune * (.42 + .42 * charge)
+    return _tinted_liquid(body, sheen, color, reflection_tint=.35, saturation=.56)
+
+
+def _resource_material_pixels(x, y, phase, color, material):
     if material == RESOURCE_MATERIALS["shield"]:
         # Locked crystal plates catch a moving reflection along the beveled edges.
         u, v = 7 * x / (2 * np.pi), 2.4 * y + .24
@@ -89,18 +134,7 @@ def _resource_material_pixels(x, y, phase, color, material, aspect):
         body = .16 + seam * (.30 + .29 * facet + .14 * sweep)
         sheen = bevel * (.11 + .55 * sweep) * np.clip(.64 + px - py, .24, 1)
     elif material == RESOURCE_MATERIALS["ward"]:
-        # Etched seals stay in place while light travels through their runes.
-        seals = max(1, round(1.15 * aspect))
-        u = (seals * x / (2 * np.pi) + .5) % 1 - .5
-        v = ((y - .5) * seals / aspect + .5) % 1 - .5
-        radius, angle = np.hypot(u, v), np.arctan2(v, u)
-        ring = np.exp(-((radius - .365) / .021) ** 2)
-        rim = np.exp(-((radius - .424) / .016) ** 2)
-        runes = np.exp(-((radius - .395) / .033) ** 2) * np.maximum(0, np.cos(12 * angle)) ** 8
-        seal = np.exp(-((abs(u) + abs(v) - .17) / .021) ** 2)
-        light = (.5 + .5 * np.cos(angle - phase + 2 * x)) ** 3
-        body = .22 + .39 * np.exp(-(radius / .46) ** 4) + .32 * rim + .12 * seal
-        sheen = (.20 + .49 * light) * ring + (.24 + .22 * light) * runes + .38 * seal * light
+        return _ward_pixels(x, y, phase, color)
     elif material == RESOURCE_MATERIALS["spirit"]:
         # Pale strands rise through soft, translucent fog.
         curl = 1.15 * np.sin(2 * x - 5 * y + phase) + .75 * np.sin(8 * y + phase)
@@ -172,7 +206,7 @@ def _orb_tile(height, color, frame, material):
     width, x, y = _flow_coordinates(height)
     phase = (frame % OVERFLOW_FLOW_FRAMES) * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
     if material in RESOURCE_MATERIALS.values():
-        tile = Image.fromarray(_resource_material_pixels(x, y, phase, color, material, width / height))
+        tile = Image.fromarray(_resource_material_pixels(x, y, phase, color, material))
         return tile.resize((width, height), Image.Resampling.LANCZOS)
     x = x - phase
     if material == MANA_ENERGY_TEXTURE:
@@ -244,7 +278,7 @@ def globe_fill_texture(width, height, top, color, frame, material):
     else:
         aspect = width / height
         span = np.pi if material == RESOURCE_MATERIALS["ward"] else np.pi * min(1.0, max(.48, aspect))
-        pixels = _resource_material_pixels(span * x, (y + 1) / 2, phase, color, material, aspect)
+        pixels = _resource_material_pixels(span * x, (y + 1) / 2, phase, color, material)
     return Image.fromarray(pixels)
 
 
