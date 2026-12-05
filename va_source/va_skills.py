@@ -1401,11 +1401,34 @@ class _SkillCatalog:
             name = self._template_names[best]
             score = dimmed_scores[best]
             lead = runner_up - score
+            glory_skill = _skill_name_key(name) in _GLORY_SKILLS
             if score <= 0.165 and lead >= 0.030:
                 # At zero Glory the artwork can be as dark as the empty slot bevel.
-                dimmed_glory = lead >= 0.035 and _skill_name_key(name) in _GLORY_SKILLS
-                if dimmed_glory or _has_skill_artwork_detail(rim_crop):
+                if (glory_skill and lead >= 0.035) or _has_skill_artwork_detail(rim_crop):
                     return name
+            if any(dimmed_scores[index] <= 0.20 and _skill_name_key(self._template_names[index]) in _GLORY_SKILLS
+                   for index in ranked[:3]):
+                # The bronze frame can drown out a faint icon. Refine the crop inside it.
+                inset = round(edge * 0.10)
+                fine_shifts = range(-delta - 1, delta + 2)
+                fine_grids = []
+                for dy in fine_shifts:
+                    for dx in fine_shifts:
+                        left, top, right, bottom = _clamp_box(
+                            (x0 + inset + dx, y0 + inset + dy, x1 - inset + dx, y1 - inset + dy), width, height,
+                        )
+                        crop = frame[top:bottom, left:right, 2::-1]
+                        if min(crop.shape[:2]) >= 15:
+                            fine_grids.append(_resize_15x15_rgb(np.ascontiguousarray(crop)))
+                if fine_grids:
+                    fine_scores = self._batch_dimmed_scores(np.stack(fine_grids))
+                    ranked = np.argsort(fine_scores)
+                    best = ranked[0]
+                    name = self._template_names[best]
+                    runner_up = fine_scores[ranked[1]] if len(ranked) > 1 else math.inf
+                    if (fine_scores[best] <= 0.12 and runner_up - fine_scores[best] >= 0.045
+                            and _skill_name_key(name) in _GLORY_SKILLS):
+                        return name
         return None
 
     def _inner_skill_scores(self, image):
