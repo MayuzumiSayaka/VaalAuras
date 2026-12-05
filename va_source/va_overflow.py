@@ -4,7 +4,7 @@ from functools import lru_cache
 
 import numpy as np
 from PIL import Image, ImageColor, ImageDraw
-from va_config import MANA_ENERGY_TEXTURE
+from va_config import GLOBE_FLOW_MATERIALS, MANA_ENERGY_TEXTURE, RESOURCE_MATERIALS
 
 
 OVERFLOW_FLOW_FRAMES = 120
@@ -72,6 +72,72 @@ def _blood_pixels(x, depth, phase, color):
     return _tinted_liquid(body, sheen, color, reflection_tint=.68, saturation=.85)
 
 
+def _resource_material_pixels(x, y, phase, color, material, aspect):
+    if material == RESOURCE_MATERIALS["shield"]:
+        # Locked crystal plates catch a moving reflection along the beveled edges.
+        u, v = 7 * x / (2 * np.pi), 2.4 * y + .24
+        row = np.sqrt(3)
+        ax, ay = (u + .5) % 1 - .5, (v + .5 * row) % row - .5 * row
+        bx, by = u % 1 - .5, v % row - .5 * row
+        first = ax ** 2 + ay ** 2 < bx ** 2 + by ** 2
+        px, py = np.where(first, ax, bx), np.where(first, ay, by)
+        edge = np.maximum(abs(px), .5 * abs(px) + .866 * abs(py))
+        seam = np.clip((.50 - edge) / .025, 0, 1)
+        bevel = np.exp(-((edge - .444) / .026) ** 2)
+        sweep = (.5 + .5 * np.cos(2 * x - 5 * y - phase)) ** 4
+        facet = .5 + .5 * np.tanh((px - .74 * py) * 11)
+        body = .16 + seam * (.30 + .29 * facet + .14 * sweep)
+        sheen = bevel * (.11 + .55 * sweep) * np.clip(.64 + px - py, .24, 1)
+    elif material == RESOURCE_MATERIALS["ward"]:
+        # Etched seals stay in place while light travels through their runes.
+        seals = max(1, round(1.15 * aspect))
+        u = (seals * x / (2 * np.pi) + .5) % 1 - .5
+        v = ((y - .5) * seals / aspect + .5) % 1 - .5
+        radius, angle = np.hypot(u, v), np.arctan2(v, u)
+        ring = np.exp(-((radius - .365) / .021) ** 2)
+        rim = np.exp(-((radius - .424) / .016) ** 2)
+        runes = np.exp(-((radius - .395) / .033) ** 2) * np.maximum(0, np.cos(12 * angle)) ** 8
+        seal = np.exp(-((abs(u) + abs(v) - .17) / .021) ** 2)
+        light = (.5 + .5 * np.cos(angle - phase + 2 * x)) ** 3
+        body = .22 + .39 * np.exp(-(radius / .46) ** 4) + .32 * rim + .12 * seal
+        sheen = (.20 + .49 * light) * ring + (.24 + .22 * light) * runes + .38 * seal * light
+    elif material == RESOURCE_MATERIALS["spirit"]:
+        # Pale strands rise through soft, translucent fog.
+        curl = 1.15 * np.sin(2 * x - 5 * y + phase) + .75 * np.sin(8 * y + phase)
+        path = 3 * x + 5.2 * y + curl
+        fog = (.5 + .5 * np.cos(path)) ** 1.7
+        ribbons = np.exp(-(np.sin(path + .8 * np.sin(y * 10 + phase)) / .24) ** 2) * fog
+        trails = np.exp(-(np.sin(path + .23 + .9 * np.sin(y * 10 + phase)) / .14) ** 2) * fog
+        flecks = np.maximum(0, np.cos(15 * x - 10 * y + phase)) ** 21
+        flecks *= np.maximum(0, np.cos(7 * x + 24 * y + phase + curl)) ** 16
+        body = .24 + .46 * fog + .16 * np.sin(2 * x - 5 * y - phase) ** 2
+        sheen = .29 * ribbons + .22 * trails + .12 * fog ** 2 + .57 * flecks
+    elif material == RESOURCE_MATERIALS["rage"]:
+        # Flames rise from a hot bed while small embers race ahead of them.
+        draft = 1.08 * np.sin(3 * x + 8 * y + 2 * phase) + .47 * np.sin(9 * x - 11 * y)
+        tongues = (.5 + .5 * np.sin(6 * x + 8 * y + draft + phase)) ** 2
+        gust = .72 + .28 * np.sin(2 * x - 4 * y + phase)
+        heat = np.clip((y - .62 + .76 * tongues * gust) * 1.40, 0, 1)
+        coals = np.maximum(0, np.cos(15 * x - 8 * y + 1.5 * draft)) ** 7
+        sparks = np.maximum(0, np.cos(11 * x + 4 * y + draft)) ** 18
+        sparks *= np.maximum(0, np.cos(9 * x + 19 * y + 2 * phase)) ** 18
+        body = .16 + .87 * heat + .17 * coals * heat
+        sheen = .34 * heat ** 3 + .64 * sparks
+        return _tinted_liquid(body, sheen, color, reflection_tint=.55, saturation=.70)
+    else:
+        # Dense ink folds swallow the light. Thin purple edges trace the eddies.
+        swirl = x + .32 * np.sin(2 * x - 6 * y + phase)
+        curl = 1.65 * np.sin(2 * swirl + 5 * y + phase) + .88 * np.sin(3 * swirl - 8 * y - phase)
+        path = 3 * swirl - 5 * y + curl
+        pools = (.5 + .5 * np.cos(path)) ** 2.7
+        folds = np.exp(-(np.sin(path + .42 * np.sin(4 * x + 6 * y)) / .21) ** 2)
+        glint = (.5 + .5 * np.sin(x - 7 * y - phase)) ** 2
+        body = .12 + .66 * (1 - pools) + .11 * np.sin(7 * x - 9 * y + curl) ** 2
+        sheen = .43 * folds * (1 - pools) * (.28 + .72 * glint)
+        return _tinted_liquid(body, sheen, color, reflection_tint=.82, saturation=.72)
+    return _tinted_liquid(body, sheen, color, reflection_tint=.48)
+
+
 def _liquid_pixels(x, depth, phase, color, resource):
     rim = np.exp(-((depth - .012) / .032) ** 2)
     if resource == "mana":
@@ -104,7 +170,10 @@ def _fill_mask(width, height, radius):
 @lru_cache(maxsize=384)
 def _orb_tile(height, color, frame, material):
     width, x, y = _flow_coordinates(height)
-    phase = frame * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
+    phase = (frame % OVERFLOW_FLOW_FRAMES) * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
+    if material in RESOURCE_MATERIALS.values():
+        tile = Image.fromarray(_resource_material_pixels(x, y, phase, color, material, width / height))
+        return tile.resize((width, height), Image.Resampling.LANCZOS)
     x = x - phase
     if material == MANA_ENERGY_TEXTURE:
         depth = y - .045 - .016 * np.sin(2 * x)
@@ -166,12 +235,16 @@ def _globe_flow_coordinates(width, height):
 @lru_cache(maxsize=96)
 def globe_fill_texture(width, height, top, color, frame, material):
     x, y = _globe_flow_coordinates(width, height)
-    phase = frame * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
+    phase = (frame % OVERFLOW_FLOW_FRAMES) * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
     depth = ((y + 1) * (height - 1) / 2 + .5 - top) / height
     if material == MANA_ENERGY_TEXTURE:
         pixels = _mana_energy_pixels(-np.pi * x + phase, depth * 1.45, phase, color)
-    else:
+    elif material == GLOBE_FLOW_MATERIALS["life"]:
         pixels = _blood_pixels(np.pi * x + phase, depth * 1.45, phase, color)
+    else:
+        aspect = width / height
+        span = np.pi if material == RESOURCE_MATERIALS["ward"] else np.pi * min(1.0, max(.48, aspect))
+        pixels = _resource_material_pixels(span * x, (y + 1) / 2, phase, color, material, aspect)
     return Image.fromarray(pixels)
 
 
@@ -187,79 +260,3 @@ def globe_overflow_liquid(width, height, top, color, frame, resource, *, surging
     pixels = _liquid_pixels(x, depth * 1.45, phase, color, resource)
     alpha = np.clip(depth * height + .5, 0, 1)
     return Image.fromarray(np.dstack((pixels, np.rint(255 * alpha).astype(np.uint8))))
-
-
-@lru_cache(maxsize=168)
-def resource_globe_flow(width, height, resource, frame):
-    """Shade a stable, resource-specific pattern with a slow moving current."""
-    relief = _globe_flow_relief(width, height, resource)
-    x, y = _globe_flow_coordinates(width, height)
-    phase = frame * (2 * np.pi / GLOBE_FLOW_FRAMES)
-    current = (1 + np.sin(3.2 * x + 5.2 * y + .42 * np.sin(6 * x) - phase)) / 2
-    return Image.fromarray(np.rint(242 - 90 * relief + 12 * current).astype(np.uint8))
-
-
-def _crystal_facets(x, y):
-    sites = ((-.88, -.82), (-.18, -.88), (.52, -.75), (1.07, -.46), (-1.10, -.25),
-             (-.42, -.14), (.24, -.35), (.72, .12), (-.91, .51), (-.17, .46),
-             (.27, .33), (.78, .82), (-.55, .91), (.16, 1.02))
-    distance = np.stack([(x - px) ** 2 + (y - py) ** 2 for px, py in sites])
-    lower = np.partition(distance, 1, axis=0)
-    seams = np.exp(-(np.sqrt(lower[1]) - np.sqrt(lower[0])) ** 2 / .009)
-    facets = .5 + .5 * np.sin(distance.argmin(axis=0) * 2.85)
-    return seams, facets
-
-
-@lru_cache(maxsize=36)
-def _globe_flow_relief(width, height, resource):
-    x, y = _globe_flow_coordinates(width, height)
-    grain = .5 + .5 * np.sin(71 * x + 42 * y) * np.sin(53 * y - 22 * x)
-    if resource == "life":
-        # A branching vein runs through dark red marbling.
-        center = .21 * np.sin(2.9 * y) - .12 * y - .14
-        veins = np.exp(-((x - center) / .055) ** 2)
-        for start, direction in ((-.64, 1), (-.25, -1), (.02, 1), (.48, -1)):
-            origin = .21 * np.sin(2.9 * start) - .12 * start - .14
-            branch_x = (x - origin) * direction
-            taper = np.clip(branch_x / .15, 0, 1) * np.clip((.95 - branch_x) / .24, 0, 1)
-            course = start - .53 * branch_x + .07 * np.sin(8 * branch_x)
-            branch = taper * np.exp(-((y - course) / .045) ** 2)
-            veins = np.maximum(veins, branch)
-        folds = (1 + np.sin(14 * x - 6 * y + 2.5 * np.sin(3.1 * y + x))) / 2
-        detail = .37 * folds + .58 * veins
-    elif resource == "mana":
-        # Thin water contours wind around two overlapping eddies.
-        bend = 1.7 * np.sin(4.5 * x - 2.2 * y) + 1.2 * np.cos(3.3 * y + x)
-        caustics = np.exp(-(np.sin(9 * x + 8.5 * y + bend) / .35) ** 2)
-        pools = (1 + np.sin(3.2 * y - 4.1 * x + bend)) / 2
-        detail = .54 * caustics + .38 * pools
-    elif resource == "shield":
-        # Frosted plates have hard seams and fine diagonal scratches.
-        seams, facets = _crystal_facets(x, y)
-        scratches = np.exp(-(np.sin(52 * x - 30 * y) / .25) ** 2)
-        detail = .53 * seams + .32 * facets + .10 * scratches
-    elif resource == "ward":
-        # Engraved bands and small seals give the Ward a forged appearance.
-        arc = np.sin(10.5 * x)
-        rings = np.exp(-((np.cos(8.5 * y + .9 * arc)) / .35) ** 2)
-        seals = np.exp(-((np.sin(14 * x) / .35) ** 2 + (y / .32) ** 2))
-        braid = (1 + np.cos(21 * x) * np.sin(9 * y)) / 2
-        detail = .50 * rings + .28 * seals + .17 * braid
-    elif resource == "spirit":
-        # Fine interleaved wisps trail through a soft, silver fog.
-        flow = 2.3 * np.sin(3.4 * y) + .7 * np.cos(8.1 * y + x)
-        fog = (1 + np.cos(5.3 * x - 4.2 * y + flow)) / 2
-        threads = np.exp(-(np.sin(18 * x + 7.4 * y + 1.7 * flow) / .34) ** 2)
-        detail = .43 * fog + .42 * threads
-    elif resource == "rage":
-        # Charred islands leave warm cracks and short ember streaks.
-        cracks, coal = _crystal_facets(y + .12 * np.sin(8 * x), x + .19 * np.sin(7 * y))
-        flecks = (1 + np.sin(31 * x + 15 * y + 2 * np.sin(27 * y))) / 2
-        detail = .61 * (1 - cracks) + .23 * coal + .10 * flecks
-    else:
-        # Dense pools of ink spread into curling, fine violet tendrils.
-        curl = 2 * np.sin(4 * y - x) + 1.1 * np.sin(6 * x + 2.8 * y)
-        ink = ((1 + np.cos(7.5 * x + 2 * y + curl)) / 2) ** 2
-        tendrils = np.exp(-(np.sin(13 * x - 12 * y + 1.5 * curl) / .32) ** 2)
-        detail = .63 * ink + .32 * tendrils
-    return np.clip(detail + .05 * grain, 0, 1)

@@ -132,7 +132,7 @@ def _capture_module_config(settings, module, *, include_custom=True):
     return {}
 
 
-def clean_module_configs(raw) -> dict:
+def clean_module_configs(raw, *, migrate_fill_defaults=False) -> dict:
     """Validate and normalize persisted per-module layout configs."""
     if not isinstance(raw, dict):
         return {}
@@ -248,7 +248,7 @@ def clean_module_configs(raw) -> dict:
                     base.pop("overflow_texture", None)
                     base.pop("globe_overflow_texture", None)
                     base.pop("fill_texture", None)
-                    base.update(clean_resource_textures(style, name))
+                    base.update(clean_resource_textures(style, name, migrate_fill_defaults=migrate_fill_defaults))
                     if style.get("border") in ("Rounded", "Square"):
                         base["border"] = style["border"]
                     if isinstance(style.get("font"), str) and style["font"].strip():

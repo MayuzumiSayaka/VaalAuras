@@ -442,7 +442,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if group not in preset:
                             normalized.pop(group, None)
                     snap = layout_snapshot(normalized, name=preset.get("name", ""))
-                    cleaned_mc = clean_module_configs(preset.get("module_configs"))
+                    cleaned_mc = clean_module_configs(
+                        preset.get("module_configs"), migrate_fill_defaults=preset_version < 21,
+                    )
                     if cleaned_mc:
                         snap["module_configs"] = cleaned_mc
                     settings["layout_presets"][slot] = snap
@@ -584,7 +586,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         for name, style in value.items():
                             if name not in STAT_NAMES or not isinstance(style, dict):
                                 continue
-                            settings[key][name].update(clean_resource_textures(style, name))
+                            settings[key][name].update(clean_resource_textures(
+                                style, name, migrate_fill_defaults=loaded_version < 21,
+                            ))
                             if style.get("border") in ("Rounded", "Square"):
                                 settings[key][name]["border"] = style["border"]
                             if isinstance(style.get("font"), str) and style["font"].strip():
@@ -1319,8 +1323,6 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "hotkeys",
                               "last_manual_update_check"):
                 settings.pop(local_key, None)
-            if settings.get("config_version") == 20:
-                settings["config_version"] = 19  # Version 20 only migrates local hotkeys.
             copy_local_layout_sounds(settings, {})
             code = encode_layout(settings)
         except (ValueError, OverflowError) as error:

@@ -83,7 +83,7 @@ BAR_HEIGHTS = {
     "ward": 15, "shield": 15, "spirit": 15, "rage": 15, "darkness": 15,
 }
 BAR_LABELS = {
-    "life": "Health", "shield": "Shield", "ward": "Ward",
+    "life": "Life", "shield": "Shield", "ward": "Ward",
     "mana": "Mana", "spirit": "Spirit", "rage": "Rage", "darkness": "Darkness",
 }
 BAR_COLORS = {
@@ -108,11 +108,15 @@ DEFAULT_GLOBE_OVERFLOW_TEXTURE = "Surging"
 GLOBE_OVERFLOW_TEXTURES = (DEFAULT_GLOBE_OVERFLOW_TEXTURE, *OVERFLOW_TEXTURES)
 LIFE_GLOBE_TEXTURE = "Blood"
 MANA_ENERGY_TEXTURE = "Inner Energy"
-DEFAULT_FILL_TEXTURES = {
-    "life": "Currents", "shield": "Filaments", "ward": "Filaments", "mana": MANA_ENERGY_TEXTURE,
-    "spirit": "Filaments", "rage": "Filaments", "darkness": "Filaments",
+RESOURCE_MATERIALS = {
+    "shield": "Crystal Plates", "ward": "Runic Seals", "spirit": "Wisps",
+    "rage": "Wildfire", "darkness": "Void Ink",
 }
-FILL_TEXTURES = ("Solid", "Currents", "Filaments", "Nebula", MANA_ENERGY_TEXTURE)
+GLOBE_FLOW_MATERIALS = {"life": LIFE_GLOBE_TEXTURE, "mana": MANA_ENERGY_TEXTURE, **RESOURCE_MATERIALS}
+DEFAULT_FILL_TEXTURES = {
+    "life": "Currents", "mana": MANA_ENERGY_TEXTURE, **RESOURCE_MATERIALS,
+}
+FILL_TEXTURES = ("Solid", "Currents", "Filaments", "Nebula", MANA_ENERGY_TEXTURE, *RESOURCE_MATERIALS.values())
 BAR_STYLE = {"border": "Square", "font": "Segoe UI", "size": 0, "fixed_width": 0}
 MIXED_VALUE = "Mixed"
 SAMPLE_VALUES = {
@@ -358,7 +362,7 @@ def available_detection_systems(platform: str | None = None, gpus=None) -> tuple
 
 
 DEFAULT_SETTINGS = {
-    "config_version": 20,
+    "config_version": 21,
     "hotkeys": DEFAULT_HOTKEYS.copy(),
     "detection_system": "",
     "gpu_device": "",
@@ -542,12 +546,14 @@ def resource_globe_members(settings):
     return globes
 
 
-def clean_resource_textures(style, name):
+def clean_resource_textures(style, name, *, migrate_fill_defaults=False):
     """Validate resource textures and migrate legacy overflow settings."""
     result = {}
     fill = style.get("fill_texture")
     if fill == "Animated Orb":
         fill = DEFAULT_FILL_TEXTURES.get(name, "Solid")
+    elif migrate_fill_defaults and fill == "Filaments" and name in RESOURCE_MATERIALS:
+        fill = RESOURCE_MATERIALS[name]
     if fill in FILL_TEXTURES:
         result["fill_texture"] = fill
     if name not in OVERFLOW_COLORS:
