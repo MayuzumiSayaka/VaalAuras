@@ -486,3 +486,9 @@ Tasalio's_Charge
 Tear_Through_Reality
 Thunderous_Impact
 Werewolf_Pack
+Into_The_Shadows
+Bloodstalker
+Assassin's_Mark
+Maligaro's_Extraction
+Cadigan's_Masterwork
+Izaro's_Prototype
