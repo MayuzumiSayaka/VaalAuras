@@ -1144,6 +1144,8 @@ class _SkillCatalog:
                     continue
                 try:
                     with open_asset_image(path) as source:
+                        if source.info.get("vaalauras_placeholder") == "1":
+                            continue
                         image = source.convert("RGB")
                         if min(image.size) >= 15:
                             templates.append(_skill_icon_signature(image))

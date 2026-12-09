@@ -492,3 +492,8 @@ Assassin's_Mark
 Maligaro's_Extraction
 Cadigan's_Masterwork
 Izaro's_Prototype
+Eviscerate
+Gladiator's_Prowess
+Sandblast
+Shock_and_Awe
+Skewer
