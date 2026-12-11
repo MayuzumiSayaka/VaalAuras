@@ -1058,6 +1058,22 @@ def _inner_skill_icon_signature(image):
     return _skill_icon_signature(image.crop((dx, dy, width - dx, height - dy)))
 
 
+_SKILL_ICON_VARIANTS = {
+    "dagger stab dual wield": "dagger stab",
+    "parry one handed sword": "parry",
+    "parry two handed sword": "parry",
+    "sword slash dual wield": "sword slash",
+    "sword slash two handed": "sword slash",
+}
+
+_RENAMED_SKILLS = {
+    "galvanic shards": "shockburst shards",
+    "mirage archer": "projected mirage",
+    "shockburst rounds": "galvanic rounds",
+    "spiraling conspiracy": "spiralling conspiracy",
+}
+
+
 class _SkillCatalog:
     def __init__(self, abilities_path, icon_dirs, legacy_dir=None):
         self.icons = {}
@@ -1102,6 +1118,7 @@ class _SkillCatalog:
         self._dimmed_templates_t = None
         self._dimmed_desat_colors = None
         self._template_names = ()
+        self._template_name_indexes = None
         self._torch_device = None
         self._gpu_cache = None
 
@@ -1139,7 +1156,11 @@ class _SkillCatalog:
             inner_templates = []
             dimmed_templates = []
             names = []
-            for key, path in self.bundled.items():
+            for icon_key, path in self.bundled.items():
+                key = _SKILL_ICON_VARIANTS.get(icon_key, icon_key)
+                renamed = _RENAMED_SKILLS.get(key)
+                if renamed in self.names:
+                    key = renamed
                 if key not in self.names:
                     continue
                 try:
@@ -1158,7 +1179,11 @@ class _SkillCatalog:
             self._templates = tuple(np.stack(values) for values in zip(*templates))
             self._inner_templates = tuple(np.stack(values) for values in zip(*inner_templates))
             self._dimmed_templates = tuple(np.stack(values) for values in zip(*dimmed_templates))
-            self._template_names = tuple(names)
+            name_indexes = {}
+            self._template_name_indexes = np.array(
+                [name_indexes.setdefault(name, len(name_indexes)) for name in names], dtype=np.intp,
+            )
+            self._template_names = tuple(name_indexes)
             if self._templates:
                 self._templates_t = np.ascontiguousarray(self._templates[0].transpose(1, 2, 0))
                 self._inner_templates_t = np.ascontiguousarray(self._inner_templates[0].transpose(1, 2, 0))
@@ -1170,6 +1195,14 @@ class _SkillCatalog:
                 )
             self._gpu_cache = None
         return self._templates
+
+    def _best_skill_scores(self, template_scores):
+        if len(template_scores) == len(self._template_names):
+            return template_scores
+        # Weapon variants of the same skill should not count as competing matches.
+        scores = np.full(len(self._template_names), np.inf, dtype=template_scores.dtype)
+        np.minimum.at(scores, self._template_name_indexes, template_scores)
+        return scores
 
     def _ensure_gpu_templates(self):
         if self._torch_device is None or not self._templates:
@@ -1352,11 +1385,12 @@ class _SkillCatalog:
                         stage_grids.append(_resize_15x15_rgb(rgb_crop))
             if stage_crops:
                 if blue_rim:
-                    scores = np.minimum(scores, self._batch_inner_scores(stage_crops))
+                    stage_scores = self._batch_inner_scores(stage_crops)
                 else:
                     candidate_crops.extend(stage_crops)
                     candidate_grids.extend(stage_grids)
-                    scores = np.minimum(scores, self._batch_main_scores(np.stack(stage_grids)))
+                    stage_scores = self._batch_main_scores(np.stack(stage_grids))
+                scores = np.minimum(scores, self._best_skill_scores(stage_scores))
             ranked = np.argsort(scores)
             best = ranked[0]
             runner_up = scores[ranked[1]] if len(ranked) > 1 else math.inf
@@ -1367,7 +1401,7 @@ class _SkillCatalog:
                 continue
             if scores[best] <= ceiling and runner_up - scores[best] >= margin:
                 if not blue_rim and scores[best] > 0.075 and candidate_grids and _has_skill_artwork_detail(rim_crop):
-                    dimmed_scores = self._batch_dimmed_scores(np.stack(candidate_grids))
+                    dimmed_scores = self._best_skill_scores(self._batch_dimmed_scores(np.stack(candidate_grids)))
                     dim_ranked = np.argsort(dimmed_scores)
                     dim_best = dim_ranked[0]
                     dim_runner_up = dimmed_scores[dim_ranked[1]] if len(dim_ranked) > 1 else math.inf
@@ -1388,7 +1422,7 @@ class _SkillCatalog:
         if (counted_icon or duplicate_icon) and _skill_count_glyphs(frame, (x0, y0, x1, y1)) is not None:
             return name
         if candidate_crops:
-            inner_scores = self._batch_inner_scores(candidate_crops)
+            inner_scores = self._best_skill_scores(self._batch_inner_scores(candidate_crops))
             ranked = np.argsort(inner_scores)
             best = ranked[0]
             runner_up = inner_scores[ranked[1]] if len(ranked) > 1 else math.inf
@@ -1396,7 +1430,7 @@ class _SkillCatalog:
                 return self._template_names[best]
         # Compare relative lightness and color to match dimmed or desaturated icons.
         if candidate_grids:
-            dimmed_scores = self._batch_dimmed_scores(np.stack(candidate_grids))
+            dimmed_scores = self._best_skill_scores(self._batch_dimmed_scores(np.stack(candidate_grids)))
             ranked = np.argsort(dimmed_scores)
             best = ranked[0]
             runner_up = dimmed_scores[ranked[1]] if len(ranked) > 1 else math.inf
@@ -1423,7 +1457,7 @@ class _SkillCatalog:
                         if min(crop.shape[:2]) >= 15:
                             fine_grids.append(_resize_15x15_rgb(np.ascontiguousarray(crop)))
                 if fine_grids:
-                    fine_scores = self._batch_dimmed_scores(np.stack(fine_grids))
+                    fine_scores = self._best_skill_scores(self._batch_dimmed_scores(np.stack(fine_grids)))
                     ranked = np.argsort(fine_scores)
                     best = ranked[0]
                     name = self._template_names[best]
@@ -1435,7 +1469,7 @@ class _SkillCatalog:
 
     def _inner_skill_scores(self, image):
         rgb = np.asarray(image) if not isinstance(image, np.ndarray) else image
-        return self._batch_inner_scores([rgb])
+        return self._best_skill_scores(self._batch_inner_scores([rgb]))
 
     def _dimmed_skill_scores(self, image):
         grid = _resize_15x15_rgb(image)
