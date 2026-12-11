@@ -109,7 +109,9 @@ def _skill_artwork_values(icon):
 
 
 def _skill_name_key(name):
-    return " ".join(name.replace("_", " ").split()).casefold()
+    key = " ".join(name.replace("_", " ").split()).casefold()
+    # Keep the saved cooldown sound key when displaying the updated spelling.
+    return "kelari's judgment" if key == "kelari's judgement" else key
 
 
 # Built-in requirements from the game's skill descriptions (PoE2DB Glory).

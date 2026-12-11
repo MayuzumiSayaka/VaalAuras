@@ -213,7 +213,7 @@ Intimidate
 Into_the_Breach
 Iron_Ward
 Kelari's_Deception
-Kelari's_Judgment
+Kelari's_Judgement
 Kelari's_Malediction
 Kelari,_the_Tainted_Sands
 Killing_Palm
