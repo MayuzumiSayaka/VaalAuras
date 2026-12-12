@@ -1873,7 +1873,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 editor.selected = editor.group[-1] if editor.group else None
             editor.draw()
 
-        def delete_skill_box(key):
+        def hide_skill_box(key):
             editor = self.layout_editor
             if editor is None or not key.startswith("skill:"):
                 return
@@ -1886,7 +1886,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             editor.hidden.discard(key)
             editor.draw()
 
-        def restore_deleted_skills():
+        def show_all_skills():
             editor = self.layout_editor
             if editor is None:
                 return
@@ -1902,7 +1902,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             if key.startswith("skill:"):
                 return [
                     ("Group back into skill rows", toggle_separate_skills),
-                    ("Delete skill icon", lambda k=key: delete_skill_box(k)),
+                    ("Hide skill icon", lambda k=key: hide_skill_box(k)),
                 ]
             return []
 
@@ -1910,7 +1910,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             separated = bool(draft_settings["skills"].get("separate_slots", False))
             entries = [((("\u2713  " if separated else "") + "Separate skill icons"), toggle_separate_skills)]
             if any(not slot.get("enabled", True) for slot in draft_settings["skills"]["slots"]):
-                entries.append(("Restore deleted skill icons", restore_deleted_skills))
+                entries.append(("Show all skill icons", show_all_skills))
             return entries
 
         def load_draft(layout):

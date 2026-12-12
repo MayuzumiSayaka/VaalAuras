@@ -2467,6 +2467,7 @@ class SettingsControls:
         detect_row = tk.Frame(parent, bg=theme.panel)
         detect_row.pack(fill="x", pady=(2, 6))
         self._button(detect_row, "Detect keybinds", self._detect_and_apply_keybinds, compact=True).pack(side="left")
+        self._button(detect_row, "Show all slots", self._restore_all_skill_slots, compact=True).pack(side="right")
 
         self._skill_key_vars = {}
         self._skill_name_vars = {}
@@ -2489,8 +2490,6 @@ class SettingsControls:
 
         self._skill_assignments_frame = tk.Frame(parent, bg=theme.panel)
         self._skill_assignments_frame.pack(fill="x")
-        self._skill_restore_frame = tk.Frame(parent, bg=theme.panel)
-        self._skill_restore_frame.pack(fill="x", pady=(6, 0))
         self._render_skill_assignment_rows()
 
         self._section_label(parent, "Exerted Attack Counter")
@@ -2502,24 +2501,15 @@ class SettingsControls:
 
     def _render_skill_assignment_rows(self):
         frame = getattr(self, "_skill_assignments_frame", None)
-        restore_frame = getattr(self, "_skill_restore_frame", None)
         if frame is None or not frame.winfo_exists():
             return
         theme = self._app_theme()
         for child in frame.winfo_children():
             child.destroy()
-        if restore_frame is not None and restore_frame.winfo_exists():
-            for child in restore_frame.winfo_children():
-                child.destroy()
         self._skill_key_labels.clear()
 
-        deleted = []
         for slot in self.settings["skills"]["slots"]:
             sid = slot["id"]
-            if not slot.get("enabled", True):
-                deleted.append(slot)
-                continue
-
             card = tk.Frame(frame, bg=theme.panel, highlightthickness=1, highlightbackground=theme.line,
                             padx=6, pady=5)
             card.pack(fill="x", pady=(0, 5))
@@ -2566,31 +2556,13 @@ class SettingsControls:
             glow_picker.pack(side="left")
             glow_picker.bind("<<ComboboxSelected>>", lambda _, skill=slot, combo=glow_picker:
                              self._set_skill_glow_style(skill, combo.get()))
-            tk.Button(
-                card, text="×", width=2, command=lambda slot_id=sid: self._set_skill_slot_enabled(slot_id, False),
-                bg=theme.panel, fg=theme.muted, activebackground=theme.primary, activeforeground=theme.primary_fg,
-                relief="flat", bd=0, font=("Segoe UI", 8, "bold"), cursor="hand2",
-                highlightthickness=1, highlightbackground=theme.panel, highlightcolor=theme.accent,
-            ).grid(row=0, column=2, sticky="ns")
-
-        if not frame.winfo_children():
-            self._label(frame, "All CDM icons are deleted.", theme.muted, 8).pack(anchor="w", pady=4)
-
-        if deleted and restore_frame is not None and restore_frame.winfo_exists():
-            hdr = tk.Frame(restore_frame, bg=theme.panel)
-            hdr.pack(fill="x", pady=(2, 4))
-            self._label(hdr, "Deleted icons", theme.muted, 8, True).pack(side="left")
-            self._button(hdr, "Restore all", self._restore_all_skill_slots, compact=True).pack(side="right")
-            chips = tk.Frame(restore_frame, bg=theme.panel)
-            chips.pack(fill="x")
-            for idx, slot in enumerate(deleted):
-                tag = slot.get("key") or slot.get("name") or slot.get("detect_id") or slot["id"]
-                btn = self._button(
-                    chips, f"+ {tag[:10]}",
-                    lambda slot_id=slot["id"]: self._set_skill_slot_enabled(slot_id, True),
-                    compact=True,
-                )
-                btn.grid(row=idx // 3, column=idx % 3, padx=(0, 4), pady=2, sticky="w")
+            visible = tk.BooleanVar(card, value=slot.get("enabled", True))
+            tk.Checkbutton(
+                card, text="Show", variable=visible, bg=theme.panel, fg=theme.text,
+                font=("Segoe UI", 8), padx=0, pady=0, highlightthickness=0, bd=0,
+                selectcolor=theme.panel_2, activebackground=theme.panel, activeforeground=theme.text,
+                command=lambda slot_id=sid, var=visible: self._set_skill_slot_enabled(slot_id, var.get()),
+            ).grid(row=0, column=2, sticky="e")
 
     def _render_exerted_counter_controls(self):
         frame = getattr(self, "_exerted_counters_frame", None)
@@ -2748,7 +2720,6 @@ class SettingsControls:
                 break
         if not enabled:
             self._selected_skill_elements = tuple(key for key in self._selected_skill_elements if key != f"skill:{slot_id}")
-        self._render_skill_assignment_rows()
         self._render_exerted_counter_controls()
         self._settings_changed()
         self._refresh_preview()
