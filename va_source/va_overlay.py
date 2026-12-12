@@ -138,46 +138,44 @@ def _bar_points(x, y, w, h, radius):
     )
 
 
-@lru_cache(maxsize=128)
-def _bar_glyph_bounds(family, size):
-    """Get the visible height of each bar glyph relative to the Windows font baseline."""
-    if sys.platform != "win32":
-        return {}
+@lru_cache(maxsize=256)
+def _resource_label_image(family, pixels, text, color, room=None, fallback=None):
+    """Sample font outlines at 4x and fit the visible ink, including the dark edge."""
+    scale = 4
+    stroke = 3
+    requested_size = pixels
+    while True:
+        font = _picture_font(family, pixels * scale, True)
+        left, top, right, bottom = font.getbbox(text, stroke_width=stroke)
+        width = max(1, round((right - left) / scale))
+        if room is None or width <= room:
+            break
+        if pixels > 5:
+            pixels = max(5, pixels * room // width)
+        elif fallback is None:
+            break
+        elif text != fallback:
+            text, pixels = fallback, requested_size
+        else:
+            return None
+    height = max(1, round((bottom - top) / scale))
+    ink = Image.new("RGBA", (right - left, bottom - top))
+    ImageDraw.Draw(ink).text((-left, -top), text, font=font, fill=color,
+                             stroke_width=stroke, stroke_fill="#08070a")
+    return ink.resize((width, height), Image.Resampling.BICUBIC)
 
-    class GlyphMetrics(ctypes.Structure):
-        _fields_ = [
-            ("width", ctypes.c_uint), ("height", ctypes.c_uint),
-            ("origin_x", ctypes.c_long), ("origin_y", ctypes.c_long),
-            ("advance_x", ctypes.c_short), ("advance_y", ctypes.c_short),
-        ]
 
-    gdi = ctypes.windll.gdi32
-    gdi.CreateCompatibleDC.restype = gdi.CreateFontW.restype = gdi.SelectObject.restype = ctypes.c_void_p
-    dc = ctypes.c_void_p(gdi.CreateCompatibleDC(None))
-    if not dc:
-        return {}
-    font = ctypes.c_void_p(gdi.CreateFontW(
-        -size, 0, 0, 0, 700, 0, 0, 0, 1, 0, 0, 0, 0, ctypes.c_wchar_p(family)
-    ))
-    original = ctypes.c_void_p(gdi.SelectObject(dc, font)) if font else None
-    bounds = {}
-    try:
-        if original:
-            # MAT2 uses 16.16 fixed-point values. This is the identity transform.
-            identity = (ctypes.c_uint32 * 4)(1 << 16, 0, 0, 1 << 16)
-            glyph = GlyphMetrics()
-            characters = set("0123456789,./%() —" + "".join(BAR_LABELS.values()))
-            for char in characters:
-                result = gdi.GetGlyphOutlineW(dc, ord(char), 0, ctypes.byref(glyph), 0, None, ctypes.byref(identity))
-                if result != -1 and glyph.height:
-                    bounds[char] = (glyph.origin_y - glyph.height, glyph.origin_y)
-    finally:
-        if original:
-            gdi.SelectObject(dc, original)
-        if font:
-            gdi.DeleteObject(font)
-        gdi.DeleteDC(dc)
-    return bounds
+def _set_resource_label(canvas, info, item, image):
+    photos = info.setdefault("label_photos", {})
+    if image is None:
+        photos.pop(item, None)
+        canvas.itemconfigure(item, state="hidden")
+        return
+    if item in photos and photos[item][0] is image:
+        return
+    photo = ImageTk.PhotoImage(image, master=_tk_master(canvas))
+    photos[item] = image, photo
+    canvas.itemconfigure(item, image=photo, state="normal")
 
 
 def _overlay_skin_theme(rect, theme, *, include_modern=False):
@@ -268,33 +266,19 @@ def _create_resource_bar(canvas, name, rect, settings, sx, sy, border_color="#00
                          radius=radius, selection=selection)
     glow_item = (canvas.create_image(x, y, anchor="nw", state="hidden")
                  if name in RESOURCE_ORNAMENT_BARS and ImageTk is not None else None)
-    shadow_id = text_id = None
-    label_fit = None
-    glyph_bounds = {}
-    baseline_offset = 0
+    text_id = label_style = None
     if settings["show_text"]:
         anchor = BAR_TEXT_ANCHORS[style["text_alignment"]]
-        size = round(style["size"] * sy) if style["size"] else round(h * 0.61)
-        font = (style["font"], -max(6, size), "bold")
-        family = canvas.tk.call("font", "actual", font, "-family")
-        glyph_bounds = _bar_glyph_bounds(family, -font[1])
-        if glyph_bounds:
-            ascent = canvas.tk.getint(canvas.tk.call("font", "metrics", font, "-ascent"))
-            linespace = canvas.tk.getint(canvas.tk.call("font", "metrics", font, "-linespace"))
-            baseline_offset = ascent - linespace // 2
+        size = max(6, round(style["size"] * sy) if style["size"] else round(h * 0.61))
+        family = canvas.tk.call("font", "actual", (style["font"], -size, "bold"), "-family")
         pad = min(w // 4, max(2, round(8 * sx), ornament + 3 if ornament else 0))
         tx = {"w": x + pad, "e": x + w - pad, "center": x + w / 2}[anchor]
-        ty = y + h / 2
-        if skin:
-            width = w - 2 * pad if anchor == "center" else w - pad - ornament - 3
-            label_fit = font, family, max(1, width)
-        shadow_id = canvas.create_text(tx + 1, ty + 1, fill="#08070a", font=font, anchor=anchor)
-        text_id = canvas.create_text(tx, ty, fill="#ffecd1" if skin else "#ffffff", font=font, anchor=anchor)
+        width = w - 2 * pad if anchor == "center" else w - pad - ornament - 3
+        label_style = (family, size, "#ffecd1" if skin else "#ffffff", max(1, width) if skin else None)
+        text_id = canvas.create_image(tx, y + h / 2, anchor=anchor, state="hidden")
     return {
         "rect": rect, "fill_rect": fill_rect, "radius": fill_radius, "fill_id": fill_id, "overflow_id": overflow_id,
-        "shadow_id": shadow_id, "text_id": text_id, "overflow_texture": texture, "fill_texture": fill_texture,
-        "glyph_bounds": glyph_bounds, "baseline_offset": baseline_offset, "label_fit": label_fit,
-        "label_font": label_fit[0] if label_fit else None,
+        "text_id": text_id, "label_style": label_style, "overflow_texture": texture, "fill_texture": fill_texture,
         "last_state": None, "last_label": None, "skin": skin,
         "glow_item": glow_item, "glow_radius": radius, "glow_photo": None, "glow_key": None,
     }
@@ -486,10 +470,7 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
             manual_size = style["size"]
             size = max(1, round(manual_size * sy)) if manual_size else max(5, round(width * .092))
             if name == above_label:
-                font = (style["font"], -size, "bold")
-                item_id = canvas.create_image(x + width // 2, y + shell.getbbox()[1] - 1, anchor="s", state="hidden")
-                labels[name] = (item_id, None, font, None if manual_size else max(1, width - 4))
-                continue
+                tx, ty, space = width // 2, shell.getbbox()[1] - 1, max(1, width - 4)
             elif name in sweeps:
                 middle = width // 2
                 arc_peak = mask.crop((middle, 0, middle + 1, height)).getbbox()
@@ -506,10 +487,10 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
                 ty = (top + bottom) / 2
                 left, _, right, _ = mask.crop((0, int(ty), width, int(ty) + 1)).getbbox()
                 tx, space = (left + right) / 2, max(1, right - left - 3)
-            font = (style["font"], -size, "bold")
-            shadow = canvas.create_text(x + tx + 1, y + ty + 1, fill="#08070a", font=font)
-            text = canvas.create_text(x + tx, y + ty, fill="#fff2df", font=font)
-            labels[name] = (text, shadow, font, None if manual_size else space)
+            family = canvas.tk.call("font", "actual", (style["font"], -size, "bold"), "-family")
+            anchor = "s" if name == above_label else "center"
+            item = canvas.create_image(x + tx, y + ty, anchor=anchor, state="hidden")
+            labels[name] = (item, family, size, None if manual_size else space)
     return {
         "globe": True, "rect": rect, "photo": photo, "item": item, "shell": shell, "masks": masks,
         "sweeps": sweeps, "glows": glows, "above_label": above_label,
@@ -520,25 +501,6 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
         "fill_cache": {},
         "shape": _globe_shape(shell, x, y) if sys.platform != "win32" else (),
     }
-
-
-def _update_globe_arc_label(canvas, info, item, font, text):
-    if not text:
-        canvas.itemconfigure(item, state="hidden")
-        return
-    family = canvas.tk.call("font", "actual", font, "-family")
-    picture = _picture_font(family, -font[1], True)
-    left, top, right, bottom = picture.getbbox(text)
-    label = Image.new("RGBA", (right - left + 1, bottom - top))
-    draw = ImageDraw.Draw(label)
-    draw.text((1 - left, -top), text, font=picture, fill="#08070a")
-    draw.text((-left, -top), text, font=picture, fill="#fff2df")
-    # Trim font padding so the one-pixel gap is measured from the ink.
-    if box := label.getbbox():
-        photo = info["above_photo"] = ImageTk.PhotoImage(label.crop(box), master=_tk_master(canvas))
-        canvas.itemconfigure(item, image=photo, state="normal")
-    else:
-        canvas.itemconfigure(item, state="hidden")
 
 
 def _update_resource_globe(canvas, info, values, settings):
@@ -563,25 +525,12 @@ def _update_resource_globe(canvas, info, values, settings):
         fill, surplus = round(frac * fill_scale), round(overflow * height)
         state.append((name, fill, color, material, surplus, overflow_color, overflow_texture, pulse))
         if name in info["labels"] and value != info["last_values"].get(name):
-            text, shadow, font, room = info["labels"][name]
+            item, family, size, room = info["labels"][name]
             label = _resource_label(settings, name, current, maximum, ratio)
-            label_font = font
-            if room is not None:
-                size = -font[1]
-                while size > 5 and int(canvas.tk.call("font", "measure", (font[0], -size, font[2]), label)) > room:
-                    size -= 1
-                label_font = (font[0], -size, font[2])
-                if int(canvas.tk.call("font", "measure", label_font, label)) > room:
-                    label = f"{ratio:.0%}" if maximum and current is not None else "\u2014"
-                    if int(canvas.tk.call("font", "measure", label_font, label)) > room:
-                        label = ""
-            items = (text,) if shadow is None else (text, shadow)
-            if shadow is None:
-                _update_globe_arc_label(canvas, info, text, label_font, label)
-            else:
-                for item in items:
-                    canvas.itemconfigure(item, font=label_font, text=label)
-            if sys.platform != "win32" and (room is None or shadow is None) and (box := canvas.bbox(*items)):
+            fallback = f"{ratio:.0%}" if maximum and current is not None else "\u2014"
+            image = _resource_label_image(family, size, label, "#fff2df", room, fallback)
+            _set_resource_label(canvas, info, item, image)
+            if sys.platform != "win32" and (room is None or name == info["above_label"]) and (box := canvas.bbox(item)):
                 x0, y0, x1, y1 = box
                 info["text_shapes"][name] = (x0, y0, x1 - x0, y1 - y0)
             else:
@@ -700,7 +649,6 @@ def _update_resource_bar(canvas, name, info, values, settings):
     current, maximum = values.get(name, (None, None))
     ratio = _resource_ratio(current, maximum)
     frac = min(1.0, ratio)
-    _, y, _, h = info["rect"]
     fill_x, fill_y, fill_w, fill_h = info["fill_rect"]
     filled = int(fill_w * frac)
     overflow_width = 0
@@ -734,34 +682,9 @@ def _update_resource_bar(canvas, name, info, values, settings):
         label = _resource_label(settings, name, current, maximum, ratio)
         if label != info["last_label"]:
             info["last_label"] = label
-            if info["label_fit"]:
-                font, family, width = info["label_fit"]
-                measured = canvas.tk.getint(canvas.tk.call("font", "measure", font, label))
-                if measured > width:
-                    px = max(5, -font[1] * width // measured)
-                    font = (font[0], -px, font[2])
-                    while px > 5 and canvas.tk.getint(canvas.tk.call("font", "measure", font, label)) > width:
-                        px -= 1
-                        font = (font[0], -px, font[2])
-                if font != info["label_font"]:
-                    for item in (info["shadow_id"], info["text_id"]):
-                        canvas.itemconfigure(item, font=font)
-                    info["label_font"] = font
-                    info["glyph_bounds"] = _bar_glyph_bounds(family, -font[1])
-                    ascent = canvas.tk.getint(canvas.tk.call("font", "metrics", font, "-ascent"))
-                    linespace = canvas.tk.getint(canvas.tk.call("font", "metrics", font, "-linespace"))
-                    info["baseline_offset"] = ascent - linespace // 2
-            canvas.itemconfigure(info["shadow_id"], text=label)
-            canvas.itemconfigure(info["text_id"], text=label)
-            glyph_bounds = info["glyph_bounds"]
-            bounds = [bound for bound in map(glyph_bounds.get, label) if bound is not None]
-            if bounds:
-                lowest = min(bottom for bottom, _ in bounds)
-                highest = max(top for _, top in bounds)
-                ty = round(y + h / 2 + (lowest + highest) / 2 - info["baseline_offset"])
-                tx, _ = canvas.coords(info["text_id"])
-                canvas.coords(info["text_id"], tx, ty)
-                canvas.coords(info["shadow_id"], tx + 1, ty + 1)
+            family, size, color, room = info["label_style"]
+            image = _resource_label_image(family, size, label, color, room)
+            _set_resource_label(canvas, info, info["text_id"], image)
     info["last_value"] = current, maximum
 
 
@@ -1886,7 +1809,7 @@ class OverlayRenderer:
                             and canvas.itemcget(info["fill_id"], "state") == "hidden")
                         or ((text_id := info["text_id"]) is not None
                             and (canvas.itemcget(text_id, "state") == "hidden"
-                                 or canvas.itemcget(text_id, "text") != info["last_label"]))):
+                                 or canvas.itemcget(text_id, "image") != str(info["label_photos"][text_id][1])))):
                     missing.append(("resource_bar_not_rendered", name))
         if self.settings["skills"]["enabled"] and alpha["skills"]:
             canvas = self._overlay_cache["canvases"].get("skills")
