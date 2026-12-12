@@ -183,14 +183,10 @@ def resource_globe_art(width, height, theme, background, members, selection=None
 
     shell = shell.resize(size, Image.Resampling.BOX if modern else Image.Resampling.LANCZOS)
     contour = shell.getchannel("A")
-    if modern and keyed:
-        # Windows color keys and X11 shapes need binary alpha. Approximate the
-        # game behind partially covered rim pixels with a dark neutral shade.
-        shell.paste("#383838", (0, 0, width, height), ImageChops.invert(contour))
-        contour = contour.point(lambda value: 255 if value >= 32 else 0)
-    elif not modern:
+    # Keep the black rim free of matte colors on binary transparency surfaces.
+    if keyed or not modern:
         contour = contour.point(lambda value: 255 if value >= 128 else 0)
-    shell.putalpha(contour)
+        shell.putalpha(contour)
     if selection:
         edge = ImageChops.subtract(contour, contour.filter(ImageFilter.MinFilter(3)))
         shell.paste(selection, (0, 0, width, height), edge)
