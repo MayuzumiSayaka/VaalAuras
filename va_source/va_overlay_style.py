@@ -62,6 +62,8 @@ def _resource_rail(width, height):
 
 
 def _globe_mask(inside):
+    if inside.dtype != bool:
+        return Image.fromarray(np.rint(inside * 255).astype(np.uint8))
     return Image.fromarray(inside.astype(np.uint8) * 255)
 
 
@@ -89,7 +91,9 @@ def _globe_relief(art, size):
 def resource_globe_art(width, height, theme, background, members, selection=None, *, keyed=False):
     """Paint the bezel and glass for the occupied globe positions."""
     modern = theme == "Modern"
-    aa = max(1, min(6 if modern else _AA, 900 // max(width, height)))
+    aa = max(1, min(_AA, 900 // max(width, height)))
+    if modern and "top" not in members and "bottom" not in members:
+        aa = 1  # The circular edges use pixel distances directly.
     size = (width, height)
     w, h = width * aa, height * aa
     has_top = "top" in members
@@ -110,16 +114,24 @@ def resource_globe_art(width, height, theme, background, members, selection=None
 
     stroke = aa / r
     division = stroke / 2 if modern and width % 2 == 0 else 0
-    face = (radius <= 1) & (full | ((x < division) & ("left" in members)) | ((x >= division) & ("right" in members)))
+    occupied = full | ((x < division) & ("left" in members)) | ((x >= division) & ("right" in members))
+    if modern:
+        # Both curves share a center and differ by exactly 1.75 screen pixels.
+        distance = (1 - radius) * r
+        face = np.clip(distance + .5, 0, 1) * occupied
+        inset = np.clip(distance + .5 - 1.75 * aa, 0, 1)
+    else:
+        face = (radius <= 1) & occupied
+        inset = radius <= .802
     arc_angles = {pos: limits for pos, limits in (("top", (207, 333)), ("bottom", (27, 153))) if pos in members}
     arc_inner = 1.02 if modern else .984
     arcs = {pos: (radius >= arc_inner) & (radius <= 1.24) & (angle >= start) & (angle <= end)
             for pos, (start, end) in arc_angles.items()}
-    arc_surface = np.zeros_like(face)
+    arc_surface = np.zeros_like(radius, dtype=bool)
     for arc in arcs.values():
         arc_surface |= arc
     shell = Image.new("RGBA", (w, h))
-    shell.paste("#000000" if modern else shadow, (0, 0, w, h), _globe_mask(face | arc_surface))
+    shell.paste("#000000" if modern else shadow, (0, 0, w, h), _globe_mask(np.maximum(face, arc_surface)))
 
     # Bright outer lip, engraved inset and dark inner rim give the frame depth.
     if not modern:
@@ -140,12 +152,11 @@ def resource_globe_art(width, height, theme, background, members, selection=None
     arc_glass *= .68 + .32 * np.cos((angle - 207) * np.pi / 4.5) ** 2
     glass = Image.fromarray(np.rint(np.where(arc_surface, arc_glass, globe_glass) * 255).astype(np.uint8))
     empty = ImageOps.colorize(glass, shadow, metal, mid=background).convert("RGBA")
-    inset = radius <= (1 - stroke if modern else .802)
     seam_size = stroke / (2 if "left" in members and "right" in members else 1) if modern else .012
     interiors = {
         "full": inset,
-        "left": inset & (x < division - seam_size),
-        "right": inset & (x >= division + seam_size),
+        "left": inset * (x < division - seam_size),
+        "right": inset * (x >= division + seam_size),
     }
     progress = {}
     arc_stroke = min(stroke, .107) if modern else None

@@ -382,14 +382,84 @@ def _globe_shape(image, x, y):
     return spans
 
 
+def _create_globe_rim(canvas, x, y, coverage, opacity):
+    """Keep fractional black edge pixels off Tk's binary color-key surface."""
+    user, gdi = ctypes.windll.user32, ctypes.windll.gdi32
+    pointer = ctypes.c_void_p
+    gdi.CreateCompatibleDC.restype = gdi.CreateDIBSection.restype = gdi.SelectObject.restype = pointer
+    user.CreateWindowExW.restype = pointer
+    width, height = coverage.size
+    dc = pointer(gdi.CreateCompatibleDC(None))
+    if not dc:
+        return False
+    # Top-down 32-bit BITMAPINFOHEADER. Black is already premultiplied.
+    header = (ctypes.c_int32 * 10)(40, width, -height, (32 << 16) | 1)
+    bits = pointer()
+    bitmap = pointer(gdi.CreateDIBSection(dc, header, 0, ctypes.byref(bits), None, 0))
+    old = pointer(gdi.SelectObject(dc, bitmap)) if bitmap else None
+    try:
+        if not old or not bits:
+            return False
+        edge = Image.new("RGBA", coverage.size)
+        edge.putalpha(coverage.point(lambda a: a if a < 255 else 0))
+        ctypes.memmove(bits, edge.tobytes(), width * height * 4)
+        # Layered, click-through, non-activating tool window owned by the HUD.
+        owner = user.GetAncestor(canvas.winfo_id(), 2)
+        hwnd = pointer(user.CreateWindowExW(
+            0x080800A0, "STATIC", None, 0x80000000, 0, 0, width, height, pointer(owner), None, None, None
+        ))
+        if not hwnd:
+            return False
+        size = (ctypes.c_long * 2)(width, height)
+        origin = (ctypes.c_long * 2)(0, 0)
+        blend = (ctypes.c_ubyte * 4)(0, 0, round(255 * opacity / 100), 1)
+        if not user.UpdateLayeredWindow(hwnd, None, None, size, dc, origin, 0, blend, 2):
+            user.DestroyWindow(hwnd)
+            return False
+        canvas._globe_rims.append((hwnd, x, y))
+        return True
+    finally:
+        if old:
+            gdi.SelectObject(dc, old)
+        if bitmap:
+            gdi.DeleteObject(bitmap)
+        gdi.DeleteDC(dc)
+
+
+def _position_globe_rims(canvas):
+    if not getattr(canvas, "_globe_rims", None) or not canvas.winfo_ismapped():
+        return
+    for hwnd, x, y in canvas._globe_rims:
+        ctypes.windll.user32.SetWindowPos(hwnd, -1, canvas.winfo_rootx() + x, canvas.winfo_rooty() + y,
+                                          0, 0, 0x0051)  # Show without resizing or activating.
+
+
+def _clear_globe_rims(canvas):
+    rims = getattr(canvas, "_globe_rims", None)
+    if not rims:
+        return
+    for hwnd, _, _ in rims:
+        ctypes.windll.user32.DestroyWindow(hwnd)
+    rims.clear()
+
+
 def _create_resource_globe(canvas, rect, settings, sy, members, border_color, available_themes):
     x, y, width, height = rect
     theme = overlay_theme(settings, "bars", available=available_themes)
     selection = border_color if border_color != "#000000" else None
+    layered = theme == "Modern" and sys.platform == "win32" and isinstance(getattr(canvas, "_globe_rims", None), list)
     shell, position_masks, glass, progress = resource_globe_art(
         width, height, theme, settings["colors"]["bg"], members, selection,
-        keyed=str(canvas.cget("bg")) == KEY,
+        keyed=not layered and str(canvas.cget("bg")) == KEY,
     )
+    if layered:
+        coverage = shell.getchannel("A")
+        # Fully covered pixels stay on the canvas. Fall back to the usual
+        # half-coverage cutoff if Windows cannot allocate the edge layer.
+        cutoff = 255 if _create_globe_rim(canvas, x, y, coverage, settings["overlay_alpha"]["bars"]) else 128
+        core = coverage.point(lambda a: 255 if a >= cutoff else 0)
+        shell.putalpha(core)
+        position_masks = {pos: ImageChops.multiply(mask, core) for pos, mask in position_masks.items()}
     masks = {name: position_masks[pos] for pos, name in members.items()}
     sweeps = {members[pos]: sweep for pos, sweep in progress.items()}
     photo = ImageTk.PhotoImage(shell, master=_tk_master(canvas))
@@ -1732,6 +1802,9 @@ class OverlayRenderer:
             window.attributes("-transparentcolor", KEY)
         canvas = tk.Canvas(window, bg=KEY, highlightthickness=0)
         canvas.pack()
+        if sys.platform == "win32":
+            canvas._globe_rims = []
+            window.bind("<Configure>", lambda event: _position_globe_rims(canvas))
         return window, canvas
 
     def _create_overlay(self):
@@ -1768,6 +1841,7 @@ class OverlayRenderer:
             raised = True
             if sys.platform == "win32":
                 make_click_through(window)
+                _position_globe_rims(canvas)
             else:
                 configure_linux_overlay(window)
                 if canvas in shapes:
@@ -1831,6 +1905,7 @@ class OverlayRenderer:
     def _destroy_overlay(self):
         self._dismiss_cooldown_modifier_input()
         for window, canvas in getattr(self, "_overlay_surfaces", ()):
+            _clear_globe_rims(canvas)
             for attr in ("_overlay_frame_photos", "_effect_badge_photos", "_resource_wing_images"):
                 if hasattr(canvas, attr):
                     delattr(canvas, attr)
@@ -1849,8 +1924,10 @@ class OverlayRenderer:
 
     def _hide_overlay(self):
         self._dismiss_cooldown_modifier_input()
-        for window, _ in getattr(self, "_overlay_surfaces", ()):
+        for window, canvas in getattr(self, "_overlay_surfaces", ()):
             if window.winfo_viewable():
+                for hwnd, _, _ in getattr(canvas, "_globe_rims", ()):
+                    ctypes.windll.user32.ShowWindow(hwnd, 0)
                 window.withdraw()
 
     def _render_effect_glows(self, phase):
@@ -2050,6 +2127,8 @@ class OverlayRenderer:
                 tuple((s["id"], s["key"], s["name"], s["icon"]) for s in visible_slots),
             )
             if cache["layout_sig"] != layout_sig:
+                for _, canvas in self._overlay_surfaces:
+                    _clear_globe_rims(canvas)
                 canvases = cache["canvases"] = self._sync_overlay_surfaces(plan)
                 self._set_overlay_bounds(monitor, sx, sy, bounds)
                 static_shapes = cache["shape_static"] = {canvas: [] for _, canvas in self._overlay_surfaces}
@@ -2071,6 +2150,7 @@ class OverlayRenderer:
                         text_size = round(self.settings["bar_styles"][name]["size"] * sy)
                         pad = max(0, math.ceil((text_size * 1.4 - h) / 2)) if self.settings["show_text"] else 0
                         static_shapes[bar_canvas].append((rect[0], rect[1] - pad, rect[2], rect[3] + 2 * pad))
+                    _position_globe_rims(bar_canvas)
                 skill_canvas = canvases.get("skills")
                 for slot in visible_slots:
                     x, y, w, h = slots[slot["id"]]
