@@ -86,9 +86,10 @@ def _globe_relief(art, size):
     return relief
 
 
-def resource_globe_art(width, height, theme, background, members, selection=None):
+def resource_globe_art(width, height, theme, background, members, selection=None, *, keyed=False):
     """Paint the bezel and glass for the occupied globe positions."""
-    aa = max(1, min(_AA, 900 // max(width, height)))
+    modern = theme == "Modern"
+    aa = max(1, min(6 if modern else _AA, 900 // max(width, height)))
     size = (width, height)
     w, h = width * aa, height * aa
     has_top = "top" in members
@@ -106,7 +107,6 @@ def resource_globe_art(width, height, theme, background, members, selection=None
     shadow, metal, light, shade = _METAL.get(theme, ("#0e1520", "#3a485a", "#c6d9e8", "#526479"))
     rail = _ornament(theme, 0) if theme in _ATLAS_ROWS else None
     relief = _ornament(theme, 1) if rail is not None else None
-    modern = theme == "Modern"
 
     stroke = aa / r
     division = stroke / 2 if modern and width % 2 == 0 else 0
@@ -181,17 +181,16 @@ def resource_globe_art(width, height, theme, background, members, selection=None
         for pos in masks.keys() - arcs.keys():
             masks[pos] = ImageChops.multiply(masks[pos], uncovered)
 
-    shell = shell.resize(size, Image.Resampling.LANCZOS)
-    # Opaque occupied pixels work with the Windows color key and the X11 shape.
-    contour = shell.getchannel("A").point(lambda value: 255 if value >= 128 else 0)
+    shell = shell.resize(size, Image.Resampling.BOX if modern else Image.Resampling.LANCZOS)
+    contour = shell.getchannel("A")
+    if modern and keyed:
+        # Windows color keys and X11 shapes need binary alpha. Approximate the
+        # game behind partially covered rim pixels with a dark neutral shade.
+        shell.paste("#383838", (0, 0, width, height), ImageChops.invert(contour))
+        contour = contour.point(lambda value: 255 if value >= 32 else 0)
+    elif not modern:
+        contour = contour.point(lambda value: 255 if value >= 128 else 0)
     shell.putalpha(contour)
-    if modern:
-        glass_coverage = Image.new("L", size)
-        for mask in masks.values():
-            glass_coverage = ImageChops.lighter(glass_coverage, mask)
-        interior = glass_coverage.point(lambda value: 255 if value >= 128 else 0)
-        outline = ImageChops.subtract(contour, interior)
-        shell.paste("#000000", (0, 0, width, height), outline)
     if selection:
         edge = ImageChops.subtract(contour, contour.filter(ImageFilter.MinFilter(3)))
         shell.paste(selection, (0, 0, width, height), edge)

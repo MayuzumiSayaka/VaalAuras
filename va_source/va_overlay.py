@@ -387,7 +387,8 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
     theme = overlay_theme(settings, "bars", available=available_themes)
     selection = border_color if border_color != "#000000" else None
     shell, position_masks, glass, progress = resource_globe_art(
-        width, height, theme, settings["colors"]["bg"], members, selection
+        width, height, theme, settings["colors"]["bg"], members, selection,
+        keyed=str(canvas.cget("bg")) == KEY,
     )
     masks = {name: position_masks[pos] for pos, name in members.items()}
     sweeps = {members[pos]: sweep for pos, sweep in progress.items()}
