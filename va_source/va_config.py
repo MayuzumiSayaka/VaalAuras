@@ -390,6 +390,7 @@ DEFAULT_SETTINGS = {
     },
     "show_divinity_wings": False,
     "preview_snap": True,
+    "show_skill_change_alerts": True,
     "show_charms": True,
     "charms": {"slot_size": 38, "gap": 1, "positions": {}},
     "show_flasks": True,

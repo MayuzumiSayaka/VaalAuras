@@ -685,7 +685,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             settings[key]["overlay_position"] = value["overlay_position"]
                         if value.get("unit") in PERF_UNIT_MODES:
                             settings[key]["unit"] = value["unit"]
-                    elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings", "preview_snap"):
+                    elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
+                                 "preview_snap", "show_skill_change_alerts"):
                         if isinstance(value, bool):
                             settings[key] = value
                     elif key in (*RESOURCE_CONDITIONAL_COLOR_KEYS, *RESOURCE_BORDER_GLOW_KEYS):
@@ -1491,6 +1492,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             # The open prompt was tied to the assignments before those slots filled.
             self._dismiss_skill_switch_prompt()
             self._skill_switch_signature = frozenset()
+        if not self.settings["show_skill_change_alerts"]:
+            return
         changed, matching = [], set()
         for slot in self.settings["skills"]["slots"]:
             if not slot.get("enabled", True):

@@ -2461,6 +2461,7 @@ class SettingsControls:
 
         self._section_label(parent, "Assignments")
         self._check(parent, "Auto-identify skills", "skills.auto_identify", nested=True)
+        self._check(parent, "Show skill change alerts", "show_skill_change_alerts")
         glow_colors = tk.Frame(parent, bg=theme.panel)
         glow_colors.pack(fill="x")
         self._color_swatch(glow_colors, "early_glow", "Glow color", 0)
@@ -3285,6 +3286,11 @@ class SettingsControls:
             else: self.settings[key] = v
             if key == "show_overlay_in_hideouts":
                 self._layout_version += 1
+                self._schedule_save()
+            elif key == "show_skill_change_alerts":
+                if not v:
+                    self._dismiss_skill_switch_prompt()
+                    self._skill_switch_signature = frozenset()
                 self._schedule_save()
             elif key == "preview_snap":
                 self._schedule_save()
