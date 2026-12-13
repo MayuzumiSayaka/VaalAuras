@@ -18,11 +18,14 @@ Cast_when_Stunned
 Cast_while_Channelling
 Curse_on_Block
 Elemental_Invocation
+Enduring_Legacy
+Ezomyte_Standard
 Feral_Invocation
 Fire_Spell_on_Hit
 Hydra_Familiar
 Mirage_Archer
 Mirage_Deadeye
+Projected_Mirage
 Reapers_Invocation
 Spellslinger
 Thundergods_Wrath

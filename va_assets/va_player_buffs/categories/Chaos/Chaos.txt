@@ -1,10 +1,13 @@
 Archon_of_Chayula
 Explosive_Transmutation
+Herald_of_Chayula
 Herald_of_Plague
 Impurity
 Mantra_of_Destruction
 Plague_Bearer
 Poison_Spores
 Ravenous_Swarm
+Serpent_Bearer
 Toxic_Domain
+Toxic_Pustules
 Withering_Presence

@@ -1,33 +1,49 @@
-[Buff] (259)
+[Buff] (350)
 Acceleration_Shrine
+Agility
 Alchemists_Boon
 Align_Fate
 Amethyst_Charm
 Ancestral_Cry
+Ancestral_Embankment
 Antidote_Charm
 Apocalypse
 Arakaali_Shrine
 Arbiters_Reach
+Arcane_Embankment
+Arcane_Parry
 Arcane_Surge
 Archmage
 Archon_of_Chayula
 Archon_of_Undeath
 Arctic_Armour
 Arctic_Howl
+Arctic_Tomb
+Artillery_Embankment
+Atmospheric_Mana
 Attrition
 Azmerian_Swarms
 Barkskin
 Barrage
 Barrier_Invocation
+Bastion_of_Light
 Berserk
 Black_Powder_Blitz
 Blasphemy
+Blessing_of_Lunaris
 Blink
 Blood_Boil
+Blood_Harvest
+Blood_of_the_Arena
 Blood_of_the_Warrior
+Blood_Rage
+Blood_Reservoir
+Blood_Sacrifice
+Bloodwell
 Bone_Offering
 Briarpatch
 Brutal_Shrine
+Cadigans_Masterwork
 Called_Shots
 Cannibalism_I
 Cannibalism_II
@@ -46,10 +62,13 @@ Cast_on_Shock
 Cast_when_Damage_Taken
 Cast_when_Stunned
 Cast_while_Channelling
+Champion_of_Sarn
+Champion_of_Theopolis
 Chaos_Surge
 Charge_Regulation
 Charged_Shrine
 Charged_Staff
+Chargedflame
 Clarity_I
 Clarity_II
 Cleansing_Charm
@@ -57,12 +76,15 @@ Cloak_of_Darkness
 Cold_Infusion
 Combat_Frenzy
 Consecrated_Ground
+Contingency_Plan
 Convalescence
 Cool_Headed
 Covetous_Shrine
 Crackling_Palm
 Curse_on_Block
+Dancing_Mirages
 Defiance_Banner
+Defiler
 Demon_Form
 Diamond_Shrine
 Direstrike_I
@@ -77,30 +99,42 @@ Dreamers_Gift
 Dreamers_Might
 Druidic_Prowess
 Echoing_Shrine
+Echoing_Strikes
+Eclipse
+Effigeal_Embankment
 Elemental_Archon
 Elemental_Conflux
 Elemental_Invocation
 Elusive
 Emergency_Reload
+Empower_Medallion
 Encase_in_Jade
 Endurance_Charge
+Enduring_Legacy
 Enduring_Shrine
 Enlightening_Shrine
 Enrage
 Eternal_Rage
 Everlasting_Sacrifice
+Executioner
 Explosive_Fervour
 Explosive_Rhythm
 Explosive_Transmutation
+Ezomyte_Standard
 Feast_of_Flesh
+Feasting_Blade
 Feral_Invocation
 Finality
 Fire_Infusion
 Fire_Spell_on_Hit
 Flame_Archon
+Flamewalker
+Fortified
+Fragile_Regrowth
 Freezing_Mark
 Freezing_Shrine
 Frenzy_Charge
+Frostflame
 Fulmination
 Future_Past
 Galvanic_Field
@@ -122,6 +156,7 @@ Helbryms_Hide
 Her_Declaration
 Herald_of_Ash
 Herald_of_Blood
+Herald_of_Chayula
 Herald_of_Ice
 Herald_of_Plague
 Herald_of_the_Royal_Queen
@@ -131,16 +166,23 @@ Herbalism_II
 Hexing_Shrine
 Hollow_Focus
 Hollow_Shell
+Holyflame_Link
 Hydra_Familiar
 Ice_Archon
 Ice_Bite
+Ice_Bite_I
+Ice_Bite_II
 Ice_Tipped_Arrows
+Idle_Hands
 Impenetrable_Shrine
 Impurity
 Infusion
 Into_the_Breach
 Iron_Ward
 Jade
+Jagged_Edge
+Kalguuran_Standard
+Karui_Standard
 Khatals_Rejuvenation
 Leylines
 Life_Remnants
@@ -149,42 +191,57 @@ Lightning_Infusion
 Lingering_Illusion
 Lunar_Blessing
 Lunaris_Shrine
+Magic_Barrier
 Magma_Barrier
 Malice
+Mana_Battery
 Mana_Remnants
 Mana_Tempest
 Mantra_of_Destruction
+Maraketh_Standard
+Master_of_the_Arena
 Meteoric_Shrine
 Midnight_Zenith
 Mirage_Archer
 Mirage_Deadeye
 Mirror_of_Refraction
+Mortar_Embankment
 Mountains_Teachings
 Mounting_Greed
+Mysticism
 Mysticism_I
 Mysticism_II
 Natures_Archon
+Oaksworn_Flame
 Onslaught
 Overflowing_Chalice
 Overwhelming_Presence
 Pain_Offering
+Petrified_Blood
 Pinnacle_of_Power
 Plague_Bearer
 Poison_Spores
 Power_Charge
+Power_Leylines
 Precision_I
 Precision_II
 Primal_Bounty
+Projected_Mirage
 Puppet_Master
+Puppet_Master_I
+Puppet_Master_II
 Purity_of_Fire
 Purity_of_Ice
 Purity_of_Lightning
 Purple_Flame_of_Chayula
+Pyromantic_Pact
 Queens_Procession
+Radiance
 Raging_Spirits
 Rain_of_Blades
 Ravenous_Swarm
 Reapers_Invocation
+Reckoning
 Refraction_I
 Refraction_II
 Refraction_III
@@ -193,33 +250,54 @@ Remnants_of_Kalguur
 Replenishing_Shrine
 Resistance_Shrine
 Rhoa_Mount
+Ripwire_Embankment
 Ritual_Sacrifice
 Ruby_Charm
 Runefathers_Boast
 Sacrifice
+Sand_Blink
 Sands_of_Time
 Sanguine_Revelry
 Sapphire_Charm
+Satiated
 Savage_Fury
 Scapegoat
 Scavenged_Plating
+Scrap_Collector
 Seeking_Shrine
+Seething_Metal
+Self_Sacrifice
 Seraphs_Heart
+Serpent_Bearer
+Shadow_Illusion
+Shadowcloak
+Shadowstep
 Shard_Scavenger
+Shock_and_Awe
+Shockwave_Embankment
 Shroud
 Shrouded_Shrine
 Silver_Charm
 Siphon_Elements
+Sirens_Scales
 Skeletal_Shrine
+Slicing_Winds
 Soaring_Ground
 Solaris_Shrine
 Sorcery_Ward
 Soul_Offering
 Spellslinger
+Spirit_of_Ngamahu
+Spirits_of_Solerai
 Staggering_Palm
 Staunching_Charm
+Stolen_Sight
 Stone_Charm
+Stone_Ward
+Storm_Caster
 Strong_Hearted
+Subjugation
+Sulphite_Intoxication
 Tailwind
 Temper_Weapon
 Tempest_Shrine
@@ -234,10 +312,21 @@ Thundergods_Wrath
 Time_of_Need
 Topaz_Charm
 Toxic_Domain
+Toxic_Pustules
 Trail_of_Caltrops
+Transience
+Tribute_of_Beidat
 Trinity
 Triskelion_Cascade
 Tsoagoth_Shrine
+Umbral_Soul_(Skeletal_Arsonist)
+Umbral_Soul_(Skeletal_Brute)
+Umbral_Soul_(Skeletal_Cleric)
+Umbral_Soul_(Skeletal_Frost_Mage)
+Umbral_Soul_(Skeletal_Reaver)
+Umbral_Soul_(Skeletal_Sniper)
+Umbral_Soul_(Skeletal_Storm_Mage)
+Umbral_Soul_(Skeletal_Warrior)
 Unbound_Avatar
 Unbound_Fury
 Unbound_Potential
@@ -245,6 +334,7 @@ Unholy_Might
 Unleash
 Upwelling_I
 Upwelling_II
+Vaal_Standard
 Verisium_Infusion
 Verisium_Manifestations
 Virtuous_Barrier
@@ -255,26 +345,34 @@ Voltaic_Mark
 Walking_Calamity
 War_Banner
 Warm_Blooded
+Warmth
 Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Persistent] (134)
+[Persistent] (174)
 Alchemists_Boon
 Align_Fate
 Arbiters_Reach
+Arcane_Parry
 Archmage
 Arctic_Armour
+Arctic_Tomb
+Atmospheric_Mana
 Attrition
 Azmerian_Swarms
 Barkskin
 Barrier_Invocation
+Bastion_of_Light
 Berserk
 Black_Powder_Blitz
 Blasphemy
 Blink
 Blood_Boil
+Blood_of_the_Arena
+Blood_Reservoir
 Briarpatch
+Cadigans_Masterwork
 Called_Shots
 Cannibalism_I
 Cannibalism_II
@@ -294,6 +392,7 @@ Cast_when_Damage_Taken
 Cast_when_Stunned
 Cast_while_Channelling
 Charge_Regulation
+Chargedflame
 Clarity_I
 Clarity_II
 Cloak_of_Darkness
@@ -302,6 +401,7 @@ Convalescence
 Cool_Headed
 Crackling_Palm
 Curse_on_Block
+Dancing_Mirages
 Defiance_Banner
 Direstrike_I
 Direstrike_II
@@ -309,10 +409,15 @@ Discipline
 Dread_Banner
 Elemental_Conflux
 Elemental_Invocation
+Enduring_Legacy
 Eternal_Rage
 Explosive_Transmutation
+Ezomyte_Standard
+Feasting_Blade
 Feral_Invocation
 Fire_Spell_on_Hit
+Flamewalker
+Frostflame
 Fulmination
 Future_Past
 Gelid_Palm
@@ -324,6 +429,7 @@ Heart_of_Ice
 Her_Declaration
 Herald_of_Ash
 Herald_of_Blood
+Herald_of_Chayula
 Herald_of_Ice
 Herald_of_Plague
 Herald_of_the_Royal_Queen
@@ -332,29 +438,41 @@ Herbalism_I
 Herbalism_II
 Hollow_Focus
 Hydra_Familiar
+Idle_Hands
 Impurity
 Into_the_Breach
 Iron_Ward
+Jagged_Edge
+Kalguuran_Standard
+Karui_Standard
 Leylines
 Life_Remnants
 Lingering_Illusion
 Magma_Barrier
 Malice
 Mana_Remnants
+Maraketh_Standard
 Midnight_Zenith
 Mirage_Archer
 Mirage_Deadeye
 Mirror_of_Refraction
 Mysticism_I
 Mysticism_II
+Oaksworn_Flame
 Overwhelming_Presence
 Plague_Bearer
+Power_Leylines
 Precision_I
 Precision_II
+Projected_Mirage
+Puppet_Master_I
+Puppet_Master_II
 Purity_of_Fire
 Purity_of_Ice
 Purity_of_Lightning
+Pyromantic_Pact
 Queens_Procession
+Radiance
 Raging_Spirits
 Ravenous_Swarm
 Reapers_Invocation
@@ -368,22 +486,34 @@ Sanguine_Revelry
 Savage_Fury
 Scapegoat
 Scavenged_Plating
+Scrap_Collector
+Seething_Metal
 Seraphs_Heart
+Serpent_Bearer
+Shadow_Illusion
 Shard_Scavenger
 Shroud
 Siphon_Elements
+Sirens_Scales
 Sorcery_Ward
 Spellslinger
+Spirit_of_Ngamahu
+Spirits_of_Solerai
+Stone_Ward
+Storm_Caster
 Strong_Hearted
+Subjugation
 Temporal_Rift
 Thornskin_I
 Thornskin_II
 Thundergods_Wrath
 Time_of_Need
 Trail_of_Caltrops
+Transience
 Trinity
 Upwelling_I
 Upwelling_II
+Vaal_Standard
 Verisium_Manifestations
 Virtuous_Barrier
 Vitality_I
@@ -391,40 +521,57 @@ Vitality_II
 Void_Illusion
 War_Banner
 Warm_Blooded
+Warmth
 Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Duration] (59)
+[Duration] (86)
 Ancestral_Cry
 Apocalypse
 Arbiters_Reach
+Arcane_Parry
 Archon_of_Chayula
 Arctic_Howl
 Azmerian_Swarms
 Barkskin
 Barrage
+Bastion_of_Light
+Blessing_of_Lunaris
 Blood_Boil
+Blood_Reservoir
+Blood_Sacrifice
 Bone_Offering
 Briarpatch
 Charged_Staff
+Contingency_Plan
 Convalescence
 Defiance_Banner
 Dread_Banner
 Elemental_Conflux
 Emergency_Reload
+Empower_Medallion
 Encase_in_Jade
+Feasting_Blade
 Freezing_Mark
+Frostflame
 Future_Past
 Galvanic_Field
 Herald_of_Ash
 Hollow_Focus
+Holyflame_Link
+Ice_Bite_I
+Ice_Bite_II
 Ice_Tipped_Arrows
+Jagged_Edge
+Kalguuran_Standard
+Karui_Standard
 Leylines
 Lingering_Illusion
 Lunar_Blessing
 Malice
 Mantra_of_Destruction
+Maraketh_Standard
 Midnight_Zenith
 Mirage_Archer
 Mirage_Deadeye
@@ -432,6 +579,7 @@ Mirror_of_Refraction
 Pain_Offering
 Pinnacle_of_Power
 Poison_Spores
+Projected_Mirage
 Raging_Spirits
 Rain_of_Blades
 Ravenous_Swarm
@@ -440,15 +588,25 @@ Ritual_Sacrifice
 Savage_Fury
 Scapegoat
 Scavenged_Plating
+Seething_Metal
+Shadow_Illusion
+Shadowstep
 Shard_Scavenger
+Shock_and_Awe
+Slicing_Winds
 Soul_Offering
+Spirit_of_Ngamahu
+Spirits_of_Solerai
 Staggering_Palm
+Storm_Caster
 The_Stars_Answer
 Toxic_Domain
+Toxic_Pustules
 Trail_of_Caltrops
 Triskelion_Cascade
 Unbound_Avatar
 Unleash
+Vaal_Standard
 Verisium_Manifestations
 Void_Illusion
 Voltaic_Mark
@@ -456,28 +614,37 @@ Walking_Calamity
 War_Banner
 Withering_Presence
 
-[AoE] (46)
+[AoE] (70)
 Ancestral_Cry
 Apocalypse
+Arcane_Parry
 Archon_of_Chayula
 Arctic_Howl
+Arctic_Tomb
+Bastion_of_Light
 Black_Powder_Blitz
 Blasphemy
+Blessing_of_Lunaris
 Blood_Boil
+Blood_Reservoir
 Bone_Offering
 Briarpatch
 Called_Shots
 Charged_Staff
+Chargedflame
 Crackling_Palm
 Defiance_Banner
 Dread_Banner
 Explosive_Transmutation
+Ezomyte_Standard
 Feast_of_Flesh
+Flamewalker
 Galvanic_Field
 Gelid_Palm
 Harbinger_of_Madness
 Herald_of_Ash
 Herald_of_Blood
+Herald_of_Chayula
 Herald_of_Ice
 Herald_of_the_Royal_Queen
 Herald_of_Thunder
@@ -485,45 +652,73 @@ Hollow_Focus
 Hollow_Shell
 Ice_Tipped_Arrows
 Iron_Ward
+Kalguuran_Standard
+Karui_Standard
 Leylines
 Lunar_Blessing
 Magma_Barrier
+Maraketh_Standard
 Midnight_Zenith
+Oaksworn_Flame
 Pain_Offering
 Plague_Bearer
 Poison_Spores
+Power_Leylines
 Queens_Procession
+Radiance
 Rain_of_Blades
+Seething_Metal
+Serpent_Bearer
+Shadow_Illusion
+Slicing_Winds
+Spirit_of_Ngamahu
+Spirits_of_Solerai
 Staggering_Palm
+Storm_Caster
 Temper_Weapon
 The_Stars_Answer
 Toxic_Domain
+Toxic_Pustules
 Trail_of_Caltrops
+Vaal_Standard
 Void_Illusion
 Walking_Calamity
 War_Banner
 Wind_Dancer
 
-[Player_Buff] (43)
+[Player_Buff] (77)
+Agility
+Ancestral_Embankment
+Arcane_Embankment
 Arcane_Surge
 Archon_of_Undeath
+Artillery_Embankment
+Blood_Harvest
+Bloodwell
+Champion_of_Sarn
+Champion_of_Theopolis
 Chaos_Surge
 Cold_Infusion
 Consecrated_Ground
+Defiler
 Divinity
 Dreamers_Gift
 Dreamers_Might
 Druidic_Prowess
+Effigeal_Embankment
 Elemental_Archon
 Elusive
 Enlightening_Shrine
 Enrage
 Everlasting_Sacrifice
+Executioner
 Explosive_Fervour
 Explosive_Rhythm
 Finality
 Fire_Infusion
 Flame_Archon
+Fortified
+Fragile_Regrowth
 Guard
 Heartstopper
 Helbryms_Composure
@@ -532,28 +727,52 @@ Jade
 Khatals_Rejuvenation
 Lightning_Archon
 Lightning_Infusion
+Magic_Barrier
+Master_of_the_Arena
+Mortar_Embankment
 Mountains_Teachings
 Mounting_Greed
+Mysticism
 Natures_Archon
 Onslaught
 Overflowing_Chalice
+Petrified_Blood
 Puppet_Master
 Purple_Flame_of_Chayula
+Reckoning
+Ripwire_Embankment
 Runefathers_Boast
 Sands_of_Time
+Satiated
+Shadowcloak
+Shockwave_Embankment
 Soaring_Ground
+Stolen_Sight
+Sulphite_Intoxication
 Tailwind
 Thaumaturgical_Dynamism
+Tribute_of_Beidat
+Umbral_Soul_(Skeletal_Arsonist)
+Umbral_Soul_(Skeletal_Brute)
+Umbral_Soul_(Skeletal_Cleric)
+Umbral_Soul_(Skeletal_Frost_Mage)
+Umbral_Soul_(Skeletal_Reaver)
+Umbral_Soul_(Skeletal_Sniper)
+Umbral_Soul_(Skeletal_Storm_Mage)
+Umbral_Soul_(Skeletal_Warrior)
 Unbound_Fury
 Unbound_Potential
 Unholy_Might
 Verisium_Infusion
 
-[Trigger] (42)
+[Trigger] (58)
 Ancestral_Cry
 Apocalypse
+Arcane_Parry
 Archon_of_Chayula
+Arctic_Tomb
 Barrier_Invocation
+Blessing_of_Lunaris
 Cast_on_Block
 Cast_on_Charm_Use
 Cast_on_Critical
@@ -569,32 +788,46 @@ Cast_on_Shock
 Cast_when_Damage_Taken
 Cast_when_Stunned
 Cast_while_Channelling
+Chargedflame
 Curse_on_Block
 Elemental_Invocation
 Explosive_Transmutation
 Fire_Spell_on_Hit
+Frostflame
 Hydra_Familiar
 Ice_Tipped_Arrows
+Kalguuran_Standard
+Karui_Standard
 Lunar_Blessing
 Magma_Barrier
+Mana_Battery
+Maraketh_Standard
 Mirage_Archer
 Mirage_Deadeye
 Poison_Spores
 Primal_Bounty
+Projected_Mirage
 Rain_of_Blades
 Reapers_Invocation
 Scapegoat
+Seething_Metal
+Serpent_Bearer
+Shadow_Illusion
 Spellslinger
+Storm_Caster
 Temper_Weapon
 The_Stars_Answer
 Thundergods_Wrath
+Toxic_Pustules
 Trail_of_Caltrops
+Vaal_Standard
 Void_Illusion
 Walking_Calamity
 Wind_Dancer
 
-[Support] (31)
+[Support] (37)
 Arbiters_Reach
+Atmospheric_Mana
 Cannibalism_I
 Cannibalism_II
 Clarity_I
@@ -607,17 +840,22 @@ Helbryms_Hide
 Her_Declaration
 Herbalism_I
 Herbalism_II
+Ice_Bite_I
+Ice_Bite_II
 Infusion
 Mysticism_I
 Mysticism_II
 Poison_Spores
 Precision_I
 Precision_II
+Puppet_Master_I
+Puppet_Master_II
 Refraction_I
 Refraction_II
 Refraction_III
 Seraphs_Heart
 Strong_Hearted
+Subjugation
 Thornskin_I
 Thornskin_II
 Upwelling_I
@@ -626,7 +864,7 @@ Vitality_I
 Vitality_II
 Warm_Blooded
 
-[Meta] (28)
+[Meta] (31)
 Barrier_Invocation
 Blasphemy
 Called_Shots
@@ -647,11 +885,14 @@ Cast_when_Stunned
 Cast_while_Channelling
 Curse_on_Block
 Elemental_Invocation
+Enduring_Legacy
+Ezomyte_Standard
 Feral_Invocation
 Fire_Spell_on_Hit
 Hydra_Familiar
 Mirage_Archer
 Mirage_Deadeye
+Projected_Mirage
 Reapers_Invocation
 Spellslinger
 Thundergods_Wrath
@@ -684,20 +925,25 @@ Tempest_Shrine
 Thorned_Shrine
 Tsoagoth_Shrine
 
-[Cold] (24)
+[Cold] (30)
 Apocalypse
 Arctic_Armour
 Arctic_Howl
+Arctic_Tomb
 Azmerian_Swarms
+Blessing_of_Lunaris
 Cast_on_Elemental_Ailment
 Cast_on_Freeze
 Elemental_Conflux
 Elemental_Invocation
 Explosive_Transmutation
 Freezing_Mark
+Frostflame
 Gelid_Palm
 Heart_of_Ice
 Herald_of_Ice
+Ice_Bite_I
+Ice_Bite_II
 Ice_Tipped_Arrows
 Lunar_Blessing
 Midnight_Zenith
@@ -705,69 +951,99 @@ Pinnacle_of_Power
 Purity_of_Ice
 Shard_Scavenger
 Siphon_Elements
+Sirens_Scales
 Sorcery_Ward
 The_Stars_Answer
 Trinity
 Unbound_Avatar
 
-[Spell] (24)
+[Spell] (41)
 Apocalypse
 Arctic_Armour
+Arctic_Tomb
 Barrage
+Blessing_of_Lunaris
 Blink
 Briarpatch
 Charged_Staff
 Convalescence
+Dancing_Mirages
+Echoing_Strikes
+Eclipse
+Empower_Medallion
 Encase_in_Jade
 Explosive_Transmutation
 Feast_of_Flesh
+Frostflame
 Galvanic_Field
 Grim_Feast
 Heart_of_Ice
 Hollow_Shell
+Holyflame_Link
 Ice_Tipped_Arrows
+Mana_Battery
 Mana_Tempest
 Pinnacle_of_Power
 Refutation
+Sand_Blink
+Shadowstep
+Shock_and_Awe
 Shroud
+Slicing_Winds
 Sorcery_Ward
+Spirit_of_Ngamahu
+Spirits_of_Solerai
+Storm_Caster
 Temporal_Rift
 The_Stars_Answer
 Triskelion_Cascade
 Unleash
+Vaal_Standard
 
-[Attack] (23)
+[Attack] (34)
 Ancestral_Cry
+Arcane_Parry
 Archon_of_Chayula
 Charged_Staff
+Chargedflame
 Crackling_Palm
 Gelid_Palm
 Herald_of_Blood
+Herald_of_Chayula
 Herald_of_Ice
 Herald_of_the_Royal_Queen
 Herald_of_Thunder
 Hollow_Focus
 Ice_Tipped_Arrows
+Kalguuran_Standard
+Karui_Standard
 Lunar_Blessing
 Magma_Barrier
+Maraketh_Standard
 Poison_Spores
 Queens_Procession
 Rain_of_Blades
+Seething_Metal
+Shadow_Illusion
+Shock_and_Awe
+Slicing_Winds
 Staggering_Palm
 Temper_Weapon
 Toxic_Domain
+Toxic_Pustules
 Trail_of_Caltrops
 Void_Illusion
 Walking_Calamity
 Wind_Dancer
 
-[Lightning] (23)
+[Lightning] (28)
 Apocalypse
 Archmage
 Azmerian_Swarms
 Cast_on_Elemental_Ailment
 Cast_on_Shock
 Charged_Staff
+Chargedflame
 Crackling_Palm
 Elemental_Conflux
 Elemental_Invocation
@@ -775,50 +1051,67 @@ Explosive_Transmutation
 Fulmination
 Galvanic_Field
 Herald_of_Thunder
+Kalguuran_Standard
+Mana_Battery
 Mana_Tempest
 Pinnacle_of_Power
 Purity_of_Lightning
 Shard_Scavenger
+Shock_and_Awe
 Siphon_Elements
 Sorcery_Ward
+Storm_Caster
 Thundergods_Wrath
 Trinity
 Unbound_Avatar
 Voltaic_Mark
 
-[Fire] (22)
+[Fire] (31)
 Ancestral_Cry
 Apocalypse
 Azmerian_Swarms
 Black_Powder_Blitz
 Cast_on_Elemental_Ailment
 Cast_on_Ignite
+Chargedflame
 Elemental_Conflux
 Elemental_Invocation
 Explosive_Transmutation
 Fire_Spell_on_Hit
+Flamewalker
+Frostflame
 Herald_of_Ash
+Holyflame_Link
 Magma_Barrier
+Oaksworn_Flame
 Pinnacle_of_Power
 Purity_of_Fire
+Pyromantic_Pact
+Radiance
 Raging_Spirits
 Shard_Scavenger
 Siphon_Elements
 Sorcery_Ward
+Spirit_of_Ngamahu
+Spirits_of_Solerai
 Temper_Weapon
 Trinity
 Unbound_Avatar
 Walking_Calamity
 
-[Physical] (22)
+[Physical] (31)
+Arcane_Parry
 Archon_of_Chayula
 Azmerian_Swarms
 Black_Powder_Blitz
 Blood_Boil
+Blood_of_the_Arena
+Blood_Reservoir
 Bone_Offering
 Briarpatch
 Encase_in_Jade
 Explosive_Transmutation
+Feasting_Blade
 Harbinger_of_Madness
 Herald_of_Blood
 Herald_of_the_Royal_Queen
@@ -828,27 +1121,42 @@ Poison_Spores
 Queens_Procession
 Ravenous_Swarm
 Scavenged_Plating
+Serpent_Bearer
 Shard_Scavenger
+Sirens_Scales
+Slicing_Winds
 Staggering_Palm
 The_Stars_Answer
 Toxic_Domain
+Toxic_Pustules
 Trail_of_Caltrops
+Vaal_Standard
 
-[Aura] (15)
+[Aura] (25)
 Alchemists_Boon
+Ancestral_Embankment
+Arcane_Embankment
+Artillery_Embankment
 Blasphemy
 Defiance_Banner
 Discipline
 Dread_Banner
+Effigeal_Embankment
+Ezomyte_Standard
 Fulmination
 Heart_of_Ice
 Impurity
 Malice
+Mortar_Embankment
 Overwhelming_Presence
 Purity_of_Fire
 Purity_of_Ice
 Purity_of_Lightning
+Ripwire_Embankment
+Shockwave_Embankment
+Transience
 War_Banner
+Warmth
 Withering_Presence
 
 [Charm] (13)
@@ -880,32 +1188,40 @@ Sacrifice
 Soul_Offering
 Verisium_Manifestations
 
-[Conditional] (11)
+[Conditional] (16)
 Ancestral_Cry
 Apocalypse
 Archon_of_Chayula
+Blood_Rage
 Charged_Staff
 Defiance_Banner
 Dread_Banner
+Echoing_Strikes
+Eclipse
 Mantra_of_Destruction
 Pinnacle_of_Power
+Shock_and_Awe
+Slicing_Winds
 Unbound_Avatar
 Walking_Calamity
 War_Banner
 
-[Chaos] (10)
+[Chaos] (13)
 Archon_of_Chayula
 Explosive_Transmutation
+Herald_of_Chayula
 Herald_of_Plague
 Impurity
 Mantra_of_Destruction
 Plague_Bearer
 Poison_Spores
 Ravenous_Swarm
+Serpent_Bearer
 Toxic_Domain
+Toxic_Pustules
 Withering_Presence
 
-[Remnant] (9)
+[Remnant] (10)
 Grim_Feast
 Into_the_Breach
 Life_Remnants
@@ -913,24 +1229,27 @@ Lingering_Illusion
 Mana_Remnants
 Remnants_of_Kalguur
 Sanguine_Revelry
+Scrap_Collector
 Siphon_Elements
 Wildwoods_Gifts
 
-[Herald] (6)
+[Herald] (7)
 Herald_of_Ash
 Herald_of_Blood
+Herald_of_Chayula
 Herald_of_Ice
 Herald_of_Plague
 Herald_of_the_Royal_Queen
 Herald_of_Thunder
 
-[Nova] (6)
+[Nova] (7)
 Ancestral_Cry
 Arctic_Howl
 Feast_of_Flesh
 Hollow_Shell
 Iron_Ward
 Plague_Bearer
+Serpent_Bearer
 
 [Invocation] (5)
 Barrier_Invocation
@@ -939,8 +1258,10 @@ Feral_Invocation
 Reapers_Invocation
 Spellslinger
 
-[Melee] (5)
+[Melee] (7)
 Ancestral_Cry
+Arcane_Parry
+Karui_Standard
 Magma_Barrier
 Staggering_Palm
 Temper_Weapon
@@ -959,15 +1280,18 @@ Helbryms_Hide
 Her_Declaration
 Seraphs_Heart
 
-[Payoff] (4)
+[Payoff] (5)
 Herald_of_Blood
+Herald_of_Chayula
 Herald_of_Ice
 Herald_of_the_Royal_Queen
 Herald_of_Thunder
 
-[Projectile] (4)
+[Projectile] (6)
 Ancestral_Cry
 Ice_Tipped_Arrows
+Seething_Metal
+Shock_and_Awe
 Staggering_Palm
 Trail_of_Caltrops
 
@@ -981,24 +1305,30 @@ Endurance_Charge
 Frenzy_Charge
 Power_Charge
 
-[Plant] (3)
+[Plant] (4)
 Briarpatch
 Poison_Spores
 Toxic_Domain
+Toxic_Pustules
 
-[Storm] (3)
+[Storm] (5)
 Apocalypse
 Archon_of_Chayula
+Mana_Battery
 Mana_Tempest
+Storm_Caster
 
-[Sustained] (3)
+[Sustained] (4)
 Arctic_Armour
 Briarpatch
 Galvanic_Field
+Storm_Caster
 
-[Warcry] (3)
+[Warcry] (5)
 Ancestral_Cry
 Arctic_Howl
+Ice_Bite_I
+Ice_Bite_II
 Lunar_Blessing
 
 [Flask] (2)
@@ -1013,13 +1343,17 @@ Voltaic_Mark
 Feast_of_Flesh
 Refutation
 
-[Staged] (2)
+[Staged] (4)
 Arctic_Armour
+Arctic_Tomb
+Empower_Medallion
 Wind_Dancer
 
-[Travel] (2)
+[Travel] (4)
 Black_Powder_Blitz
 Blink
+Sand_Blink
+Shadowstep
 
 [Werewolf] (2)
 Arctic_Howl
@@ -1031,7 +1365,8 @@ Walking_Calamity
 [Chaining] (1)
 Galvanic_Field
 
-[Channelling] (1)
+[Channelling] (2)
+Empower_Medallion
 Temper_Weapon
 
 [Companion] (1)
@@ -1040,17 +1375,31 @@ Rhoa_Mount
 [Detonator] (1)
 Black_Powder_Blitz
 
-[Hazard] (1)
+[Hazard] (2)
+Kalguuran_Standard
 Trail_of_Caltrops
 
 [Orb] (1)
 Galvanic_Field
 
-[Slam] (1)
+[Slam] (2)
 Ancestral_Cry
+Karui_Standard
 
 [Strike] (1)
 Staggering_Palm
 
 [Wind] (1)
 Staggering_Palm
+
+[Trap] (1)
+Contingency_Plan
+
+[Sword] (4)
+Echoing_Strikes
+Seething_Metal
+Shock_and_Awe
+Slicing_Winds
+
+[Link] (1)
+Holyflame_Link

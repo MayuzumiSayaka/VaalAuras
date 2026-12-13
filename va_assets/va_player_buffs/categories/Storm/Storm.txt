@@ -1,3 +1,5 @@
 Apocalypse
 Archon_of_Chayula
+Mana_Battery
 Mana_Tempest
+Storm_Caster

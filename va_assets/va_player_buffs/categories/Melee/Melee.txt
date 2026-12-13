@@ -1,4 +1,6 @@
 Ancestral_Cry
+Arcane_Parry
+Karui_Standard
 Magma_Barrier
 Staggering_Palm
 Temper_Weapon

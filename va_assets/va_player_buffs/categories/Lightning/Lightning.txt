@@ -4,6 +4,7 @@ Azmerian_Swarms
 Cast_on_Elemental_Ailment
 Cast_on_Shock
 Charged_Staff
+Chargedflame
 Crackling_Palm
 Elemental_Conflux
 Elemental_Invocation
@@ -11,12 +12,16 @@ Explosive_Transmutation
 Fulmination
 Galvanic_Field
 Herald_of_Thunder
+Kalguuran_Standard
+Mana_Battery
 Mana_Tempest
 Pinnacle_of_Power
 Purity_of_Lightning
 Shard_Scavenger
+Shock_and_Awe
 Siphon_Elements
 Sorcery_Ward
+Storm_Caster
 Thundergods_Wrath
 Trinity
 Unbound_Avatar

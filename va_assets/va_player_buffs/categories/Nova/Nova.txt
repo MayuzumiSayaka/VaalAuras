@@ -4,3 +4,4 @@ Feast_of_Flesh
 Hollow_Shell
 Iron_Ward
 Plague_Bearer
+Serpent_Bearer

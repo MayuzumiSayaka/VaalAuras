@@ -5,5 +5,6 @@ Lingering_Illusion
 Mana_Remnants
 Remnants_of_Kalguur
 Sanguine_Revelry
+Scrap_Collector
 Siphon_Elements
 Wildwoods_Gifts
