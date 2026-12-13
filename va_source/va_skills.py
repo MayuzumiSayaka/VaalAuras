@@ -217,6 +217,16 @@ def _glory_dim_yellow(bgr, *, small=False):
     )
 
 
+def _glory_faint_ridge(pix_bgr, out_bgr, in_bgr):
+    # A lit edge can blend into its outer halo while remaining distinct from the icon.
+    b, g, r = np.moveaxis(pix_bgr.astype(np.int16), -1, 0)
+    return (
+        (r >= 95) & (g >= 90) & (r - g <= 24) & (g - r <= 30) & (g - b >= 25)
+        & (g - in_bgr[..., 1] >= 28) & (r - in_bgr[..., 2] >= 35)
+        & (g - out_bgr[..., 1] >= -12) & (r - out_bgr[..., 2] >= -30)
+    )
+
+
 def _glory_track_lit(pix_bgr, out_bgr, in_bgr, *, small=False):
     """Classify pixels on the locked 1px Glory border track as lit yellow or unlit."""
     b = pix_bgr[:, 0].astype(np.int16)
@@ -273,7 +283,7 @@ def _glory_track_lit(pix_bgr, out_bgr, in_bgr, *, small=False):
         & (g - og >= (18 if small else 28))
         & (g - ig >= (10 if small else 18))
     )
-    return bright | bleed | dim
+    return bright | bleed | dim | _glory_faint_ridge(pix_bgr, out_bgr, in_bgr)
 
 
 def _build_glory_perimeter(x0, y0, x1, y1):
@@ -439,6 +449,11 @@ def _detect_glory_yellow_edges(crop, nom_box, *, expected_side=None):
     if not tops and not rgts and not bots and not lfts:
         # Fallback for starting cold on a dimmed (uncastable/weapon-swapped) Glory border over a dark groove.
         tops, rgts, bots, lfts = project_edges(_glory_dim_yellow(crop[:, :, :3], small=small), 24 if small else 35, 55)
+    if tops and not rgts and xr1 >= xr0:
+        band = crop[sy0:sy1, :, :3]
+        faint = _glory_faint_ridge(band[:, xr0:xr1 + 1], band[:, xr0 + step:xr1 + 1 + step],
+                                  band[:, xr0 - step:xr1 + 1 - step])
+        rgts = _top_edge_peaks(faint.sum(axis=0), xr0, min_edge, min_sep=min_sep)
     return tops, rgts, bots, lfts
 
 
