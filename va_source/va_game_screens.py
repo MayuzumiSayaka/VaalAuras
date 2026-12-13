@@ -14,7 +14,7 @@ from va_config import APP_DIR, DATA_DIR, REFERENCE_SIZE
 GAME_SCREEN_POLL_INTERVAL = 0.08
 _RESUME_DELAY = 0.12
 _HUD_PROBE_SIZE = (345, 145)
-_DIALOGUE_PROBE_SIZE = (610, 325)
+_DIALOGUE_PROBE_HEIGHT = 530
 # Static metalwork around the native skill bar and mana globe, in probe coordinates.
 _HUD_MARKER_RECTS = ((6, 81, 33, 135), (305, 10, 329, 95), (38, 73, 135, 84))
 
@@ -33,22 +33,35 @@ def panel_capture_box(width, height):
 def dialogue_capture_box(width, height):
     scale = height / REFERENCE_SIZE[1]
     center = width / 2
-    return (max(0, round(center - 355 * scale)), round(470 * scale),
-            min(width, round(center + 255 * scale)), round(795 * scale))
+    return (max(0, round(center - 660 * scale)), round(350 * scale),
+            min(width, round(center + 640 * scale)), round((350 + _DIALOGUE_PROBE_HEIGHT) * scale))
 
 
 def _dialogue_visible(frame):
-    frame = cv2.resize(frame[:, :, :3], _DIALOGUE_PROBE_SIZE, interpolation=cv2.INTER_LINEAR)
-    # Read the ends of the two rails, away from the NPC name, text and overlay.
-    ends = np.stack((frame[:, 32:142], frame[:, -142:-32]), axis=1)
-    blue, green, red = np.moveaxis(ends, -1, 0).astype(np.int16)
-    trim = (green >= 42) & (red >= green) & (red - blue >= 6) & (red - green <= 65)
+    # Keep vertical detail for the thin rails and halve the horizontal work.
+    width = round(frame.shape[1] * _DIALOGUE_PROBE_HEIGHT / (2 * frame.shape[0]))
+    span = 220
+    if width < span + 50:
+        return False
+    frame = cv2.resize(frame[:, :, :3], (width, _DIALOGUE_PROBE_HEIGHT), interpolation=cv2.INTER_LINEAR)
+    blue, green, red = cv2.split(frame)
+    trim = (green >= 22) & (red >= green) & (cv2.subtract(red, blue) >= 6) & (cv2.subtract(red, green) <= 65)
     step = 6
-    top = trim[25:125] & (green[25:125] - green[25 + step:125 + step] >= 12)
-    bottom = trim[125:311] & (green[125:311] - green[125 - step:311 - step] >= 12)
-    tops = np.flatnonzero((top.mean(axis=2) >= 0.60).all(axis=1)) + 25
-    bottoms = np.flatnonzero((bottom.mean(axis=2) >= 0.60).all(axis=1)) + 125
-    return bool(tops.size and bottoms.size and bottoms[-1] - tops[0] >= 90)
+
+    def rail_ends(mask):
+        # Find two stretches of trim on the same row, clear of the center ornament.
+        stretches = cv2.boxFilter(mask.astype(np.uint8), cv2.CV_32S, (44, 1), normalize=False) >= 33
+        return stretches[:, :-span] & stretches[:, span:]
+
+    top = rail_ends(trim[step:-step] & (cv2.subtract(green[step:-step], green[2 * step:]) >= 8))
+    if not top.any():
+        return False
+    bottom = rail_ends(trim[step:-step] & (cv2.subtract(green[step:-step], green[:-2 * step]) >= 8))
+    # NPC dialogue moves with the character. Pair rails in the same horizontal position.
+    min_height, max_height = 120, 270
+    alignment = np.ones((max_height - min_height + 1, 25), np.uint8)
+    below = cv2.dilate(bottom[min_height:].astype(np.uint8), alignment, anchor=(12, 0))
+    return bool(np.any(top[:-min_height] & below))
 
 
 def gameplay_capture_box(width, height):
