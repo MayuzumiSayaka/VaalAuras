@@ -14,7 +14,7 @@ from va_config import APP_DIR, DATA_DIR, REFERENCE_SIZE
 GAME_SCREEN_POLL_INTERVAL = 0.08
 _RESUME_DELAY = 0.12
 _HUD_PROBE_SIZE = (345, 145)
-_DIALOGUE_PROBE_HEIGHT = 530
+_DIALOGUE_PROBE_HEIGHT = 540
 # Static metalwork around the native skill bar and mana globe, in probe coordinates.
 _HUD_MARKER_RECTS = ((6, 81, 33, 135), (305, 10, 329, 95), (38, 73, 135, 84))
 
@@ -31,37 +31,39 @@ def panel_capture_box(width, height):
 
 
 def dialogue_capture_box(width, height):
-    scale = height / REFERENCE_SIZE[1]
-    center = width / 2
-    return (max(0, round(center - 660 * scale)), round(350 * scale),
-            min(width, round(center + 640 * scale)), round((350 + _DIALOGUE_PROBE_HEIGHT) * scale))
+    return 0, 0, width, height
+
+
+@lru_cache(maxsize=1)
+def _dialogue_markers():
+    asset = "va_assets/va_artwork/dialogue_markers.png"
+    path = resolve_asset(asset, APP_DIR, DATA_DIR) or Path(APP_DIR) / asset
+    atlas = cv2.imdecode(np.frombuffer(read_asset_bytes(path), dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    return atlas[:18, :22], atlas[18:36, :22], atlas[36:]
 
 
 def _dialogue_visible(frame):
-    # Keep vertical detail for the thin rails and halve the horizontal work.
-    width = round(frame.shape[1] * _DIALOGUE_PROBE_HEIGHT / (2 * frame.shape[0]))
-    span = 220
-    if width < span + 50:
+    width = round(frame.shape[1] * _DIALOGUE_PROBE_HEIGHT / frame.shape[0])
+    left_title, right_title, footer = _dialogue_markers()
+    if width < footer.shape[1]:
         return False
-    frame = cv2.resize(frame[:, :, :3], (width, _DIALOGUE_PROBE_HEIGHT), interpolation=cv2.INTER_LINEAR)
-    blue, green, red = cv2.split(frame)
-    trim = (green >= 22) & (red >= green) & (cv2.subtract(red, blue) >= 6) & (cv2.subtract(red, green) <= 65)
-    step = 6
-
-    def rail_ends(mask):
-        # Find two stretches of trim on the same row, clear of the center ornament.
-        stretches = cv2.boxFilter(mask.astype(np.uint8), cv2.CV_32S, (44, 1), normalize=False) >= 33
-        return stretches[:, :-span] & stretches[:, span:]
-
-    top = rail_ends(trim[step:-step] & (cv2.subtract(green[step:-step], green[2 * step:]) >= 8))
-    if not top.any():
-        return False
-    bottom = rail_ends(trim[step:-step] & (cv2.subtract(green[step:-step], green[:-2 * step]) >= 8))
-    # NPC dialogue moves with the character. Pair rails in the same horizontal position.
-    min_height, max_height = 120, 270
-    alignment = np.ones((max_height - min_height + 1, 25), np.uint8)
-    below = cv2.dilate(bottom[min_height:].astype(np.uint8), alignment, anchor=(12, 0))
-    return bool(np.any(top[:-min_height] & below))
+    probe = cv2.resize(frame, (width, _DIALOGUE_PROBE_HEIGHT), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(probe, cv2.COLOR_BGR2GRAY)
+    scores = cv2.matchTemplate(gray, footer, cv2.TM_CCOEFF_NORMED)
+    peaks = (scores >= 0.70) & (scores == cv2.dilate(scores, np.ones((3, 5), np.uint8)))
+    # The title ornaments flank the NPC name. Either can remain visible when the
+    # portrait or overlay covers the other. The footer and title must both match.
+    for y, x in np.argwhere(peaks):
+        top, bottom = max(0, y - 330), y - 35
+        for marker, dx in ((left_title, -31), (right_title, 58)):
+            left = max(0, x + dx - 4)
+            right = min(width, x + dx + marker.shape[1] + 4)
+            if bottom - top < marker.shape[0] or right - left < marker.shape[1]:
+                continue
+            search = gray[top:bottom, left:right]
+            if cv2.matchTemplate(search, marker, cv2.TM_CCOEFF_NORMED).max() >= 0.76:
+                return True
+    return False
 
 
 def gameplay_capture_box(width, height):
@@ -205,6 +207,7 @@ class GameScreenDetector:
         self._clear_since = None
         self._open_panels = set()
         self._dialogue_open = False
+        self._dialogue_seen = False
         self.blocked = True
 
     def observe(self, panels, pause, hud, now, *, dialogue=None):
@@ -214,7 +217,11 @@ class GameScreenDetector:
         if have_panels:
             self._open_panels = _visible_panels(panels, self._scale, self._open_panels)
         if dialogue is not None and dialogue.size:
-            self._dialogue_open = _dialogue_visible(dialogue)
+            seen = _dialogue_visible(dialogue)
+            self._dialogue_open = seen and self._dialogue_seen
+            self._dialogue_seen = seen
+        elif not self._dialogue_open:
+            self._dialogue_seen = False
         visible = bool(self._open_panels) or self._dialogue_open
         if not visible and have_pause:
             heading = _heading_crop(pause, self._scale)
