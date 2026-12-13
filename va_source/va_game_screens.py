@@ -121,8 +121,8 @@ def _close_cross(scale):
     return template
 
 
-def _panel_open(frame, scale, title_x, close_x, y, *, tracked=False):
-    close = _panel_patch(frame, scale, close_x, y, 9, 9)
+def _panel_open(frame, scale, title_x, close_x, y, close_y_offset=0, *, tracked=False):
+    close = _panel_patch(frame, scale, close_x, y + close_y_offset, 9, 9)
     if close is None or not close.size:
         return False
     blue, green, red = cv2.split(close)
@@ -158,14 +158,15 @@ def _panel_open(frame, scale, title_x, close_x, y, *, tracked=False):
 def _visible_panels(frame, scale, tracked):
     width = frame.shape[1]
     # Side panels are anchored to their respective edges. The campaign map and
-    # Atlas use the same World banner and close button at the top center.
+    # Atlas use the same World banner. Gemcutting's close button sits below its title.
     anchors = (
         (332 * scale, 629 * scale, 68),
         (width - 332 * scale, width - 33 * scale, 68),
         (width / 2, width / 2 + 257 * scale, 30),
+        (width / 2, width / 2 + 337 * scale, 59, 23),
     )
-    return {index for index, (title_x, close_x, y) in enumerate(anchors)
-            if _panel_open(frame, scale, title_x, close_x, y, tracked=index in tracked)}
+    return {index for index, anchor in enumerate(anchors)
+            if _panel_open(frame, scale, *anchor, tracked=index in tracked)}
 
 
 def _heading_crop(frame, scale):
