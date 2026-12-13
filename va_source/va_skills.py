@@ -378,6 +378,9 @@ def _detect_glory_yellow_edges(crop, nom_box, *, expected_side=None):
 
     small = ref_s < 34
     g = crop[:, :, 1].astype(np.int16)
+    b = crop[:, :, 0].astype(np.int16)
+    # A bright blue skill rim can sit directly inside the yellow track.
+    inner_g = np.where((b - g >= 12) & (b - crop[:, :, 2] >= 40), 0, g)
     min_edge = max(5, round(ref_s * 0.20))
     min_top = max(3, round(ref_s * 0.08))
     min_sep = max(2, step + 1)
@@ -387,40 +390,40 @@ def _detect_glory_yellow_edges(crop, nom_box, *, expected_side=None):
         if yt1 >= yt0:
             g_t = g[yt0:yt1 + 1, sx0:sx1]
             out_t = g[yt0 - step:yt1 + 1 - step, sx0:sx1]
-            in_t = g[yt0 + step:yt1 + 1 + step, sx0:sx1]
+            in_t = inner_g[yt0 + step:yt1 + 1 + step, sx0:sx1]
             if step >= 2:
                 out_t = np.minimum(out_t, g[yt0 - 1:yt1, sx0:sx1])
-                in_t = np.minimum(in_t, g[yt0 + 1:yt1 + 2, sx0:sx1])
+                in_t = np.minimum(in_t, inner_g[yt0 + 1:yt1 + 2, sx0:sx1])
             top_m = ym[yt0:yt1 + 1, sx0:sx1] & (out_t <= max_out_g) & (g_t - out_t >= ridge) & (g_t - in_t >= in_drop)
         else:
             top_m = np.empty((0, 0), dtype=bool)
         if yb1 >= yb0:
             g_b = g[yb0:yb1 + 1, sx0:sx1]
             out_b = g[yb0 + step:yb1 + 1 + step, sx0:sx1]
-            in_b = g[yb0 - step:yb1 + 1 - step, sx0:sx1]
+            in_b = inner_g[yb0 - step:yb1 + 1 - step, sx0:sx1]
             if step >= 2:
                 out_b = np.minimum(out_b, g[yb0 + 1:yb1 + 2, sx0:sx1])
-                in_b = np.minimum(in_b, g[yb0 - 1:yb1, sx0:sx1])
+                in_b = np.minimum(in_b, inner_g[yb0 - 1:yb1, sx0:sx1])
             bot_m = ym[yb0:yb1 + 1, sx0:sx1] & (out_b <= max_out_g) & (g_b - out_b >= ridge) & (g_b - in_b >= in_drop)
         else:
             bot_m = np.empty((0, 0), dtype=bool)
         if xl1 >= xl0:
             g_l = g[sy0:sy1, xl0:xl1 + 1]
             out_l = g[sy0:sy1, xl0 - step:xl1 + 1 - step]
-            in_l = g[sy0:sy1, xl0 + step:xl1 + 1 + step]
+            in_l = inner_g[sy0:sy1, xl0 + step:xl1 + 1 + step]
             if step >= 2:
                 out_l = np.minimum(out_l, g[sy0:sy1, xl0 - 1:xl1])
-                in_l = np.minimum(in_l, g[sy0:sy1, xl0 + 1:xl1 + 2])
+                in_l = np.minimum(in_l, inner_g[sy0:sy1, xl0 + 1:xl1 + 2])
             lft_m = ym[sy0:sy1, xl0:xl1 + 1] & (out_l <= max_out_g) & (g_l - out_l >= ridge) & (g_l - in_l >= in_drop)
         else:
             lft_m = np.empty((0, 0), dtype=bool)
         if xr1 >= xr0:
             g_r = g[sy0:sy1, xr0:xr1 + 1]
             out_r = g[sy0:sy1, xr0 + step:xr1 + 1 + step]
-            in_r = g[sy0:sy1, xr0 - step:xr1 + 1 - step]
+            in_r = inner_g[sy0:sy1, xr0 - step:xr1 + 1 - step]
             if step >= 2:
                 out_r = np.minimum(out_r, g[sy0:sy1, xr0 + 1:xr1 + 2])
-                in_r = np.minimum(in_r, g[sy0:sy1, xr0 - 1:xr1])
+                in_r = np.minimum(in_r, inner_g[sy0:sy1, xr0 - 1:xr1])
             rgt_m = ym[sy0:sy1, xr0:xr1 + 1] & (out_r <= max_out_g) & (g_r - out_r >= ridge) & (g_r - in_r >= in_drop)
         else:
             rgt_m = np.empty((0, 0), dtype=bool)
