@@ -1,4 +1,4 @@
-"""Detect PoE2 screens that cover the gameplay HUD."""
+"""Detect PoE2 screens and dialogue that should hide the overlay."""
 
 import re
 from functools import lru_cache
@@ -14,6 +14,7 @@ from va_config import APP_DIR, DATA_DIR, REFERENCE_SIZE
 GAME_SCREEN_POLL_INTERVAL = 0.08
 _RESUME_DELAY = 0.12
 _HUD_PROBE_SIZE = (345, 145)
+_DIALOGUE_PROBE_SIZE = (610, 325)
 # Static metalwork around the native skill bar and mana globe, in probe coordinates.
 _HUD_MARKER_RECTS = ((6, 81, 33, 135), (305, 10, 329, 95), (38, 73, 135, 84))
 
@@ -27,6 +28,27 @@ def pause_capture_box(width, height):
 
 def panel_capture_box(width, height):
     return 0, 0, width, round(96 * height / REFERENCE_SIZE[1])
+
+
+def dialogue_capture_box(width, height):
+    scale = height / REFERENCE_SIZE[1]
+    center = width / 2
+    return (max(0, round(center - 355 * scale)), round(470 * scale),
+            min(width, round(center + 255 * scale)), round(795 * scale))
+
+
+def _dialogue_visible(frame):
+    frame = cv2.resize(frame[:, :, :3], _DIALOGUE_PROBE_SIZE, interpolation=cv2.INTER_LINEAR)
+    # Read the ends of the two rails, away from the NPC name, text and overlay.
+    ends = np.stack((frame[:, 32:142], frame[:, -142:-32]), axis=1)
+    blue, green, red = np.moveaxis(ends, -1, 0).astype(np.int16)
+    trim = (green >= 42) & (red >= green) & (red - blue >= 6) & (red - green <= 65)
+    step = 6
+    top = trim[25:125] & (green[25:125] - green[25 + step:125 + step] >= 12)
+    bottom = trim[125:311] & (green[125:311] - green[125 - step:311 - step] >= 12)
+    tops = np.flatnonzero((top.mean(axis=2) >= 0.60).all(axis=1)) + 25
+    bottoms = np.flatnonzero((bottom.mean(axis=2) >= 0.60).all(axis=1)) + 125
+    return bool(tops.size and bottoms.size and bottoms[-1] - tops[0] >= 90)
 
 
 def gameplay_capture_box(width, height):
@@ -168,15 +190,18 @@ class GameScreenDetector:
         self._heading_matches = False
         self._clear_since = None
         self._open_panels = set()
+        self._dialogue_open = False
         self.blocked = True
 
-    def observe(self, panels, pause, hud, now):
+    def observe(self, panels, pause, hud, now, *, dialogue=None):
         have_panels = panels is not None and panels.size
         have_pause = pause is not None and pause.size
         have_hud = hud is not None and hud.size
         if have_panels:
             self._open_panels = _visible_panels(panels, self._scale, self._open_panels)
-        visible = bool(self._open_panels)
+        if dialogue is not None and dialogue.size:
+            self._dialogue_open = _dialogue_visible(dialogue)
+        visible = bool(self._open_panels) or self._dialogue_open
         if not visible and have_pause:
             heading = _heading_crop(pause, self._scale)
             visible = heading is not None and self._read_heading(*heading)

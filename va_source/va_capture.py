@@ -31,6 +31,7 @@ from va_config import (
     DEFAULT_RESOURCE_ANCHORS,
     DEFAULT_SKILL_REGIONS,
     EFFECT_CAPTURE_PROBE_INTERVAL,
+    LABEL_REQUIRED_RESOURCES,
     EFFECT_CATALOGS,
     EFFECT_SCAN_INTERVAL,
     FOREGROUND_POLL_INTERVAL,
@@ -49,7 +50,8 @@ from va_config import (
 from va_debuff_detection import BuffDetector, DebuffDetector
 from va_debuff_tracking import fill_unread_debuff_badges
 from va_game_screens import (
-    GAME_SCREEN_POLL_INTERVAL, GameScreenDetector, gameplay_capture_box, panel_capture_box, pause_capture_box,
+    GAME_SCREEN_POLL_INTERVAL, GameScreenDetector, dialogue_capture_box, gameplay_capture_box,
+    panel_capture_box, pause_capture_box,
 )
 from va_gc import can_collect_here
 from va_gpu_backend import DirectMLOcrBackend, configure_rocm_env, resolve_detection_backend
@@ -586,9 +588,12 @@ class CaptureWorker:
                 chroma_reject = float(ocr_tuning.get("chroma_reject", 0.68))
                 corridor_margin = float(ocr_tuning.get("corridor_margin", 0.52))
                 halo_weight = float(ocr_tuning.get("halo_weight", 0.45))
-                pause_box = pause_capture_box(monitor["width"], monitor["height"])
-                panel_box = panel_capture_box(monitor["width"], monitor["height"])
-                gameplay_box = gameplay_capture_box(monitor["width"], monitor["height"])
+                screen_boxes = {
+                    "panel": panel_capture_box(monitor["width"], monitor["height"]),
+                    "pause": pause_capture_box(monitor["width"], monitor["height"]),
+                    "gameplay": gameplay_capture_box(monitor["width"], monitor["height"]),
+                    "dialogue": dialogue_capture_box(monitor["width"], monitor["height"]),
+                }
                 game_screens = GameScreenDetector(ocr, monitor["height"])
                 count_cache = {}
                 last_screen_probe = -math.inf
@@ -727,40 +732,23 @@ class CaptureWorker:
                     if now - last_screen_probe < GAME_SCREEN_POLL_INTERVAL:
                         return game_screens.blocked
                     last_screen_probe = now
-                    panels = screen_crops.get("panel") if screen_crops else None
-                    if panels is None:
-                        panels = slice_frame_box(full_frame, full_screen_box, panel_box)
-                    if panels is None and upper_frame is not None and upper_box is not None:
-                        panels = slice_frame_box(upper_frame, upper_box, panel_box)
-                    if panels is None and lower_frame is not None and lower_box is not None:
-                        panels = slice_frame_box(lower_frame, lower_box, panel_box)
-                    if panels is None:
-                        panels = grab_screen_region(panel_box)
-                    pause = screen_crops.get("pause") if screen_crops else None
-                    if pause is None:
-                        pause = slice_frame_box(full_frame, full_screen_box, pause_box)
-                    if pause is None and upper_frame is not None and upper_box is not None:
-                        pause = slice_frame_box(upper_frame, upper_box, pause_box)
-                    if pause is None and lower_frame is not None and lower_box is not None:
-                        pause = slice_frame_box(lower_frame, lower_box, pause_box)
-                    if pause is None:
-                        pause = grab_screen_region(pause_box)
-                    hud = screen_crops.get("gameplay") if screen_crops else None
-                    if hud is None:
-                        hud = slice_frame_box(full_frame, full_screen_box, gameplay_box)
-                    if hud is None and lower_frame is not None and lower_box is not None:
-                        hud = slice_frame_box(lower_frame, lower_box, gameplay_box)
-                    if hud is None:
-                        hud = grab_screen_region(gameplay_box)
+                    crops = {}
+                    for name, box in screen_boxes.items():
+                        crop = screen_crops.get(name) if screen_crops else None
+                        for frame, frame_box in ((full_frame, full_screen_box),
+                                                 (upper_frame, upper_box), (lower_frame, lower_box)):
+                            if crop is None and frame is not None and frame_box is not None:
+                                crop = slice_frame_box(frame, frame_box, box)
+                        crops[name] = grab_screen_region(box) if crop is None else crop
                     was_blocked = game_screens.blocked
                     with default_cuda_stream():
-                        blocked = game_screens.observe(panels, pause, hud, time.monotonic())
+                        blocked = game_screens.observe(crops["panel"], crops["pause"], crops["gameplay"],
+                                                       time.monotonic(), dialogue=crops["dialogue"])
                     if blocked and not was_blocked and ocr_incidents is not None:
                         ocr_incidents.reset(time.monotonic())
                     if perf_mon is not None and blocked != was_blocked:
                         perf_mon.record_event("capture", "Gameplay HUD probe changed", blocked=blocked,
-                                              panel_crop=panels is not None, pause_crop=pause is not None,
-                                              gameplay_crop=hud is not None)
+                                              **{f"{name}_crop": crop is not None for name, crop in crops.items()})
                     if blocked and not resume_pending:
                         resume_pending = True
                         self.messages.put(("game_screen", (stop_event, True)))
@@ -855,7 +843,7 @@ class CaptureWorker:
                         if upper_box is not None:
                             rois["upper"] = upper_box
                         if want_screen_probe:
-                            for pkey, pbox in (("panel", panel_box), ("pause", pause_box), ("gameplay", gameplay_box)):
+                            for pkey, pbox in screen_boxes.items():
                                 if not (_box_contains(lower_box, pbox) or _box_contains(upper_box, pbox)):
                                     rois[pkey] = pbox
                         handled, roi_frames, present_info = multi_roi.grab_rois(rois)
@@ -1137,8 +1125,7 @@ class CaptureWorker:
                         if use_spatial_mem:
                             for name in SIDE_ORDER["right"]:
                                 self.anchor_memory.anchors.pop(name, None)
-                    if "darkness" not in label_names:
-                        visible_stats.discard("darkness")
+                    visible_stats.difference_update(LABEL_REQUIRED_RESOURCES - label_names)
                     readings, strips, glyph_boxes, halo_scores = {}, {}, {}, {}
                     measured_pitch = hint_pitch
                     if gpu_crnn.enabled:
@@ -1233,8 +1220,8 @@ class CaptureWorker:
                                 numbered_rows.add("mana")
                     if measured_pitch is not None:
                         hint_pitch_map[side] = measured_pitch
-                    if "darkness" not in visible_stats:
-                        strips.pop("darkness", None)
+                    for name in LABEL_REQUIRED_RESOURCES - visible_stats:
+                        strips.pop(name, None)
                     if side == "right":
                         for name in _conflicting_resource_rows(strips, labels, ry0):
                             strips.pop(name)
@@ -1247,7 +1234,7 @@ class CaptureWorker:
                             old_y = (old_strip[0] + old_strip[1]) / 2 - ry0
                             contradicted = any(label.name != n and abs(label.y - old_y) <= label.height / 2
                                                for label in labels)
-                            if n == "darkness" and force_stats and n in force_stats:
+                            if n in LABEL_REQUIRED_RESOURCES and force_stats and n in force_stats:
                                 contradicted = contradicted or n not in label_names
                             if contradicted:
                                 self.stats[n].reset()

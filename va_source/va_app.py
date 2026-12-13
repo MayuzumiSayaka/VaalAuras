@@ -656,9 +656,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             low, high = RESOURCE_GLOBE_SIZE_RANGE
                             settings[key] = max(low, min(high, value))
                     elif key == "resource_globe_order":
-                        if (isinstance(value, list) and len(value) == len(STAT_NAMES)
-                                and all(isinstance(name, str) for name in value) and set(value) == set(STAT_NAMES)):
-                            settings[key] = value.copy()
+                        if isinstance(value, list) and all(isinstance(name, str) for name in value):
+                            names = set(value)
+                            if len(names) == len(value) and set(STAT_NAMES) - {"valour"} <= names <= set(STAT_NAMES):
+                                settings[key] = value + [name for name in STAT_NAMES if name not in names]
                     elif key == "resource_globe_texture":
                         if value in RESOURCE_GLOBE_TEXTURES:
                             settings[key] = value

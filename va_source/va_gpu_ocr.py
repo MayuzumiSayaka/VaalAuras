@@ -9,9 +9,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from va_config import SIDE_ORDER
 from va_perf_monitor import add_thread_gpu_ms, is_perf_tracking_active
-from va_resources import RESOURCE_WHITE_LEVEL, RESOURCE_WHITE_RADIUS, _bind_hud_labels, _parse_number_pair
+from va_resources import (
+    RESOURCE_WHITE_LEVEL, RESOURCE_WHITE_RADIUS, _bind_hud_labels, _expected_hud_resources, _parse_number_pair,
+)
 
 class _GraphSafeBiLstm(torch.nn.Module):
     """Wraps EasyOCR's BidirectionalLSTM without calling flatten_parameters() inside CUDA Graph capture."""
@@ -969,8 +970,7 @@ class _GpuCrnnReader:
             return {}, {}, {}, {}, hint_pitch
 
         h, w = int(bgr_np.shape[0]), int(bgr_np.shape[1])
-        expected = tuple(name for name in SIDE_ORDER[side]
-                         if name != "darkness" or any(label.name == name for label in labels))
+        expected = _expected_hud_resources(side, labels)
         sx, sy = scale
         zx0, zy0, zx1, zy1 = rel_zone
         uw, uh = union_size

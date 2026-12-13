@@ -12,7 +12,7 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from va_config import DATA_DIR, MAX_RESOURCE_VALUE, SIDE_ORDER, STAT_NAMES
+from va_config import DATA_DIR, LABEL_REQUIRED_RESOURCES, MAX_RESOURCE_VALUE, SIDE_ORDER, STAT_NAMES
 
 
 # Resource glyphs have near-white centers. Scene labels can have strong outlines
@@ -668,6 +668,11 @@ def _read_hud_labels(ocr, rgb):
                          key=lambda item: (abs(item[0] - y), -item[3]), default=None)
             labels.append(_HudLabel(name, y, height, right, number[2] if number else None))
     return labels
+
+
+def _expected_hud_resources(side, labels):
+    unlabeled = LABEL_REQUIRED_RESOURCES - {label.name for label in labels}
+    return tuple(name for name in SIDE_ORDER[side] if name not in unlabeled)
 
 
 def _bind_hud_labels(blocks, labels, expected):
@@ -1606,8 +1611,7 @@ def _calibrate_side_strips(ocr, rgb_np, side, rel_zone, union_size, anchor_memor
     fg_rgb, white_core, halo_contrast = _compute_overlay_foreground_np(src_np, chroma_reject=chroma_reject)
     if labels is None:
         labels = _read_hud_labels(ocr, src_np)
-    expected = tuple(name for name in SIDE_ORDER[side]
-                     if name != "darkness" or any(label.name == name for label in labels))
+    expected = _expected_hud_resources(side, labels)
     sx, sy = scale
 
     def _extract(img_arr):

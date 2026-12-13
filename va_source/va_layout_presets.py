@@ -505,6 +505,7 @@ def default_layout(display):
             "shield": anchor(-153, 62.5, snap_x=("flask_life", "left"), snap_y=("life", "above")),
             "rage": anchor(158.5, 46.5, snap_x=("flask_mana", "right"), snap_y=("spirit", "above")),
             "spirit": anchor(158.5, 62.5, snap_x=("flask_mana", "right"), snap_y=("mana", "above")),
+            "valour": anchor(158.5, 105.5, snap_y=("mana", "below")),
         })
         for name, style in layout["bar_styles"].items():
             if name != "darkness":

@@ -61,7 +61,8 @@ DEFAULT_RESOURCE_ANCHORS = {
         "glyph_h": 13.5, "halo_score": 0.85, "hits": 0, "locked": False, "reference": True,
     },
 }
-STAT_NAMES = ("life", "shield", "ward", "mana", "spirit", "rage", "darkness")
+STAT_NAMES = ("life", "shield", "ward", "mana", "spirit", "rage", "darkness", "valour")
+LABEL_REQUIRED_RESOURCES = frozenset(("darkness", "valour"))
 RESOURCE_DISPLAY_MODES = ("Bars", "Globe")
 RESOURCE_GLOBE_TEXTURES = ("Bar textures", "Resource Flow")
 RESOURCE_GLOBE_SIZE_RANGE = (64, 320)
@@ -76,19 +77,21 @@ RESOURCE_CONDITIONAL_COLOR_KEYS = (
 REQUIRED = ("life", "shield", "ward", "mana", "rage")
 SIDE_ORDER = {
     "left": ("life", "shield", "ward"),
-    "right": ("mana", "spirit", "rage", "darkness"),
+    "right": ("mana", "spirit", "rage", "darkness", "valour"),
 }
 BAR_HEIGHTS = {
     "life": 25, "mana": 25,
-    "ward": 15, "shield": 15, "spirit": 15, "rage": 15, "darkness": 15,
+    "ward": 15, "shield": 15, "spirit": 15, "rage": 15, "darkness": 15, "valour": 15,
 }
 BAR_LABELS = {
     "life": "Life", "shield": "Shield", "ward": "Ward",
     "mana": "Mana", "spirit": "Spirit", "rage": "Rage", "darkness": "Darkness",
+    "valour": "Valour",
 }
 BAR_COLORS = {
     "life": "#ff0b00", "shield": "#65e9ff", "ward": "#74a9ff",
     "mana": "#0087ff", "spirit": "#92ff00", "rage": "#ff0000", "darkness": "#8952a7",
+    "valour": "#d6a94f",
 }
 
 BAR_W = 250
@@ -114,7 +117,7 @@ RESOURCE_MATERIALS = {
 }
 GLOBE_FLOW_MATERIALS = {"life": LIFE_GLOBE_TEXTURE, "mana": MANA_ENERGY_TEXTURE, **RESOURCE_MATERIALS}
 DEFAULT_FILL_TEXTURES = {
-    "life": "Currents", "mana": MANA_ENERGY_TEXTURE, **RESOURCE_MATERIALS,
+    "life": "Currents", "mana": MANA_ENERGY_TEXTURE, "valour": "Solid", **RESOURCE_MATERIALS,
 }
 FILL_TEXTURES = ("Solid", "Currents", "Filaments", "Nebula", MANA_ENERGY_TEXTURE, *RESOURCE_MATERIALS.values())
 BAR_STYLE = {"border": "Square", "font": "Segoe UI", "size": 0, "fixed_width": 0}
@@ -122,6 +125,7 @@ MIXED_VALUE = "Mixed"
 SAMPLE_VALUES = {
     "life": (1872, 2450), "shield": (386, 620), "ward": (98, 160),
     "mana": (347, 580), "spirit": (72, 100), "rage": (26, 40), "darkness": (820, 1100),
+    "valour": (28, 40),
 }
 
 DEFAULT_SKILL_REGIONS = {
@@ -413,10 +417,10 @@ DEFAULT_SETTINGS = {
     "search_zones": {key: list(value) for key, value in SEARCH.items()},
     "bar_visibility": {
         "life": True, "shield": True, "ward": True,
-        "mana": True, "rage": True, "spirit": True, "darkness": True,
+        "mana": True, "rage": True, "spirit": True, "darkness": True, "valour": True,
     },
     "bar_order_left": ["ward", "shield", "life"],
-    "bar_order_right": ["rage", "darkness", "spirit", "mana"],
+    "bar_order_right": ["rage", "darkness", "spirit", "mana", "valour"],
     "bar_styles": {
         name: dict(BAR_STYLE, height=BAR_HEIGHTS[name], text_format="Values",
                    fill_texture=DEFAULT_FILL_TEXTURES[name],
@@ -440,6 +444,7 @@ DEFAULT_SETTINGS = {
             "darkness": (238.0, 125.5),
             "spirit": (238.0, 83.5),
             "mana": (238.0, 104.5),
+            "valour": (238.0, 143.5),
             "exerted:infernal cry": (0.0, 54.0),
             "exerted:fortifying cry": (0.0, 43.0),
         }.items()},
@@ -464,6 +469,7 @@ DEFAULT_SETTINGS = {
         "spirit": BAR_COLORS["spirit"],
         "rage": BAR_COLORS["rage"], "rage_full": "#ffd165",
         "darkness": BAR_COLORS["darkness"], "darkness_full": "#ca87ff",
+        "valour": BAR_COLORS["valour"],
         "flask_life": "#c83b35", "flask_mana": "#3868e8",
         "bg": "#17151c", "line": "#09080c", "early_glow": "#5000ff",
     },

@@ -3500,7 +3500,8 @@ class SettingsControls:
                     continue
                 groups = tuple(RESOURCE_GLOBE_POSITIONS.values())
                 order = self.settings["resource_globe_order"]
-                order = order[:len(groups[0])] if side == "left" else order[len(groups[0]):]
+                split = len(groups[0])
+                order = order[:split] if side == "left" else order[split:split + len(groups[1])]
                 order = [name for name in order if name not in dedicated]
             else:
                 order = self._bar_control_order(side, bars)

@@ -238,11 +238,12 @@ def divinity_wing_layout(settings, bars, sx=1.0, sy=1.0, *, origin=(0, 0), avail
 def _hidden_live_bars(settings, values):
     if settings.get("resource_display") == "Globe":
         return ()
+    hidden = ("valour",) if values.get("valour", (None, None))[1] in (None, 0) else ()
     if values["darkness"][1] in (None, 0):
-        return ("darkness",)
+        return (*hidden, "darkness")
     if settings["bar_visibility"]["darkness"] and values["rage"][1] in (None, 0):
-        return ("rage",)
-    return ()
+        return (*hidden, "rage")
+    return hidden
 
 
 def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=()):

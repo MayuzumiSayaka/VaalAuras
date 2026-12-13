@@ -519,7 +519,7 @@ def _update_resource_globe(canvas, info, values, settings):
         style = settings["bar_styles"][name]
         material = style.get("fill_texture", "Solid")
         if globe_texture == "Resource Flow":
-            material = GLOBE_FLOW_MATERIALS[name]
+            material = GLOBE_FLOW_MATERIALS.get(name, "Solid")
         overflow_texture = style.get("globe_overflow_texture", DEFAULT_GLOBE_OVERFLOW_TEXTURE)
         fill_scale = 255 if name in info["sweeps"] else height
         fill, surplus = round(frac * fill_scale), round(overflow * height)
