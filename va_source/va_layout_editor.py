@@ -16,7 +16,7 @@ from va_brand import (
     TWITCH_TOTAL_DURATION, EyeAnimationController, blink_amount, build_twitch_sequence, logo_with_gaze,
 )
 from va_capture_backend import make_click_through
-from va_config import CD_GLOW_FRAME_SECONDS, CD_GLOW_FRAMES, CONTROL_MASK, ICON_SLOT_GROUPS, LAYOUT_GRID
+from va_config import CD_GLOW_FRAME_SECONDS, CONTROL_MASK, ICON_SLOT_GROUPS, LAYOUT_GRID, sustained_ready_frame
 from va_hud_layout import _layout_selection_group, _move_layout_group, _toggle_layout_selection, _unselected_icon_followers
 from va_layout_anchors import (
     EDGES, SCREEN_POINTS, SNAP_GAP, SNAP_ROLES, active_anchor_link, anchor_link, attachment_origin,
@@ -597,10 +597,7 @@ class LayoutEditor:
             self.skill_glow_job = None
         if not (self.visible and self.scene_revealed and self.skill_glow_items):
             return
-        # Loop through the bright part of the ready animation to keep it visible.
-        span = CD_GLOW_FRAMES * 3 // 5
-        phase = int(time.monotonic() / CD_GLOW_FRAME_SECONDS) % (2 * span)
-        frame = 1 + min(phase, 2 * span - phase)
+        frame = sustained_ready_frame(time.monotonic())
         self.skill_glow_photos = [photo(frame) for _, photo in self.skill_glow_items]
         for (item, _), photo in zip(self.skill_glow_items, self.skill_glow_photos):
             self.canvas.itemconfigure(item, image=photo)

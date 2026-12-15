@@ -71,6 +71,7 @@ from va_resources import (
     _conflicting_resource_rows,
     _easyocr_resource_pair,
     _explicit_resource_pair,
+    _life_strip_width,
     _open_ocr_reader,
     _parse_number_pair,
     _read_anchored_resource,
@@ -88,7 +89,7 @@ from va_sound_alerts import RESOURCE_SOUND_STATS, cooldown_swipe_finished
 from va_skills import (
     _GLORY_SKILLS, _SkillGloryTracker, _SkillSwipeTracker, _auto_skill_regions,
     _has_skill_artwork_detail, _is_empty_skill_slot, _skill_artwork_roi, _skill_counts_in_frame, _skill_exerted_in_frame,
-    _glory_became_full, _glory_ready_glow, _skill_glory_box, _skill_glory_dimmed,
+    _glory_became_full, _skill_glory_box, _skill_glory_dimmed,
     _skill_name_key, _skill_ready_brightness, detect_skill_keybinds,
 )
 from va_watchdog import ClientAreaLog, HudWatchdog, STALL_SECONDS
@@ -1275,6 +1276,12 @@ class CaptureWorker:
                             parse_fail_counts.pop(n, None)
                             last_strip_scan.pop(n, None)
                             native_read_cache.pop(n, None)
+                    if "life" in strips and "life" not in numbered_rows:
+                        # The fallback detector pads the observed digits, which can be just 1/2,446.
+                        top, bottom, left, right = strips["life"]
+                        maximum = readings.get("life", (None, prev_max_map.get("life")))[1]
+                        width = _life_strip_width(maximum, layout["scale"][1])
+                        strips["life"] = (top, bottom, max(rx0, min(left, right - width)), right)
                     calibrated_strips.update(strips)
                     verified_number_rows.update(numbered_rows)
                     now_cal = time.monotonic()
@@ -2200,7 +2207,7 @@ class CaptureWorker:
                             glory_alerts = live_skill_reading and self._tracks_sound("glory")
                             if not skill_alerts or last_sent_skills is None:
                                 watched_cooldown_swipes.clear()
-                            previous_cooldowns, _, previous_glory = last_sent_skills or ({}, {}, {})
+                            previous_glory = last_sent_skills[2] if last_sent_skills else {}
                             capture_x, capture_y, _, _ = lower_box
                             def cached_skill_dimmed(slot_id, crop_img, ref):
                                 prev = dim_cache.get(slot_id)
@@ -2231,10 +2238,6 @@ class CaptureWorker:
                                 if dimmed is not None or percent is not None:
                                     glory[sid] = (dimmed, percent)
                                     _, previous_percent = previous_glory.get(sid, (None, None))
-                                    state = _glory_ready_glow(percent, previous_percent,
-                                                              previous_cooldowns.get(sid), now)
-                                    if state is not None:
-                                        cooldowns[sid] = state
                                     if glory_alerts and _glory_became_full(percent, previous_percent):
                                         full_glory_slots.add(sid)
                                     if perf_mon is not None:
@@ -2520,6 +2523,13 @@ class CaptureWorker:
                             since_scan = now - last_strip_scan.get(name, 0.0)
                             scan_due = resuming_hud or since_scan >= interval
                             crop = checker.resource_crop(i)
+                            # Recheck very low life without the cached slash position, even on a static HUD.
+                            if name == "life" and scan_due and name in accepted_strips:
+                                life = self.stats[name]
+                                if life.max and life.cur * 10 < life.max and now - accepted_strips[name][2] >= 1.0:
+                                    accepted_strips.pop(name)
+                                    native_slash_hints.pop(name, None)
+                                    native_read_cache.pop(name, None)
                             ink, reused = _resource_scan_ink(
                                 crop, accepted_strips.get(name), last_scanned_ink.get(name), now,
                                 changed=strip_changed_flags[i], due=scan_due, failed=bool(failures),

@@ -706,6 +706,14 @@ def _conflicting_resource_rows(strips, labels, zone_top):
     return conflicts
 
 
+def _life_strip_width(maximum, scale):
+    # Reserve one extra overflow digit, separators and the right edge margin.
+    # At 1080p the widest digit advances 10 pixels, regardless of the initial reading.
+    digits = len(str(maximum or 9999))
+    commas = digits // 3 + (digits - 1) // 3
+    return math.ceil(((2 * digits + 1) * 10 + commas * 4 + 7 + 12) * scale)
+
+
 def _read_labeled_resource(ocr, bgr, label, labels, column_right, prev_max, *, scale=1.0):
     """Recover a number from a named row whose glyphs escaped the row detector."""
     height, width = bgr.shape[:2]
@@ -736,6 +744,9 @@ def _read_labeled_resource(ocr, bgr, label, labels, column_right, prev_max, *, s
         else:
             left = max(left, round(right - label.height * 5))
         crop_left, crop_right = left, right
+    if label.name == "life":
+        left = max(0, round(label.right) + 1)
+        crop_left = max(left, min(crop_left, crop_right - _life_strip_width(prev_max, scale)))
     sub_crop = bgr[top:bottom, crop_left:crop_right]
     # Try the native dual-channel HUD font reader first: avoids slow CRAFT calls and
     # prevents scenery specks next to digits from appending false trailing digits.
@@ -760,6 +771,8 @@ def _read_labeled_resource(ocr, bgr, label, labels, column_right, prev_max, *, s
     left_pad = max(label.height * 0.60, extra_digits * digit_width)
     strip_left = left if pair == (0, 0) else max(left, math.floor(glyph_box[0] - left_pad))
     strip_right = min(right, math.ceil(glyph_box[2] + label.height * 0.20))
+    if label.name == "life":
+        strip_left = max(left, min(strip_left, strip_right - _life_strip_width(maximum, scale)))
     if bottom <= top or strip_right - strip_left < 8:
         return None, None, None
     return pair, (top, bottom, strip_left, strip_right), glyph_box
@@ -1867,9 +1880,12 @@ class Stat:
                 if confirmed and not max_changed:
                     pending_current = pending[0]
                     # A regenerating resource may change on every frame, even below a digit boundary.
+                    # Two overflow readings can be far apart during rapid recovery.
+                    recovering = self.cur < maximum < min(current, pending_current)
                     confirmed = current == pending_current or (
                         (pending_current - self.cur) * (current - self.cur) > 0
-                        and abs(current - pending_current) <= max(2, math.ceil(maximum * 0.04))
+                        and (abs(current - pending_current) <= max(2, math.ceil(maximum * 0.04))
+                             or (recovering and len(str(current)) == len(str(pending_current))))
                     )
                 if not confirmed:
                     self._pending_pair = (current, maximum)

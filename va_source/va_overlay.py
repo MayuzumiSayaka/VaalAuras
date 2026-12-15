@@ -26,6 +26,7 @@ from va_config import (
     BAR_LABELS,
     BAR_TEXT_ANCHORS,
     CD_GLOW_FRAMES,
+    sustained_ready_frame,
     CD_GLOW_FRAME_SECONDS,
     CD_GLOW_SECONDS,
     CD_SWIPE_ALPHA,
@@ -876,6 +877,12 @@ class OverlayRenderer:
         glory_skill = _skill_name_key(slot.get("name", "")) in _GLORY_SKILLS
         if total <= 0 and not (glory_skill or slot.get("dynamic_cd", False)):
             return None
+        if glory_skill:
+            percent = self._glory_percent(slot)
+            text = (f"{percent}%" if percent is not None and self.settings["skills"].get("show_cd_text", True)
+                    else "")
+            glow = sustained_ready_frame(now) if percent == 100 and self._early_glow_enabled(slot) else 0
+            return (0, text, glow) if glow or text else None
         state = self._skill_cooldown_states.get(slot["id"])
         glow = 0
         if state is not None:
@@ -883,16 +890,6 @@ class OverlayRenderer:
             if now < state.glow_until <= now + CD_GLOW_SECONDS and self._early_glow_enabled(slot):
                 elapsed = max(0.0, now - (state.glow_until - CD_GLOW_SECONDS))
                 glow = min(CD_GLOW_FRAMES, 1 + int(elapsed / CD_GLOW_FRAME_SECONDS))
-        if glory_skill:
-            glory_map = getattr(self, "_skill_glory", None) or {}
-            _, percent = _glory_state_parts(glory_map.get(slot["id"]))
-            text = (f"{percent}%" if percent is not None and self.settings["skills"].get("show_cd_text", True)
-                    else "")
-            if percent != 100:
-                glow = 0
-            if glow or text:
-                return 0, text, glow
-            return None
         if state is None:
             return None
 
@@ -942,10 +939,10 @@ class OverlayRenderer:
         glory_skill = _skill_name_key(slot.get("name", "")) in _GLORY_SKILLS
         show_text = self.settings["skills"].get("show_cd_text", True)
         if self._early_glow_enabled(slot) and slot["id"] == self._sample_glow_slot():
-            frame = self._sample_glow_frame(now)
             if glory_skill:
                 text = "100%" if show_text else ""
-                return (0, text, frame) if (frame or text) else None
+                return 0, text, sustained_ready_frame(now)
+            frame = self._sample_glow_frame(now)
             return (0, "", frame) if frame else None
         if glory_skill:
             return (0, "65%", 0) if show_text else None

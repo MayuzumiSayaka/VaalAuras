@@ -165,16 +165,6 @@ def _glory_became_full(percent, previous_percent):
     return percent == 100 and previous_percent is not None and previous_percent < 100
 
 
-def _glory_ready_glow(percent, previous_percent, previous_state, now):
-    if percent != 100:
-        return None
-    if _glory_became_full(percent, previous_percent):
-        return _SkillCooldownState(glow_until=now + CD_GLOW_SECONDS)
-    if previous_state is not None and previous_state.glow_until > now:
-        return previous_state
-    return None
-
-
 def _skill_glory_box(box, width, height):
     """Expand a skill slot box enough to guarantee the outer 1px Glory border fits inside."""
     x0, y0, x1, y1 = box

@@ -656,6 +656,14 @@ CD_GLOW_SECONDS = 1.4
 CD_GLOW_FRAME_SECONDS = 1 / 30
 CD_GLOW_FRAMES = math.ceil(CD_GLOW_SECONDS / CD_GLOW_FRAME_SECONDS)
 
+
+def sustained_ready_frame(now):
+    # Reverse before the ready animation fades out.
+    span = CD_GLOW_FRAMES * 3 // 5
+    phase = int(now / CD_GLOW_FRAME_SECONDS) % (2 * span)
+    return 1 + min(phase, 2 * span - phase)
+
+
 def _resolve_app_dir(module_file: str | None = None) -> str:
     if getattr(sys, "frozen", False):
         return os.path.dirname(sys.executable)
