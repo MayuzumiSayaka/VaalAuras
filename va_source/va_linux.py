@@ -162,6 +162,14 @@ def _configure_xlib(x11, xext):
     x11.XUngrabKey.restype = c_int
     x11.XSetErrorHandler.argtypes = (c_void_p,)
     x11.XSetErrorHandler.restype = c_void_p
+    x11.XQueryPointer.argtypes = (
+        c_void_p, c_ulong,
+        ctypes.POINTER(c_ulong), ctypes.POINTER(c_ulong),
+        ctypes.POINTER(c_int), ctypes.POINTER(c_int),
+        ctypes.POINTER(c_int), ctypes.POINTER(c_int),
+        ctypes.POINTER(c_uint),
+    )
+    x11.XQueryPointer.restype = c_int
 
     if xext is not None:
         xext.XShapeCombineRectangles.argtypes = (
@@ -434,6 +442,27 @@ def is_poe2_in_foreground_linux() -> bool:
     _FG_CACHE_TIME = now
     _FG_CACHE_RESULT = result
     return result
+
+
+def is_ctrl_pressed_linux() -> bool:
+    """Return whether either Ctrl key is currently held on X11."""
+    x11, _xext, dpy = _thread_display()
+    if x11 is None:
+        return False
+    try:
+        root = x11.XDefaultRootWindow(dpy)
+        r_ret, c_ret = ctypes.c_ulong(), ctypes.c_ulong()
+        rx, ry, wx, wy = ctypes.c_int(), ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        mask = ctypes.c_uint()
+        if x11.XQueryPointer(
+            dpy, root, ctypes.byref(r_ret), ctypes.byref(c_ret),
+            ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(wx), ctypes.byref(wy),
+            ctypes.byref(mask),
+        ):
+            return bool(mask.value & CONTROL_MASK)
+    except Exception:
+        pass
+    return False
 
 
 def focus_window(xid: int) -> bool:

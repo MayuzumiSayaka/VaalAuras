@@ -28,7 +28,7 @@ LEGACY_DEFAULT_SEARCH = {
 }
 SEARCH = {
     "left": (38, 784, 220, 873),
-    "right": (1725, 784, 1920, 918),
+    "right": (1650, 760, 1920, 918),
 }
 
 # Permanent starter anchors for the six native PoE2 resource readouts.

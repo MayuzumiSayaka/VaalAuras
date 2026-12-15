@@ -1748,13 +1748,28 @@ def _calibrate_side_strips(ocr, rgb_np, side, rel_zone, union_size, anchor_memor
     if remaining:
         slot_cursor = 0
         for idx, blk in remaining:
-            while slot_cursor < len(expected) and (expected[slot_cursor] in assigned or expected[slot_cursor] in reserved):
+            while slot_cursor < len(expected):
+                candidate = expected[slot_cursor]
+                if candidate in assigned or candidate in reserved:
+                    slot_cursor += 1
+                    continue
+                above_max = max(
+                    (assigned[prev]["yc"] for prev in expected[:slot_cursor] if prev in assigned),
+                    default=-math.inf,
+                )
+                if blk["yc"] <= above_max:
+                    break
+                below_min = min(
+                    (assigned[nxt]["yc"] for nxt in expected[slot_cursor + 1:] if nxt in assigned),
+                    default=math.inf,
+                )
+                if blk["yc"] >= below_min:
+                    slot_cursor += 1
+                    continue
+                assigned[candidate] = blk
+                used_indices.add(idx)
                 slot_cursor += 1
-            if slot_cursor >= len(expected):
                 break
-            assigned[expected[slot_cursor]] = blk
-            used_indices.add(idx)
-            slot_cursor += 1
 
     zx0, zy0, zx1, zy1 = rel_zone
     uw, uh = union_size

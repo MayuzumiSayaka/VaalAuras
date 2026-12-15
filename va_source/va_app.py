@@ -754,8 +754,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 if current == LEGACY_DEFAULT_SEARCH[side]:
                     settings["search_zones"][side] = list(SEARCH[side])
 
-        if loaded_version < 14 and tuple(settings["search_zones"]["right"]) == (1725, 784, 1885, 873):
+        if tuple(settings["search_zones"]["right"]) in ((1725, 784, 1885, 873), (1725, 784, 1920, 918)):
             settings["search_zones"]["right"] = list(SEARCH["right"])
+            self._settings_migrated = True
 
         if loaded_version < 15:
             # Keep the saved left-hand slot geometry for buffs and reflect it for debuffs.
@@ -1526,6 +1527,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             if previous and {slot for slot, _, _ in previous} <= matching:
                 self._dismiss_skill_switch_prompt()
                 self._skill_switch_signature = frozenset()
+            return
+        if getattr(self, "_in_safe_area", None) is True or getattr(self, "_skill_bar_gray", False):
             return
         signature = frozenset((slot, _skill_name_key(assigned), _skill_name_key(detected))
                               for slot, _, assigned, detected in changed)

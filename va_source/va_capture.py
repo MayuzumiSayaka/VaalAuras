@@ -20,6 +20,7 @@ from va_capture_backend import (
     _open_mss,
     _watchdog_capture_changed,
     _watchdog_sample,
+    is_ctrl_pressed,
     is_poe2_in_foreground,
     scaled_box,
 )
@@ -101,6 +102,7 @@ _SKILL_ROSTER_INTERVAL = 8.0
 _SKILL_ROSTER_RETRY = 0.25
 _SKILL_ROSTER_ATTEMPTS = 4
 _SKILL_ROSTER_FOCUS_SETTLE = 2.0
+_SKILL_ROSTER_MODIFIER_SETTLE = 0.5
 _SKILL_CAL_RETRY_DELAY = 0.14
 _SKILL_CAL_CONFIRM_STABLE = 2
 _SKILL_CAL_UNRESOLVED_STABLE = 4
@@ -214,6 +216,7 @@ class _SkillRosterScan:
     def __init__(self, now):
         self.next_scan = now + _SKILL_ROSTER_INTERVAL
         self.focus_ready_at = now
+        self.modifier_ready_at = now
         self.request = None
         self.previous = {}
         self.attempts = 0
@@ -223,15 +226,20 @@ class _SkillRosterScan:
         self.next_scan = self.focus_ready_at
         self.previous, self.attempts = {}, 0
 
-    def due(self, now, *, new_hud, request, cooldown_active=False):
+    def pause_for_modifier(self, now):
+        self.modifier_ready_at = max(self.modifier_ready_at, now + _SKILL_ROSTER_MODIFIER_SETTLE)
+        if self.attempts:
+            self.previous, self.attempts = {}, 0
+
+    def due(self, now, *, new_hud, request, cooldown_active=False, paused=False):
         if new_hud or (request is not None and request is not self.request):
             self.next_scan = now + _SKILL_ROSTER_RETRY
             self.request, self.previous, self.attempts = request, {}, 0
-        if cooldown_active and request is None:
+        if paused or (cooldown_active and request is None):
             if self.attempts:
                 self.previous, self.attempts = {}, 0
             return False
-        return now >= max(self.next_scan, self.focus_ready_at)
+        return now >= max(self.next_scan, self.focus_ready_at, self.modifier_ready_at)
 
     def observe(self, matches, now):
         stable = {key: name for key, name in matches.items()
@@ -897,9 +905,17 @@ class CaptureWorker:
                     no_progress = 0
                     started_at = time.monotonic()
                     identify = self.settings["skills"]["auto_identify"] and bool(self.skill_catalog.bundled)
+                    ctrl_wait_deadline = time.monotonic() + 1.0
+                    while is_ctrl_pressed() and time.monotonic() < ctrl_wait_deadline:
+                        if stop_event.wait(0.05):
+                            return ""
                     for attempt in range(_SKILL_CAL_MAX_ATTEMPTS):
                         if stop_event.is_set() or not is_poe2_in_foreground():
                             break
+                        if is_ctrl_pressed():
+                            if attempt < _SKILL_CAL_MAX_ATTEMPTS - 1 and stop_event.wait(_SKILL_CAL_RETRY_DELAY):
+                                break
+                            continue
                         # Prefer fresh MSS on attempt 0 to avoid stale Desktop Duplication frames
                         # immediately after alt-tabbing back from Start Overlay.
                         frame = grab_union_cpu(
@@ -907,6 +923,10 @@ class CaptureWorker:
                         )
                         if not is_poe2_in_foreground():
                             return ""
+                        if is_ctrl_pressed():
+                            if attempt < _SKILL_CAL_MAX_ATTEMPTS - 1 and stop_event.wait(_SKILL_CAL_RETRY_DELAY):
+                                break
+                            continue
                         if probe_game_screens():
                             break
                         if frame is not None:
@@ -1005,7 +1025,7 @@ class CaptureWorker:
                                 rechecked = True
                     if stop_event.is_set() or not is_poe2_in_foreground():
                         return ""
-                    if matches and not game_screens.blocked:
+                    if matches and not game_screens.blocked and not is_ctrl_pressed():
                         self.messages.put(("skill_assignments", (stop_event, matches)))
                     keybind_regions = {**self.settings["skills"]["detect_regions"], **regions}
                     with default_cuda_stream():
@@ -1222,8 +1242,12 @@ class CaptureWorker:
                                 numbered_rows.add("mana")
                     if measured_pitch is not None:
                         hint_pitch_map[side] = measured_pitch
-                    for name in LABEL_REQUIRED_RESOURCES - visible_stats:
-                        strips.pop(name, None)
+                    for n in tuple(strips):
+                        if n not in visible_stats and (n in LABEL_REQUIRED_RESOURCES or n not in label_names):
+                            strips.pop(n, None)
+                            readings.pop(n, None)
+                            glyph_boxes.pop(n, None)
+                            numbered_rows.discard(n)
                     if side == "right":
                         for name in _conflicting_resource_rows(strips, labels, ry0):
                             strips.pop(name)
@@ -1236,8 +1260,10 @@ class CaptureWorker:
                             old_y = (old_strip[0] + old_strip[1]) / 2 - ry0
                             contradicted = any(label.name != n and abs(label.y - old_y) <= label.height / 2
                                                for label in labels)
-                            if n in LABEL_REQUIRED_RESOURCES and force_stats and n in force_stats:
-                                contradicted = contradicted or n not in label_names
+                            if (n not in ("life", "mana") and force_stats and n in force_stats
+                                    and n not in label_names
+                                    and (bool(strips) or (n in LABEL_REQUIRED_RESOURCES and bool(label_names)))):
+                                contradicted = True
                             if contradicted:
                                 self.stats[n].reset()
                                 if n in RESOURCE_SOUND_STATS:
@@ -1497,7 +1523,10 @@ class CaptureWorker:
                     """Verify right-side HUD labels before accepting a right-side maximum change."""
                     nonlocal last_verified_label_ink, last_right_shift_probe
                     if not any(
-                        name in right_side_names and pair is not None and prev_max is not None and pair[1] != prev_max
+                        name in right_side_names and prev_max is not None and (
+                            (pair is not None and pair[1] != prev_max)
+                            or (pair is None and parse_fail_counts.get(name, 0) == 0)
+                        )
                         for name, pair, prev_max, _ in candidates
                     ):
                         return None
@@ -1513,7 +1542,22 @@ class CaptureWorker:
                     if now - last_right_shift_probe < 0.20:
                         return None
                     right_labels = read_right_labels(cal_frame)
-                    if _conflicting_resource_rows(calibrated_strips, right_labels, layout["rel_zones"]["right"][1]):
+                    right_top = layout["rel_zones"]["right"][1]
+                    vis_now = self.settings.get("bar_visibility", {})
+                    new_tracked_label = any(
+                        lbl.name in SIDE_ORDER["right"]
+                        and self._tracks_resource(lbl.name, vis_now)
+                        and lbl.name not in calibrated_strips
+                        for lbl in right_labels
+                    )
+                    moved_own_label = any(
+                        lbl.name in calibrated_strips
+                        and abs(lbl.y - ((calibrated_strips[lbl.name][0] + calibrated_strips[lbl.name][1]) / 2 - right_top))
+                        > max(6, lbl.height * 0.75)
+                        for lbl in right_labels
+                    )
+                    if (new_tracked_label or moved_own_label
+                            or _conflicting_resource_rows(calibrated_strips, right_labels, right_top)):
                         last_verified_label_ink = None
                         last_right_shift_probe = -math.inf
                         last_recal_attempt["right"] = now
@@ -1883,6 +1927,8 @@ class CaptureWorker:
                                         cal_frame, side,
                                         keep_on_empty=not force_recal,
                                         force_reset=force_recal,
+                                        force_stats=((LABEL_REQUIRED_RESOURCES & calibrated_strips.keys())
+                                                     if area_loaded and side == "right" else None),
                                         hint_pitch=other_pitch,
                                         required_labels=required_right_labels if side == "right" else (),
                                         labels=right_labels if side == "right" else None,
@@ -1969,10 +2015,14 @@ class CaptureWorker:
                             x0, y0, x1, y1 = zip(lower_box, *extra_boxes)
                             grab_box = min(x0), min(y0), max(x1), max(y1)
                         want_screen_probe = (now - last_screen_probe) >= GAME_SCREEN_POLL_INTERVAL
+                        if is_ctrl_pressed():
+                            skill_roster.pause_for_modifier(now)
                         cpu_frame, upper_frame, upper_source, full_frame, present_info, screen_crops = grab_hud_cpu(
                             grab_box, upper_box, probe_capture, fresh=fresh_hud, want_screen_probe=want_screen_probe,
                         )
                         skill_sample_time = time.monotonic()
+                        if is_ctrl_pressed():
+                            skill_roster.pause_for_modifier(skill_sample_time)
                         if not is_poe2_in_foreground():
                             skill_roster.pause_for_focus(skill_sample_time)
                             continue
@@ -2317,22 +2367,40 @@ class CaptureWorker:
                         if rescan is last_skill_rescan or (rescan is not None and rescan[0] is not stop_event):
                             rescan = None
                         new_skill_hud = resuming_hud or area_loaded or skill_tracking_changed or character_relogged
+                        roster_paused = rescan is None and (in_safe_area is True or gray_skill_bar)
                         if (self.settings["skills"]["auto_identify"]
                                 and (skill_regions or rescan is not None)
                                 and skill_roster.due(
                                     skill_sample_time, new_hud=new_skill_hud, request=rescan,
-                                    cooldown_active=countdown_active,
+                                    cooldown_active=countdown_active, paused=roster_paused,
                                 )):
                             catalog = getattr(self, "skill_catalog", None)
                             if new_skill_hud or rescan is not None:
                                 roster_art_cache.clear()
                             protected_detect_ids = set()
                             slot_grids = {}
+                            town_gray = False
                             if skill_regions and getattr(catalog, "bundled", None):
                                 sx_r = monitor_width / REFERENCE_SIZE[0]
                                 sy_r = monitor_height / REFERENCE_SIZE[1]
                                 ox_r, oy_r = lower_box[:2]
                                 fh_r, fw_r = cpu_frame.shape[:2]
+                                if rescan is None:
+                                    town_boxes = tuple(
+                                        box for key in SKILL_REGION_ROWS[0] if key in skill_regions
+                                        for box in (_clamp_box(scaled_box(skill_regions[key], sx_r, sy_r),
+                                                               monitor_width, monitor_height),)
+                                        if ox_r <= box[0] and box[2] <= ox_r + fw_r
+                                        and oy_r <= box[1] and box[3] <= oy_r + fh_r
+                                    )
+                                    town_gray = bool(town_boxes) and _skill_row_is_gray(
+                                        cpu_frame, lower_box, town_boxes
+                                    )
+                            if town_gray:
+                                skill_roster.previous, skill_roster.attempts = {}, 0
+                                ran_catalog_scan = False
+                                matches = None
+                            elif skill_regions and getattr(catalog, "bundled", None):
                                 # Skip slots whose artwork hasn't changed since last confirmed scan,
                                 # and preserve slots currently covered by an active exerted badge or cooldown swipe.
                                 protected_slot_names = {}
@@ -2380,13 +2448,24 @@ class CaptureWorker:
                                             (monitor_width, monitor_height), known_slots, include_empty=True,
                                         )
                                     detected = {**known_slots, **fresh_matches}
+                                if not is_poe2_in_foreground():
+                                    skill_roster.pause_for_focus(time.monotonic())
+                                    continue
+                                if is_ctrl_pressed():
+                                    skill_roster.pause_for_modifier(time.monotonic())
+                                    matches = None
+                                else:
+                                    matches = skill_roster.observe(detected, time.monotonic())
                             else:
                                 ran_catalog_scan = False
-                                detected = {}
-                            if not is_poe2_in_foreground():
-                                skill_roster.pause_for_focus(time.monotonic())
-                                continue
-                            matches = skill_roster.observe(detected, time.monotonic())
+                                if not is_poe2_in_foreground():
+                                    skill_roster.pause_for_focus(time.monotonic())
+                                    continue
+                                if is_ctrl_pressed():
+                                    skill_roster.pause_for_modifier(time.monotonic())
+                                    matches = None
+                                else:
+                                    matches = skill_roster.observe({}, time.monotonic())
                             if matches is not None:
                                 empty = {key: skill_regions[key] for key, name in matches.items() if not name}
                                 if empty:
@@ -2406,8 +2485,13 @@ class CaptureWorker:
                                     if not is_poe2_in_foreground():
                                         skill_roster.pause_for_focus(time.monotonic())
                                         continue
-                                    matches = {key: name for key, name in matches.items()
-                                               if name or checked.get(key) == ""}
+                                    if is_ctrl_pressed():
+                                        skill_roster.pause_for_modifier(time.monotonic())
+                                        matches = None
+                                    else:
+                                        matches = {key: name for key, name in matches.items()
+                                                   if name or checked.get(key) == ""}
+                            if matches is not None:
                                 for rkey, rname in matches.items():
                                     if not rname:
                                         roster_art_cache.pop(rkey, None)

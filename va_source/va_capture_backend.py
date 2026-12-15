@@ -13,6 +13,7 @@ import numpy as np
 from va_linux import (
     focus_window as _linux_focus_window,
     get_active_window as _linux_get_active_window,
+    is_ctrl_pressed_linux as _linux_is_ctrl_pressed,
     is_poe2_in_foreground_linux as _linux_is_poe2_in_foreground,
     make_linux_click_through as _linux_make_click_through,
 )
@@ -58,7 +59,20 @@ if _USER32 is not None:
         _wintypes.HWND, _wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, _wintypes.UINT,
     ]
     _USER32.SetWindowPos.restype = _wintypes.BOOL
+    _USER32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _USER32.GetAsyncKeyState.restype = ctypes.c_short
 _FG_CACHE = (None, 0.0, True)
+
+
+def is_ctrl_pressed():
+    if sys.platform != "win32":
+        return _linux_is_ctrl_pressed()
+    if _USER32 is None:
+        return False
+    try:
+        return bool(_USER32.GetAsyncKeyState(0x11) & 0x8000)
+    except Exception:
+        return False
 
 
 def is_poe2_in_foreground():
