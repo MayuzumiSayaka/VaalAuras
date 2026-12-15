@@ -607,7 +607,7 @@ _HUD_LABELS = (
     "guard", "honour", "glory", "valour", "combo", "flask charges", "charm charges",
     "flask and charm charges", "crossbow bolts", "ammo", "crossbow bolts ammo",
     "endurance charges", "frenzy charges", "power charges", "endurance frenzy and power charges",
-    "elemental infusion", "elemental infusions",
+    "elemental infusion", "elemental infusions", "corrupted blood",
 )
 _HUD_LABEL_KEYS = {label.replace(" ", ""): label for label in _HUD_LABELS}
 _HUD_LABEL_KEYS.update(energyshield="shield", sorceryward="ward", health="life",

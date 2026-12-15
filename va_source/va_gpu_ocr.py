@@ -1019,6 +1019,10 @@ class _GpuCrnnReader:
             py0 = max(0, by0 - 1)
             py1 = min(h, by1 + 1)
             bh = max(5.0, float(bh_raw))
+            # An ignored row must not count as a missing resource above Life.
+            if any(label.name == "corrupted blood" and abs(label.y - (by0 + by1) * 0.5) <= max(4, label.height * 0.65)
+                   for label in labels):
+                continue
             col_mask = active[py0:py1].any(dim=0).to(torch.float32).view(1, 1, -1)
             r_gap = max(2, min(6, int(round(bh * 0.35))))
             k = 2 * r_gap + 1

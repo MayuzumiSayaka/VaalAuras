@@ -640,7 +640,14 @@ class DebuffDetector:
         self._percent_badges = {aliases[name] for name in self.magnitude_badges if name in aliases}
         self._flat_badges = {aliases[name] for name in self.flat_badges if name in aliases}
         self._icons = tuple((name, path) for name, path, _ in entries)
-        self._features, self._colors = _normalize_artwork([signature for _, _, signature in entries])
+        signatures = [signature for _, _, signature in entries]
+        self._winds_index = next((i for i, (name, _) in enumerate(self._icons) if name == "Slicing Winds"), None)
+        if self._winds_index is not None:
+            # The stack badge covers the bright lower arc in the bottom two sampled rows.
+            stacked = signatures[self._winds_index].copy()
+            stacked.reshape(_ART_SAMPLE_SIZE, _ART_SAMPLE_SIZE, 3)[-2:] = 0
+            signatures.append(stacked)
+        self._features, self._colors = _normalize_artwork(signatures)
         self._features_t = np.ascontiguousarray(self._features.T)
 
     @classmethod
@@ -734,7 +741,11 @@ class DebuffDetector:
         color_error = np.abs(colors[:, 0, None] - self._colors[:, 0])
         for channel in (1, 2):
             color_error += np.abs(colors[:, channel, None] - self._colors[:, channel])
-        return texture - 0.55 * (color_error / 3)
+        scores = texture - 0.55 * (color_error / 3)
+        if self._winds_index is not None:
+            scores[:, self._winds_index] = np.maximum(scores[:, self._winds_index], scores[:, -1])
+            return scores[:, :-1]
+        return scores
 
     def _scan_icons(self, frame, scale, row_top):
         normal_first = _FIRST_CENTER * scale

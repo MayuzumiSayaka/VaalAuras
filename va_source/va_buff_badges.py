@@ -128,6 +128,7 @@ _TIMED_VALUE_BUFFS = (
     "Power Charge",
     "Purple Flame of Chayula",
     "Scavenged Plating",
+    "Slicing Winds",
 )
 
 BUFF_BADGE_TYPES = {
