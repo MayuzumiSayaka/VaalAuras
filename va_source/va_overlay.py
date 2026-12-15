@@ -138,6 +138,39 @@ def _bar_points(x, y, w, h, radius):
     )
 
 
+def _glory_bar_points(rect, inset, percent):
+    """Trace the clockwise Glory progress bar starting from 12 o'clock."""
+    if not percent or percent <= 0:
+        return ()
+    x, y, w, h = rect
+    left, top = x + inset, y + inset
+    right, bottom = x + w - 1 - inset, y + h - 1 - inset
+    if right <= left or bottom <= top:
+        return ()
+    cx = (left + right) / 2
+    segments = (
+        (cx, top, right, top),
+        (right, top, right, bottom),
+        (right, bottom, left, bottom),
+        (left, bottom, left, top),
+        (left, top, cx, top),
+    )
+    remaining = 2.0 * ((right - left) + (bottom - top)) * min(100.0, float(percent)) / 100.0
+    points = [cx, top]
+    for x0, y0, x1, y1 in segments:
+        length = abs(x1 - x0) + abs(y1 - y0)
+        if remaining >= length - 1e-6:
+            points.extend((x1, y1))
+            remaining -= length
+            if remaining <= 1e-6:
+                break
+        else:
+            frac = remaining / length
+            points.extend((x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac))
+            break
+    return tuple(points)
+
+
 @lru_cache(maxsize=256)
 def _resource_label_image(family, pixels, text, color, room=None, fallback=None):
     """Sample font outlines at 4x and fit the visible ink, including the dark edge."""
@@ -823,6 +856,21 @@ class OverlayRenderer:
             return False
         return _glory_state_parts(glory.get(slot_id))[0] is True
 
+    def _glory_percent(self, slot):
+        if _skill_name_key(slot.get("name", "")) not in _GLORY_SKILLS:
+            return None
+        glory = getattr(self, "_skill_glory", None)
+        if not glory:
+            return None
+        return _glory_state_parts(glory.get(slot["id"]))[1]
+
+    def _sample_glory_percent(self, slot):
+        if _skill_name_key(slot.get("name", "")) not in _GLORY_SKILLS:
+            return None
+        if self._early_glow_enabled(slot) and slot["id"] == self._sample_glow_slot():
+            return 100
+        return 65
+
     def _slot_cd_view(self, slot, now):
         total = float(slot.get("cooldown", 0.0) or 0.0) * getattr(self, "_skill_cooldown_multiplier", 1.0)
         glory_skill = _skill_name_key(slot.get("name", "")) in _GLORY_SKILLS
@@ -1034,6 +1082,12 @@ class OverlayRenderer:
         skin = _overlay_skin(canvas, rect, theme, "skill")
         outline = "#000000" if theme == "Modern" else ("" if skin else "#785348")
         outline_id = canvas.create_rectangle(x, y, x + w - 1, y + h - 1, outline=outline, width=1)
+        glory_w = max(1, round(min(w, h) * 0.06))
+        glory_inset = 1 + glory_w // 2
+        glory_bg_id = canvas.create_line(x, y, x, y, fill="#1a1408", width=glory_w + 2,
+                                         capstyle="butt", joinstyle="miter", state="hidden")
+        glory_id = canvas.create_line(x, y, x, y, fill="#f2d872", width=glory_w,
+                                      capstyle="butt", joinstyle="miter", state="hidden")
         glow_id = canvas.create_image(x, y, anchor="nw", state="hidden")
         if theme == "Modern":
             canvas.tag_raise(outline_id, glow_id)
@@ -1060,6 +1114,8 @@ class OverlayRenderer:
         exerted_text = canvas.create_text(ex_x, ex_y, fill="#fff3d6", font=ex_font, anchor="s",
                                           state="hidden", tags="exerted_number")
         return {"cd_id": cd_id, "swipe_photo": None, "outline_id": outline_id, "glow_id": glow_id, "glow_photo": None,
+                "rect": rect, "glory_inset": glory_inset, "glory_bg_id": glory_bg_id, "glory_id": glory_id,
+                "last_glory": None,
                 "key_id": key_id, "key_shadow": key_shadow, "shadow": shadow, "text": text,
                 "font": font, "compact_font": compact_font, "w": w, "h": h, "last_view": None,
                 "count": count_id, "count_photo": None, "last_count": None,
@@ -1067,7 +1123,16 @@ class OverlayRenderer:
                 "icon_id": icon_id, "icon": icon, "dim_icon": dim_icon, "skin": skin, "seal": seal, "theme": theme}
 
     def _update_skill_slot(self, canvas, info, view, count=None, dimmed=False, *,
-                           glow_style=DEFAULT_GLOW_STYLE, exerted=None):
+                           glow_style=DEFAULT_GLOW_STYLE, exerted=None, glory_percent=None):
+        if "glory_id" in info and glory_percent != info.get("last_glory"):
+            info["last_glory"] = glory_percent
+            points = _glory_bar_points(info["rect"], info["glory_inset"], glory_percent) if glory_percent else ()
+            for item in (info["glory_bg_id"], info["glory_id"]):
+                if points:
+                    canvas.coords(item, *points)
+                    canvas.itemconfigure(item, state="normal")
+                else:
+                    canvas.itemconfigure(item, state="hidden")
         if "exerted_text" in info and exerted != info.get("last_exerted"):
             info["last_exerted"] = exerted
             label = str(exerted) if exerted else ""
@@ -2136,11 +2201,13 @@ class OverlayRenderer:
                 view = self._sample_cooldown(slot, now) if self.overlay_test_mode else self._slot_cd_view(slot, now)
                 count = None if self.overlay_test_mode else self._slot_ammo_count(slot)
                 dimmed = False if self.overlay_test_mode else self._glory_dimmed(slot["id"])
+                glory_pct = self._sample_glory_percent(slot) if self.overlay_test_mode else self._glory_percent(slot)
                 slot_name = slot.get("name", "")
                 show_num = is_warcry_skill(slot_name) and exerted_counter_config(self.settings, slot_name)["mode"] == "Number"
                 ex_val = exerted_by_slot.get(slot["id"]) if show_num else None
                 self._update_skill_slot(skill_canvas, info, view, count, dimmed=dimmed,
-                                        glow_style=self._skill_glow_style(slot), exerted=ex_val)
+                                        glow_style=self._skill_glow_style(slot), exerted=ex_val,
+                                        glory_percent=glory_pct)
                 if perf_mon is not None and view and not self.overlay_test_mode:
                     swipe, text, glow = view
                     rendered_cooldowns[slot["id"]] = [bool(swipe), bool(text), bool(glow)]

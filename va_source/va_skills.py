@@ -118,8 +118,8 @@ def _skill_name_key(name):
 # Built-in requirements from the game's skill descriptions (PoE2DB Glory).
 _GLORY_SKILLS = frozenset({
     "ancestral cry", "apocalypse", "archon of chayula", "defiance banner",
-    "dread banner", "hammer of the gods", "shock and awe", "skyfall", "spear of solaris",
-    "starborn onslaught", "walking calamity", "war banner",
+    "dread banner", "eclipse", "hammer of the gods", "shock and awe", "skyfall",
+    "spear of solaris", "starborn onslaught", "walking calamity", "war banner",
 })
 
 

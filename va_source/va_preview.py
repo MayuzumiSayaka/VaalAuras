@@ -701,12 +701,14 @@ class LayoutPreview:
             if sid in self._preview_skills and skill_canvas is not None:
                 view = self._sample_cooldown(slot, now) if sample else self._slot_cd_view(slot, now)
                 count = None if sample else self._slot_ammo_count(slot)
+                glory_pct = self._sample_glory_percent(slot) if sample else self._glory_percent(slot)
                 slot_name = slot.get("name", "")
                 show_num = is_warcry_skill(slot_name) and exerted_counter_config(self.settings, slot_name)["mode"] == "Number"
                 ex_val = exerted_by_slot.get(sid) if show_num else None
                 self._update_skill_slot(skill_canvas, self._preview_skills[sid], view, count,
                                         dimmed=not sample and self._glory_dimmed(sid),
-                                        glow_style=self._skill_glow_style(slot), exerted=ex_val)
+                                        glow_style=self._skill_glow_style(slot), exerted=ex_val,
+                                        glory_percent=glory_pct)
         if skill_canvas is not None:
             for key, info in getattr(self, "_preview_exerted", {}).items():
                 self._update_exerted_bar(skill_canvas, info, exerted_by_skill.get(key[8:], 0))
