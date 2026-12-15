@@ -17,6 +17,7 @@ from va_assets import (
     resolve_asset_dir,
 )
 from va_config import APP_DIR, DATA_DIR, FLASK_SLOT_COUNT, REFERENCE_SIZE
+from va_resources import _channel_bounds
 
 
 FLASK_SCAN_INTERVAL = 0.10
@@ -98,8 +99,7 @@ def _liquid_signal(bgr, mode):
 
 def _cursor_mask(bgr):
     """Identify bright neutral mouse-cursor pixels hovering over a chromatic flask."""
-    min_c = bgr.min(axis=2)
-    max_c = bgr.max(axis=2)
+    min_c, max_c = _channel_bounds(bgr)
     mask = (min_c >= 120) & ((max_c - min_c) <= 45)
     if mask.any():
         return cv2.dilate(mask.astype(np.uint8), _CURSOR_KERNEL).astype(bool)
@@ -316,7 +316,10 @@ def _hardware_intact(crop, template):
     live = crop[mask].astype(np.float32)
     ref = template.bgr[mask].astype(np.float32)
     # Exclude bright mouse-cursor pixels from the hardware visibility check.
-    cursor = (live.min(axis=1) >= 120.0) & ((live.max(axis=1) - live.min(axis=1)) <= 45.0)
+    b, g, r = live.T
+    low = np.minimum(np.minimum(b, g), r)
+    high = np.maximum(np.maximum(b, g), r)
+    cursor = (low >= 120.0) & ((high - low) <= 45.0)
     if cursor.any():
         keep = ~cursor
         if int(keep.sum()) < 80:
@@ -385,7 +388,7 @@ class FlaskDetector:
 
     def detect(self, frame):
         width, height = _NATIVE_BOX[2] - _NATIVE_BOX[0], _NATIVE_BOX[3] - _NATIVE_BOX[1]
-        bgr = frame[:, :, :3]
+        bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         if bgr.shape[:2] != (height, width):
             bgr = cv2.resize(bgr, (width, height), interpolation=cv2.INTER_LINEAR)
         if self._last_bgr is not None and not any(self._miss_counts) and np.array_equal(bgr, self._last_bgr):
@@ -434,5 +437,5 @@ class FlaskDetector:
                 crop = patch[oy:oy + _SLOT_H, ox:ox + _SLOT_W]
                 self._views[slot] = _measure_generic_fallback(crop, kind)
 
-        self._last_bgr = bgr.copy()
+        self._last_bgr = bgr
         return tuple(self._views)

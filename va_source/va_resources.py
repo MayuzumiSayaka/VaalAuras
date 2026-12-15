@@ -766,8 +766,8 @@ def _read_labeled_resource(ocr, bgr, label, labels, column_right, prev_max, *, s
 
 
 def _channel_bounds(bgr):
-    blue, green, red = np.moveaxis(bgr, -1, 0)
-    return np.minimum(np.minimum(blue, green), red), np.maximum(np.maximum(blue, green), red)
+    blue, green, red = cv2.split(bgr)[:3]
+    return cv2.min(cv2.min(blue, green), red), cv2.max(cv2.max(blue, green), red)
 
 
 _RESOURCE_OUTLINE_KERNEL = np.ones((5, 5), dtype=np.uint8)
@@ -916,16 +916,14 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None):
     templates, h_t, w_max, k_core_2d, k_ring_2d = _resource_glyph_bank(round(scale, 3))
     h, w = bgr.shape[:2]
 
-    b = bgr[:, :, 0]
-    g = bgr[:, :, 1]
-    r = bgr[:, :, 2]
-    lo = np.minimum(np.minimum(b, g), r)
+    b, g, r = cv2.split(bgr)[:3]
+    lo = cv2.min(cv2.min(b, g), r)
     white_thr = RESOURCE_WHITE_LEVEL if scale >= 0.85 else max(
         180, int(round(RESOURCE_WHITE_LEVEL * (0.78 + 0.25 * scale)))
     )
     if int(np.count_nonzero(lo >= white_thr)) < max(5, int(round(10 * scale * scale))):
         return _NATIVE_NO_READ
-    hi = np.maximum(np.maximum(b, g), r)
+    hi = cv2.max(cv2.max(b, g), r)
 
     lo_f = lo.astype(np.float32)
     hi_f = hi.astype(np.float32)
@@ -935,7 +933,7 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None):
     # True black outline metric (0.55*hi + 0.45*lum): zero on EVERY saturated bright color
     # and pure white (255), while staying strong on black outlines even with 4:2:0 portal bleed.
     dark_metric = 0.55 * hi_f + 0.45 * lum_f
-    d_obs = np.clip((162.0 - dark_metric) * (1.0 / 120.0), 0.0, 1.0).astype(np.float32)
+    d_obs = np.clip((162.0 - dark_metric) * (1.0 / 120.0), 0.0, 1.0)
 
     # White core: soft-chroma neutral white + outline-boosted thin-stroke recovery inside true dark outlines.
     w_floor = 105.0 if scale >= 0.85 else 90.0
@@ -946,15 +944,16 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None):
         * np.clip((local_max_d - 0.22) * (1.0 / 0.55), 0.0, 1.0)
         * np.clip((lo_f - 85.0) * (1.0 / 85.0), 0.0, 1.0)
     )
-    w_obs = np.maximum(w_neutral, 0.88 * w_outlined).astype(np.float32)
-    o_obs = (0.76 * d_obs + 0.24 * (1.0 - w_obs)).astype(np.float32)
+    w_obs = np.maximum(w_neutral, 0.88 * w_outlined)
+    o_obs = 0.76 * d_obs + 0.24 * (1.0 - w_obs)
 
     pad_y = max(2, (h_t - h + 5) // 2) if h < h_t + 4 else 2
     pad_x = max(2, int(round(2 * scale)))
-    w_pad = np.pad(w_obs, ((pad_y, pad_y), (pad_x, pad_x)), mode="constant", constant_values=0.0)
-    o_pad = np.pad(o_obs, ((pad_y, pad_y), (pad_x, pad_x)), mode="constant", constant_values=0.5)
-    d_pad = np.pad(d_obs, ((pad_y, pad_y), (pad_x, pad_x)), mode="constant", constant_values=0.5)
-    lo_pad = np.pad(lo, ((pad_y, pad_y), (pad_x, pad_x)), mode="constant", constant_values=0)
+    border = (pad_y, pad_y, pad_x, pad_x, cv2.BORDER_CONSTANT)
+    w_pad = cv2.copyMakeBorder(w_obs, *border)
+    o_pad = cv2.copyMakeBorder(o_obs, *border, value=0.5)
+    d_pad = cv2.copyMakeBorder(d_obs, *border, value=0.5)
+    lo_pad = cv2.copyMakeBorder(lo, *border)
 
     t_sl = templates["/"]
     sl_w_px = t_sl["w"]
@@ -1031,10 +1030,8 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None):
         n_pos = w_pad_w - min_char_w + 1
         if n_pos <= 0:
             return {}
-        w_slice_p = np.pad(w_pad[y0 : y0 + h_t], ((0, 0), (0, w_max)), mode="constant", constant_values=0.0)
-        o_slice_p = np.pad(o_pad[y0 : y0 + h_t], ((0, 0), (0, w_max)), mode="constant", constant_values=0.5)
-        wt = np.ascontiguousarray(w_slice_p.T)
-        ot = np.ascontiguousarray(o_slice_p.T)
+        wt = cv2.copyMakeBorder(cv2.transpose(w_pad[y0:y0 + h_t]), 0, w_max, 0, 0, cv2.BORDER_CONSTANT)
+        ot = cv2.copyMakeBorder(cv2.transpose(o_pad[y0:y0 + h_t]), 0, w_max, 0, 0, cv2.BORDER_CONSTANT, value=0.5)
         stride0 = wt.strides[0]
         win_w = np.lib.stride_tricks.as_strided(wt, shape=(n_pos, w_max * h_t), strides=(stride0, 4))
         win_o = np.lib.stride_tricks.as_strided(ot, shape=(n_pos, w_max * h_t), strides=(stride0, 4))

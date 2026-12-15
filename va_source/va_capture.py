@@ -66,6 +66,7 @@ from va_perf_monitor import (
 )
 from va_resources import (
     _calibrate_side_strips,
+    _channel_bounds,
     _conflicting_resource_rows,
     _easyocr_resource_pair,
     _explicit_resource_pair,
@@ -110,7 +111,6 @@ _STARTUP_RES_CONFIRM_STABLE = 2
 _STARTUP_RES_MAX_DURATION = 2.0
 _VRAM_IDLE_CLEANUP_MB = 32.0
 _VRAM_CHECK_INTERVAL = 4.0
-_MEM_TRIM_COOLDOWN = 6.0
 _PERIODIC_GC_INTERVAL = 45.0
 
 
@@ -194,14 +194,14 @@ def _skill_row_is_gray(frame, frame_box, skill_boxes):
     offset_x, offset_y, _, _ = frame_box
     inspected = 0
     for x0, y0, x1, y1 in skill_boxes:
-        crop = frame[y0 - offset_y:y1 - offset_y, x0 - offset_x:x1 - offset_x, :3]
+        crop = frame[y0 - offset_y:y1 - offset_y, x0 - offset_x:x1 - offset_x]
         if not _has_skill_artwork_detail(crop):
             continue
         height, width = crop.shape[:2]
         inset_y, inset_x = round(height * 0.22), round(width * 0.22)
         artwork = crop[inset_y:height - inset_y, inset_x:width - inset_x]
-        brightest = artwork.max(axis=2)
-        spread = brightest - artwork.min(axis=2)
+        darkest, brightest = _channel_bounds(artwork)
+        spread = brightest - darkest
         if float((spread <= np.maximum(7, brightest * 0.07)).mean()) < 0.90:
             return False
         inspected += 1
@@ -1387,41 +1387,26 @@ class CaptureWorker:
                     return
                 rebuild_checker(seed_frame=init_frame)
 
-                def request_safe_gc(*, cuda_empty_cache=False, trim=True):
-                    if can_collect_here():
-                        gc.collect()
-                    else:
-                        self.messages.put(("gc_collect", (bool(cuda_empty_cache), bool(trim))))
+                last_vram_check = last_periodic_gc = time.monotonic()
 
-                last_vram_check = time.monotonic()
-                last_mem_trim = last_vram_check
-                last_periodic_gc = last_vram_check
-
-                def reclaim_memory(*, now_ts=None, force_vram=False, request_gc=False, trim=False, force_trim=False):
-                    nonlocal last_vram_check, last_mem_trim, last_periodic_gc
+                def reclaim_memory(*, now_ts=None, force_vram=False, request_gc=False):
+                    nonlocal last_vram_check, last_periodic_gc
                     ts = time.monotonic() if now_ts is None else now_ts
-                    freed_vram = False
                     if use_gpu:
                         last_vram_check = ts
-                        freed_vram = _reclaim_cuda_idle_cache(_torch, device, force=force_vram)
-                    should_trim = trim and (force_trim or (ts - last_mem_trim) >= _MEM_TRIM_COOLDOWN)
-                    if request_gc or should_trim:
-                        if should_trim:
-                            last_mem_trim = ts
-                        if request_gc:
-                            last_periodic_gc = ts
-                        request_safe_gc(cuda_empty_cache=bool(use_gpu and (force_vram or freed_vram)), trim=should_trim)
-                        if should_trim:
-                            trim_process_working_set()
-                    return freed_vram
+                        _reclaim_cuda_idle_cache(_torch, device, force=force_vram)
+                    if request_gc:
+                        last_periodic_gc = ts
+                        if can_collect_here():
+                            gc.collect()
+                        else:
+                            # Keep active HUD pages resident. Windows can reclaim them under memory pressure.
+                            self.messages.put(("gc_collect", (False, False)))
 
                 prev_gc_threshold = gc.get_threshold()
-                # Reclaim cold startup DLL / .pth loader / cuDNN discovery pages and transient
-                # CRAFT calibration VRAM blocks before live polling begins.
-                reclaim_memory(force_vram=True, request_gc=True, trim=True, force_trim=True)
+                reclaim_memory(force_vram=True, request_gc=True)
                 gc.set_threshold(2000, 20, 10)
                 dim_cache = {}
-                post_effects_trimmed = False
 
                 live_polling = True
                 area_log = ClientAreaLog()
@@ -1561,7 +1546,7 @@ class CaptureWorker:
                             accepted += 1
                             parse_fail_counts[name] = 0
                             crop, ink = scan_images[name]
-                            accepted_strips[name] = (crop.copy(), ink, now)
+                            accepted_strips[name] = (crop, ink, now)
                             if use_spatial_mem and (prev_max is None or final_pair[1] == prev_max):
                                 self.anchor_memory.confirm_stable(name)
                         elif final_pair is not None:
@@ -1640,7 +1625,7 @@ class CaptureWorker:
                                     self.messages.put(("flasks", (stop_event, flask_views)))
                                 last_diagnostic = "Overlay paused. Return to Path of Exile 2 to resume."
                                 self.messages.put(("diagnostic", last_diagnostic))
-                                reclaim_memory(now_ts=started, force_vram=False, request_gc=False, trim=False)
+                                reclaim_memory(now_ts=started)
                             stop_event.wait(FOREGROUND_POLL_INTERVAL)
                             continue
 
@@ -1676,7 +1661,6 @@ class CaptureWorker:
                             if gpu_crnn is not None and hasattr(gpu_crnn, "_corridor_cache"):
                                 gpu_crnn._corridor_cache.clear()
                             self.messages.put(("character_relogged", stop_event))
-                            reclaim_memory(now_ts=started, force_vram=True, request_gc=True, trim=True, force_trim=True)
                         if area_loaded:
                             if ocr_incidents is not None:
                                 ocr_incidents.reset(started)
@@ -1754,7 +1738,7 @@ class CaptureWorker:
                                 last_sent_skills = None
                                 rebuild_checker(reset_skills=skill_tracking_changed)
                                 if skill_tracking_changed:
-                                    reclaim_memory(now_ts=started, force_vram=True, request_gc=True, trim=True)
+                                    reclaim_memory(now_ts=started, force_vram=True, request_gc=True)
                                 if track_perf:
                                     cycle_t0 = time.perf_counter()
                                     reset_thread_gpu_ms()
@@ -1919,7 +1903,6 @@ class CaptureWorker:
                                         now_ts=time.monotonic(),
                                         force_vram=True,
                                         request_gc=bool(force_recal or area_loaded),
-                                        trim=bool(force_recal or area_loaded),
                                     )
                         if force_recal:
                             if skill_darkness:
@@ -2169,14 +2152,12 @@ class CaptureWorker:
                             previous_cooldowns, _, previous_glory = last_sent_skills or ({}, {}, {})
                             capture_x, capture_y, _, _ = lower_box
                             def cached_skill_dimmed(slot_id, crop_img, ref):
-                                bgr_crop = crop_img[:, :, :3]
                                 prev = dim_cache.get(slot_id)
                                 if (prev is not None and prev[0] == ref
-                                        and prev[1].shape == bgr_crop.shape
-                                        and np.array_equal(bgr_crop, prev[1])):
+                                        and np.array_equal(crop_img, prev[1])):
                                     return prev[2]
-                                val = _skill_glory_dimmed(bgr_crop, ref)
-                                dim_cache[slot_id] = (ref, bgr_crop.copy(), val)
+                                val = _skill_glory_dimmed(crop_img, ref)
+                                dim_cache[slot_id] = (ref, crop_img.copy(), val)
                                 return val
 
                             for sid, reference in layout["glory_references"].items():
@@ -2437,19 +2418,12 @@ class CaptureWorker:
                                 elif matches:
                                     self.messages.put(("skill_assignments", (stop_event, matches)))
                             if ran_catalog_scan or (rescan is not None and matches is not None):
-                                is_rescan_done = rescan is not None and matches is not None
                                 is_transition = rescan is not None or new_skill_hud
                                 if is_transition:
-                                    reclaim_memory(
-                                        now_ts=now,
-                                        force_vram=True,
-                                        request_gc=True,
-                                        trim=True,
-                                        force_trim=is_rescan_done,
-                                    )
+                                    reclaim_memory(now_ts=now, force_vram=True, request_gc=True)
                                 elif not has_active_cooldown:
                                     # Limit routine cleanup to the idle CUDA cache during gameplay.
-                                    reclaim_memory(now_ts=now, force_vram=False, request_gc=False, trim=False)
+                                    reclaim_memory(now_ts=now)
                         # Small glyph changes can fall below the pixel-difference threshold.
                         scan_images = {}
                         for i, name in enumerate(checker.strip_names):
@@ -2764,7 +2738,7 @@ class CaptureWorker:
                                         native_interval = (0.15 if urgent_native
                                                            else 0.45 if isolated_pair else 0.60)
                                         if now - native_last >= native_interval:
-                                            raw_strip = checker.resource_crop(strip_index)
+                                            raw_strip = scan_images[name][0]
                                             read_key = (raw_strip.shape, prev_max, raw_strip.tobytes())
                                             cached = native_read_cache.get(name)
                                             if cached is not None and cached[0] == read_key:
@@ -2903,7 +2877,7 @@ class CaptureWorker:
                                             hint_pitch=other_pitch,
                                         )
                                     rebuild_checker(seed_frame=cal_frame)
-                                    reclaim_memory(now_ts=time.monotonic(), force_vram=True, request_gc=False, trim=False)
+                                    reclaim_memory(now_ts=time.monotonic(), force_vram=True)
                         elif (now - last_touch_time) >= 0.45:
                             last_touch_time = now
                             for st in checker_stats:
@@ -2931,12 +2905,6 @@ class CaptureWorker:
                             if views != flask_views or flask_alerts:
                                 flask_views = views
                                 self.messages.put(("flasks", (stop_event, flask_views)))
-
-                        if not post_effects_trimmed and not has_active_cooldown and (active_scans or not any(
-                            self._tracks_effects(g) for g in effect_scans
-                        )):
-                            post_effects_trimmed = True
-                            reclaim_memory(now_ts=now, force_vram=True, request_gc=True, trim=True, force_trim=True)
 
                         if track_perf:
                             t_end = time.perf_counter()
@@ -2976,11 +2944,11 @@ class CaptureWorker:
 
                         if not ocr_ran and not has_active_cooldown:
                             if use_gpu and (now - last_vram_check) >= _VRAM_CHECK_INTERVAL:
-                                reclaim_memory(now_ts=now, force_vram=False, request_gc=False, trim=False)
+                                reclaim_memory(now_ts=now)
                             if (now - last_periodic_gc) >= _PERIODIC_GC_INTERVAL:
                                 # Periodic live-gameplay GC collects cycles without evicting hot
                                 # Tkinter/Python working-set pages (trimming is reserved for transitions).
-                                reclaim_memory(now_ts=now, force_vram=False, request_gc=True, trim=False)
+                                reclaim_memory(now_ts=now, request_gc=True)
 
                         delay = max(0.0, cached_poll_delay - (time.monotonic() - started))
                         wait_for_next_hud(delay)

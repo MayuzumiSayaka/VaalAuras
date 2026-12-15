@@ -780,8 +780,7 @@ class PerfSessionRecorder:
         self.spikes: deque[dict] = deque(maxlen=_SESSION_SPIKES_MAX)
 
         # Pending cycle accumulators drained on each sample() tick.
-        self._pending_worker_cycles: list[tuple[float, float, float, dict]] = []
-        self._pending_ui_ms: list[float] = []
+        self._pending_worker_cycles: list[tuple[float, float, float]] = []
         self._last_sample_mono: float | None = None
         self._last_worker_at = -math.inf
         self._last_worker_batch_ts: float | None = None
@@ -915,7 +914,6 @@ class PerfSessionRecorder:
             self.session_samples.clear()
             self.spikes.clear()
             self._pending_worker_cycles.clear()
-            self._pending_ui_ms.clear()
             self._last_sample_mono = None
             self._last_worker_batch_ts = None
             self._live_fps = None
@@ -961,9 +959,6 @@ class PerfSessionRecorder:
         if ui_ms < 0.0 or not math.isfinite(ui_ms):
             return
         with self._lock:
-            if not self._enabled and len(self._pending_ui_ms) >= 16:
-                self._pending_ui_ms.pop(0)
-            self._pending_ui_ms.append(float(ui_ms))
             self._stage_sums["ui_ms"] = self._stage_sums.get("ui_ms", 0.0) + float(ui_ms)
             self._stage_counts["ui_ms"] = self._stage_counts.get("ui_ms", 0) + 1
 
@@ -995,7 +990,7 @@ class PerfSessionRecorder:
             self._raw_cycle_cpu.append(cpu_val)
             self._raw_cycle_gpu.append(gpu_val)
             if len(self._pending_worker_cycles) < 64:
-                self._pending_worker_cycles.append((now, cpu_val, gpu_val, stage_copy))
+                self._pending_worker_cycles.append((now, cpu_val, gpu_val))
             for key, val in stage_copy.items():
                 self._stage_sums[key] = self._stage_sums.get(key, 0.0) + val
                 self._stage_counts[key] = self._stage_counts.get(key, 0) + 1
@@ -1020,9 +1015,8 @@ class PerfSessionRecorder:
         proc_cpu_now = float(self._cpu_time_probe())
         poll_ms = max(10.0, float(poll_delay) * 1000.0)
         with self._lock:
-            worker_cycles = list(self._pending_worker_cycles)
-            self._pending_worker_cycles.clear()
-            self._pending_ui_ms.clear()
+            worker_cycles = self._pending_worker_cycles
+            self._pending_worker_cycles = []
             prev_sample_mono = self._last_sample_mono
             self._last_sample_mono = now
             prev_batch_ts = self._last_worker_batch_ts

@@ -101,10 +101,9 @@ def _art_signature(image, box):
 
 
 def _rim_border_mask(rgb, rim_channel, *, strict=False, loose=False):
+    channels = cv2.split(rgb)
     if rim_channel == "gold":
-        red = rgb[:, :, 0]
-        green = rgb[:, :, 1]
-        blue = rgb[:, :, 2]
+        red, green, blue = channels[:3]
         min_rg = cv2.min(red, green)
         rg_diff = cv2.absdiff(red, green)
         rg_over_b = cv2.subtract(min_rg, blue)
@@ -113,8 +112,8 @@ def _rim_border_mask(rgb, rim_channel, *, strict=False, loose=False):
         if strict:
             return (red >= 80) & (green >= 76) & (rg_over_b >= 32) & (rg_diff <= 24)
         return (red >= 72) & (green >= 68) & (rg_over_b >= 24) & (rg_diff <= 26)
-    rim = rgb[:, :, rim_channel]
-    other_max = cv2.max(rgb[:, :, (rim_channel + 1) % 3], rgb[:, :, (rim_channel + 2) % 3])
+    rim = channels[rim_channel]
+    other_max = cv2.max(channels[(rim_channel + 1) % 3], channels[(rim_channel + 2) % 3])
     diff = cv2.subtract(rim, other_max)
     if loose:
         excess = 14 if rim_channel == 2 else 24
@@ -127,32 +126,30 @@ def _rim_border_mask(rgb, rim_channel, *, strict=False, loose=False):
 
 
 def _has_debuff_frame(patch, rim_channel, threshold, *, strict=False):
-    def has_edge(strip, *, reverse=False):
-        mask = _rim_border_mask(strip, rim_channel, strict=strict)
-        if not mask.any():
-            return False
-        coverage = mask.sum(axis=1) * (1.0 / mask.shape[1])
-        if reverse:
-            coverage = coverage[::-1]
-        # The bottom rim of the freeze meter can sit four pixels from the sample edge.
-        baseline = (coverage[:7] + coverage[1:8] + coverage[2:9]) * (1.0 / 3.0)
-        return bool(np.any(coverage[4:11] - baseline >= threshold))
-
-    inset = _FRAME_EDGE_INSET
-    if not (has_edge(patch[:11, inset:-inset]) or has_edge(patch[-11:, inset:-inset], reverse=True)):
+    mask = _rim_border_mask(patch, rim_channel, strict=strict)
+    if not mask.any():
         return False
-    return (has_edge(patch[inset:-inset, :11].swapaxes(0, 1))
-            or has_edge(patch[inset:-inset, -11:].swapaxes(0, 1), reverse=True))
+    inset = _FRAME_EDGE_INSET
+
+    def has_edge(rows):
+        # Test both sides from the outside in using the same color mask.
+        strips = np.stack((rows[:11, inset:-inset], rows[:-12:-1, inset:-inset]))
+        coverage = strips.sum(axis=2) * (1.0 / strips.shape[2])
+        # The bottom rim of the freeze meter can sit four pixels from the sample edge.
+        baseline = (coverage[:, :7] + coverage[:, 1:8] + coverage[:, 2:9]) * (1.0 / 3.0)
+        return bool(np.any(coverage[:, 4:11] - baseline >= threshold))
+
+    return has_edge(mask) and has_edge(mask.T)
 
 
-def _possible_frame_rims(frame, center_y, scale, *, rim_channel=0):
+def _possible_frame_rims(channels, center_y, scale, *, rim_channel=0):
     # A valid rim must cover at least 45% of the center 38 samples.
     # Count source pixels that could contribute after bilinear resizing. Widen
     # the band for the alignment offsets, filter support, and pixel rounding.
     support = max(1.0, scale)
     inset_span = _FRAME_SAMPLE_SIZE / 2 - _FRAME_EDGE_INSET
     # frame is BGR(A): blue=0, green=1, red=2.
-    blue, green, red = frame[:, :, 0], frame[:, :, 1], frame[:, :, 2]
+    blue, green, red = channels
     if rim_channel == "gold":
         min_rg = cv2.min(red, green)
         mask = (
@@ -167,9 +164,9 @@ def _possible_frame_rims(frame, center_y, scale, *, rim_channel=0):
     else:
         # rim_channel 0 -> red (ch 2 in BGR), rim_channel 1 -> green (ch 1 in BGR)
         bgr_idx = 2 - rim_channel
-        rim16 = frame[:, :, bgr_idx].astype(np.int16)
-        oa = frame[:, :, (bgr_idx + 1) % 3]
-        ob = frame[:, :, (bgr_idx + 2) % 3]
+        rim16 = channels[bgr_idx].astype(np.int16)
+        oa = channels[(bgr_idx + 1) % 3]
+        ob = channels[(bgr_idx + 2) % 3]
         mask = (2 * rim16 - oa - ob >= 52).astype(np.uint8)
     required = int(np.ceil((_FRAME_SAMPLE_SIZE - 2 * _FRAME_EDGE_INSET) * _FRAME_EDGE_THRESHOLD))
     samples_per_pixel = int(np.ceil(2 * support / scale))
@@ -178,8 +175,8 @@ def _possible_frame_rims(frame, center_y, scale, *, rim_channel=0):
 
     radius = (inset_span + 2) * scale + support + 1
     band = mask[max(0, int(center_y - radius)):int(np.ceil(center_y + radius)) + 1]
-    vertical = cv2.dilate(band, spread).sum(axis=0) >= minimum
-    horizontal = np.zeros(frame.shape[1], dtype=bool)
+    vertical = cv2.reduce(cv2.dilate(band, spread), 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S)[0] >= minimum
+    horizontal = np.zeros(mask.shape[1], dtype=bool)
     if vertical.any():
         # Test each possible edge row individually. Red scenery spread across
         # adjacent rows cannot form a horizontal frame edge after resizing.
@@ -712,7 +709,7 @@ class DebuffDetector:
 
     def _rim_channel_columns_bgr(self, band_bgr):
         """Return dict[channel -> 1D bool array of width] over a BGR(A) horizontal band."""
-        blue, green, red = band_bgr[:, :, 0], band_bgr[:, :, 1], band_bgr[:, :, 2]
+        blue, green, red = cv2.split(band_bgr)[:3]
         out = {}
         for channel in self.rim_channels:
             if channel == "gold":
@@ -862,7 +859,8 @@ class DebuffDetector:
 
         active_frame = frame[:, :active_right]
         rim_channels = [ch for ch in self.rim_channels if ch in active_channels]
-        rims = [_possible_frame_rims(active_frame, y, scale, rim_channel=channel) for channel in rim_channels]
+        channels = cv2.split(active_frame)[:3]
+        rims = [_possible_frame_rims(channels, y, scale, rim_channel=channel) for channel in rim_channels]
         horizontal_rims, vertical_rims = np.logical_or.reduce(rims, axis=0)
         if not horizontal_rims.any():
             return ((), False) if report_rims else ()

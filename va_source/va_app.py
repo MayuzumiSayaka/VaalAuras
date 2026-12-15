@@ -2582,9 +2582,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             poe_in_fg = is_poe2_in_foreground()
             preview_visible = self.preview.winfo_viewable()
             cfg = self.settings["skills"]
-            show_demo = cfg["enabled"] and self._sample_glow_slot() is not None and (
+            show_demo = cfg["enabled"] and (
                 self.overlay_test_mode or (preview_visible and self.preview_mode.get() == "Sample")
-            )
+            ) and self._sample_glow_slot() is not None
             glow_tick_ms = round(CD_GLOW_FRAME_SECONDS * 1000)
             effect_glow_tick_ms = round(1000 / EFFECT_GLOW_FPS)
             phase = effect_glow_frame(time.monotonic())

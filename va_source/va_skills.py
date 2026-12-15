@@ -108,6 +108,7 @@ def _skill_artwork_values(icon):
     return icon[top:bottom, left:right, :3].max(axis=2)
 
 
+@lru_cache(maxsize=512)
 def _skill_name_key(name):
     key = " ".join(name.replace("_", " ").split()).casefold()
     # Keep the saved cooldown sound key when displaying the updated spelling.
@@ -127,7 +128,7 @@ def _skill_artwork_brightness(icon):
     if min(height, width) < 12:
         return None
     x, y = round(width * 0.23), round(height * 0.23)
-    inner = icon[y:height - y, x:width - x, :3]
+    inner = icon[y:height - y, x:width - x]
     flat = cv2.cvtColor(inner, cv2.COLOR_BGR2GRAY).ravel()
     n = flat.size
     if n == 0:
@@ -137,9 +138,9 @@ def _skill_artwork_brightness(icon):
     hi = min(n - 1, lo + 1)
     if lo == hi:
         return float(np.partition(flat, lo)[lo])
-    part = np.partition(flat, (lo, hi))
+    flat.partition((lo, hi))
     frac = pos - lo
-    return float(part[lo]) * (1.0 - frac) + float(part[hi]) * frac
+    return float(flat[lo]) * (1.0 - frac) + float(flat[hi]) * frac
 
 
 @lru_cache(maxsize=32)
@@ -1852,7 +1853,9 @@ def _skill_count_glyphs(frame, box, cache=None, slot=None):
     y1 = min(frame.shape[0], top + round(size * 0.61))
     if x1 <= x0 or y1 <= y0:
         return None
-    crop = frame[y0:y1, x0:x1, :3]
+    crop = frame[y0:y1, x0:x1]
+    if crop.shape[2] == 4:
+        crop = cv2.cvtColor(crop, cv2.COLOR_BGRA2BGR)
     if cache is not None:
         meta = (size, x0 - left, y0 - top, crop.shape)
         previous = cache.get(slot)
@@ -1860,18 +1863,19 @@ def _skill_count_glyphs(frame, box, cache=None, slot=None):
             return previous[2]
     result = _extract_skill_count(crop, size, x0 - left, y0 - top)
     if cache is not None:
-        cache[slot] = (meta, crop.copy(), result)
+        cache[slot] = (meta, crop if frame.shape[2] == 4 else crop.copy(), result)
     return result
+
+
+_COUNT_NEIGHBORS = np.array([[1, 1, 0, 1, 1]], dtype=np.uint8)
 
 
 def _extract_skill_count(crop, size, dx, dy):
     light, bright = _channel_bounds(crop)
+    if light.max() < 125:
+        return None
     neutral = bright - light <= 48
-    dark = light <= 63
-    outline = np.zeros_like(dark)
-    for offset in (1, 2):
-        outline[:, offset:] |= dark[:, :-offset]
-        outline[:, :-offset] |= dark[:, offset:]
+    outline = cv2.erode(light, _COUNT_NEIGHBORS) <= 63
 
     # Thin or antialiased digits can split at one threshold or join the icon
     # artwork at another. Keep the widest aligned run supported by the outline.
@@ -2863,8 +2867,10 @@ class _SkillSwipeTracker:
 
     def _sample_array(self, frame, x, y):
         if x >= 0 and y >= 0:
-            return frame[y:, x:, :3][self.sample_rows, self.sample_cols].max(axis=2)
-        return frame[y + self.sample_rows, x + self.sample_cols, :3].max(axis=2)
+            pixels = frame[y:, x:, :3][self.sample_rows, self.sample_cols]
+        else:
+            pixels = frame[y + self.sample_rows, x + self.sample_cols, :3]
+        return np.maximum(np.maximum(pixels[..., 0], pixels[..., 1]), pixels[..., 2])
 
     def _sample(self, frame, x, y):
         return tuple(map(tuple, self._sample_array(frame, x, y).tolist()))
@@ -2879,10 +2885,12 @@ class _SkillSwipeTracker:
         eligible_mask = ready >= (2.0 * self.minimum_drop)
         dim_mask = eligible_mask & (live <= ready * self.shade_cutoff) & ((ready - live) >= self.minimum_drop)
         eligible = eligible_mask.sum(axis=1)
+        valid = eligible >= 2
+        if not dim_mask.any():
+            return 0.0 if np.count_nonzero(valid) >= CD_SCAN_SECTORS * 0.70 else None
         dim = dim_mask.sum(axis=1)
         dim3 = dim * 3
         votes = np.zeros(CD_SCAN_SECTORS, dtype=np.int32)
-        valid = eligible >= 2
         votes[valid & (dim3 >= eligible * 2)] = 1
         votes[valid & (dim3 <= eligible)] = -1
 

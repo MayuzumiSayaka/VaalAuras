@@ -165,6 +165,10 @@ def _install_crash_handlers(log_dir=None):
 
 _ensure_stdio()
 
+# Small HUD matrix products cost more CPU when BLAS wakes a pool of workers.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 if importlib.util.find_spec("torch") is None or importlib.util.find_spec("easyocr") is None:
     print("ERROR: PyTorch and EasyOCR are required. Run: pip install easyocr torch torchvision torchaudio")
     sys.exit(1)

@@ -253,8 +253,8 @@ class _GpuFrameChecker:
 
     def resource_crop(self, index):
         """Return the current BGR pixels for one resource from CPU staging."""
-        height, width = self.strip_dims[index]
-        return self._cpu_strips[index, :height, :width, :3].numpy()
+        # Pack once so comparisons, glyph masks and OCR all read contiguous BGR pixels.
+        return cv2.cvtColor(self.seed_ops[index][0], cv2.COLOR_BGRA2BGR)
 
     def release(self, stream=None):
         """Releases CUDA graphs and staging/GPU buffers deterministically while CUDA is active."""

@@ -148,7 +148,7 @@ class CharmDetector:
 
     def detect(self, frame):
         width, height = _NATIVE_BOX[2] - _NATIVE_BOX[0], _NATIVE_BOX[3] - _NATIVE_BOX[1]
-        bgr = frame[:, :, :3]
+        bgr = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
         if bgr.shape[:2] != (height, width):
             bgr = cv2.resize(bgr, (width, height), interpolation=cv2.INTER_LINEAR)
         if self._last_bgr is not None and np.array_equal(bgr, self._last_bgr):
@@ -188,5 +188,5 @@ class CharmDetector:
                 crop = bgr[9:9 + CHARM_ART_SIZE, x:x + CHARM_ART_SIZE]
                 artwork = cv2.cvtColor(crop, cv2.COLOR_BGR2RGB).tobytes()
             self._views[slot] = CharmView(artwork, charges) if artwork else None
-        self._last_bgr = bgr.copy()
+        self._last_bgr = bgr
         return tuple(self._views)

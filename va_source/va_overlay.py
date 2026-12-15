@@ -860,6 +860,8 @@ class OverlayRenderer:
 
     def _cd_anim_sig(self):
         """Changes whenever a cooldown swipe, timer or glow changes."""
+        if not self._skill_cooldown_states and not getattr(self, "_skill_glory", None):
+            return ()
         now = time.monotonic()
         return tuple((slot["id"], *view) for slot in self.settings["skills"]["slots"]
                      if slot.get("enabled", True)
@@ -1088,37 +1090,38 @@ class OverlayRenderer:
                 photo = ImageTk.PhotoImage(badge, master=canvas)
             canvas.itemconfigure(info["count"], image=photo or "", state="normal" if photo else "hidden")
             info["count_photo"], info["last_count"] = photo, count
-        if (view, dimmed, glow_style) == info["last_view"]:
+        previous = info["last_view"]
+        if (view, dimmed, glow_style) == previous:
             return
-        info["last_view"] = (view, dimmed, glow_style)
-        if info["dim_icon"] is not None:
+        if info["dim_icon"] is not None and (previous is None or previous[1] != dimmed):
             canvas.itemconfigure(info["icon_id"], image=info["dim_icon"] if dimmed else info["icon"])
         step, text, glow = view or (0, "", 0)
-        swipe = self._get_cd_swipe(info["w"], info["h"], step) if step else None
-        info["swipe_photo"] = swipe
-        if swipe:
-            canvas.itemconfigure(info["cd_id"], image=swipe, state="normal")
-        else:
-            canvas.itemconfigure(info["cd_id"], state="hidden")
-        text_state = "normal" if text else "hidden"
-        if "compact_font" in info:
-            text_font = info["compact_font"] if len(text) >= 4 else info["font"]
-            canvas.itemconfigure(info["shadow"], text=text, font=text_font, state=text_state)
-            canvas.itemconfigure(info["text"], text=text, font=text_font, state=text_state)
-        else:
-            canvas.itemconfigure(info["shadow"], text=text, state=text_state)
-            canvas.itemconfigure(info["text"], text=text, state=text_state)
-        if glow:
-            photo = self._get_hud_glow(info["w"], info["h"], glow, self.settings["colors"]["early_glow"], glow_style)
-            canvas.itemconfigure(info["glow_id"], image=photo, state="normal")
+        old_step, old_text, old_glow = (previous[0] or (0, "", 0)) if previous else (None, None, None)
+        if step != old_step:
+            swipe = self._get_cd_swipe(info["w"], info["h"], step) if step else None
+            info["swipe_photo"] = swipe
+            if swipe:
+                canvas.itemconfigure(info["cd_id"], image=swipe, state="normal")
+            else:
+                canvas.itemconfigure(info["cd_id"], state="hidden")
+        if text != old_text:
+            style = {}
+            if "compact_font" in info:
+                style["font"] = info["compact_font"] if len(text) >= 4 else info["font"]
+            for item in (info["shadow"], info["text"]):
+                canvas.itemconfigure(item, text=text, state="normal" if text else "hidden", **style)
+        if glow != old_glow or (glow and previous[2] != glow_style):
+            photo = None
+            if glow:
+                photo = self._get_hud_glow(info["w"], info["h"], glow, self.settings["colors"]["early_glow"], glow_style)
+            canvas.itemconfigure(info["glow_id"], image=photo or "", state="normal" if photo else "hidden")
             info["glow_photo"] = photo
-        else:
-            canvas.itemconfigure(info["glow_id"], image="", state="hidden")
-            info["glow_photo"] = None
-        if not info.get("skin") and info.get("theme") != "Modern":
-            canvas.itemconfigure(info["outline_id"], outline="#bc7062" if step else "#785348")
-        if info["key_id"] is not None:
-            canvas.itemconfigure(info["key_id"], fill="#b8a29b" if step else "#f4e7d8")
+        if previous is None or bool(step) != bool(old_step):
+            if not info.get("skin") and info.get("theme") != "Modern":
+                canvas.itemconfigure(info["outline_id"], outline="#bc7062" if step else "#785348")
+            if info["key_id"] is not None:
+                canvas.itemconfigure(info["key_id"], fill="#b8a29b" if step else "#f4e7d8")
+        info["last_view"] = (view, dimmed, glow_style)
 
     def _effect_views(self, *, sample=False, include_examples=True):
         views = []
