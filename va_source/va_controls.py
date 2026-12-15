@@ -295,7 +295,7 @@ class _BloodProgressBar(tk.Canvas):
             fill_w = 1
 
         elapsed = time.monotonic() - self._started_at
-        frame = int(elapsed * 24) % OVERFLOW_FLOW_FRAMES
+        frame = int(elapsed * 12) % OVERFLOW_FLOW_FRAMES
         drip_step = int(elapsed * 20)
         render_key = (width, fill_w, frame if fill_w > 0 else 0, drip_step if fill_w > 0 else 0)
         if not force and render_key == self._last_render_key:
@@ -3504,10 +3504,9 @@ class SettingsControls:
                         self._label(panel, BAR_LABELS[resource], theme.text, 8, bg=theme.panel_2).pack(
                             anchor="w", padx=8, pady=(0, 6))
                     continue
-                groups = tuple(RESOURCE_GLOBE_POSITIONS.values())
                 order = self.settings["resource_globe_order"]
-                split = len(groups[0])
-                order = order[:split] if side == "left" else order[split:split + len(groups[1])]
+                split = len(RESOURCE_GLOBE_POSITIONS["life"])
+                order = order[:split] if side == "left" else order[split:]
                 order = [name for name in order if name not in dedicated]
             else:
                 order = self._bar_control_order(side, bars)

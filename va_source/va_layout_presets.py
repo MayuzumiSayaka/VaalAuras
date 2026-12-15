@@ -467,7 +467,9 @@ def default_layout(display):
     """Return one of the built-in starter layouts."""
     layout = layout_snapshot(DEFAULT_SETTINGS)
     layout.update(resource_display=display, resource_globe_size=90, resource_globe_texture="Resource Flow")
-    layout["bar_visibility"].update(spirit=True, darkness=False)
+    layout["bar_visibility"].update(
+        spirit=True, darkness=display != "Globe", valour=display != "Globe",
+    )
     layout["skills"]["slot_size"] = 36
     for group in EFFECT_GROUPS:
         layout[group].update(positions={}, slot_size=32)
@@ -482,7 +484,6 @@ def default_layout(display):
         "flask_life": anchor(-66.5, 54, snap_y=("row:0", "above")),
         "flask_mana": anchor(66.5, 54, snap_y=("row:0", "above")),
         "row:1": anchor(0, 115),
-        "darkness": anchor(238, 125.5),
         "exerted:infernal cry": anchor(0, 54),
         "exerted:fortifying cry": anchor(0, 43),
     }
@@ -495,6 +496,7 @@ def default_layout(display):
             "shield": anchor(-238, 83.5),
             "rage": anchor(238, 67.5),
             "spirit": anchor(238, 83.5),
+            "darkness": anchor(238, 125.5),
         })
     else:
         effect_x, effect_y = 208, 22
@@ -506,10 +508,10 @@ def default_layout(display):
             "rage": anchor(158.5, 46.5, snap_x=("flask_mana", "right"), snap_y=("spirit", "above")),
             "spirit": anchor(158.5, 62.5, snap_x=("flask_mana", "right"), snap_y=("mana", "above")),
             "valour": anchor(158.5, 105.5, snap_y=("mana", "below")),
+            "darkness": anchor(158.5, 121.5, snap_y=("valour", "below")),
         })
-        for name, style in layout["bar_styles"].items():
-            if name != "darkness":
-                style["fixed_width"] = 131
+        for style in layout["bar_styles"].values():
+            style["fixed_width"] = 131
     anchors["buff_1"] = anchor(-effect_x, effect_y)
     for slot in range(1, 9):
         row, column = divmod(slot - 1, 4)

@@ -24,7 +24,8 @@ EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "icons_per_row", "column_ga
 _OPTIONAL_KEYS = frozenset((
     "show_flasks", "flasks", "sound_alerts", "detection_system", "gpu_device", "app_theme",
     "layout_specific_config", "perf_monitor", "low_mana", "overlay_alpha", "hotkeys", "last_manual_update_check",
-    "resource_globe_single", "resource_globe_top",
+    "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
+    "resource_globe_single", "resource_globe_top", "show_skill_change_alerts",
     *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS,
 ))
 
@@ -121,12 +122,18 @@ def select_layout_settings(current, incoming, sections):
             raise ValueError(f"This layout has more than {CUSTOM_EFFECT_BARS_PER_KIND} custom {kind[:-1]} bars. "
                              "Ask the sender to remove the extras and export again.")
     incoming = deepcopy(incoming)
-    incoming.setdefault("low_mana", DEFAULT_SETTINGS["low_mana"])
+    for key in ("low_mana", "resource_display", "resource_globe_size", "resource_globe_order",
+                "resource_globe_texture", "show_skill_change_alerts"):
+        incoming.setdefault(key, deepcopy(DEFAULT_SETTINGS[key]))
     incoming.setdefault("resource_globe_single", {})
     incoming.setdefault("resource_globe_top", {})
     incoming["overlay_alpha"] = {**DEFAULT_SETTINGS["overlay_alpha"], **incoming.get("overlay_alpha", {})}
     for key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS):
         incoming.setdefault(key, DEFAULT_SETTINGS[key])
+    for key in STAT_NAMES:
+        incoming["bar_visibility"].setdefault(key, DEFAULT_SETTINGS["bar_visibility"][key])
+        incoming["bar_styles"].setdefault(key, deepcopy(DEFAULT_SETTINGS["bar_styles"][key]))
+        incoming["colors"].setdefault(key, DEFAULT_SETTINGS["colors"][key])
     for key in ("mana_low", "rage_full", "darkness_full", *RESOURCE_BORDER_GLOW_KEYS):
         incoming["colors"].setdefault(key, DEFAULT_SETTINGS["colors"][key])
     if sections == supported:

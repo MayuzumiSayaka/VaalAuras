@@ -331,7 +331,7 @@ LAYOUT_CONFIG_MODULES = (*OVERLAY_ALPHA_MODULES, "sounds")
 DEFAULT_LAYOUT_SPECIFIC_CONFIG = {module: False for module in LAYOUT_CONFIG_MODULES}
 APP_THEMES = OVERLAY_GRAPHICS
 DEFAULT_OVERLAY_THEME = "Vaal"
-APP_VERSION = "1.0.13"
+APP_VERSION = "1.0.14"
 DEFAULT_APP_THEME = "Vaal"
 
 DEFAULT_POLL_DELAY = 0.02
@@ -530,20 +530,31 @@ def resource_globe_members(settings):
     if settings.get("resource_display") != "Globe":
         return {}
     visibility = settings["bar_visibility"]
-    assigned = iter(settings.get("resource_globe_order", STAT_NAMES))
+    order = tuple(settings.get("resource_globe_order", STAT_NAMES))
     single = settings.get("resource_globe_single", {})
     top = settings.get("resource_globe_top", {})
     dedicated = dedicated_globe_resources(settings)
     globes = {}
-    for globe, positions in RESOURCE_GLOBE_POSITIONS.items():
-        members = {pos: name for pos, name in zip(positions, assigned)
-                   if name not in dedicated and visibility.get(name, name != "spirit")}
+    items = tuple(RESOURCE_GLOBE_POSITIONS.items())
+    offset = 0
+    for index, (globe, positions) in enumerate(items):
+        group = order[offset:] if index == len(items) - 1 else order[offset:offset + len(positions)]
+        offset += len(positions)
         if globe in single:
             members = {"full": single[globe]}
             if globe in top:
                 members["top"] = top[globe]
             globes[globe] = members
             continue
+        members = {pos: name for pos, name in zip(positions, group)
+                   if name not in dedicated and visibility.get(name, name != "spirit")}
+        for name in group[len(positions):]:
+            if name in dedicated or not visibility.get(name, name != "spirit"):
+                continue
+            free = next((pos for pos in positions if pos not in members), None)
+            if free is None:
+                break
+            members[free] = name
         if "bottom" in members and len(members) < len(positions):
             # Only the fourth visible resource occupies the lower arc.
             slot = next(pos for pos in ("top", "left", "right") if pos not in members)

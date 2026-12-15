@@ -414,6 +414,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._bump_stats_version()
 
     def _load_settings(self):
+        missing = False
         try:
             try:
                 file = open(SETTINGS_PATH, "r", encoding="utf-8")
@@ -422,10 +423,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 file = legacy_path.open("r", encoding="utf-8")
             with file:
                 loaded = json.load(file)
+        except FileNotFoundError:
+            loaded = {}
+            missing = True
         except (OSError, ValueError):
             loaded = {}
         settings = self._settings_with_presets(loaded)
-        self._first_launch = not isinstance(loaded, dict) or not loaded
+        self._first_launch = missing
         if self._first_launch:
             apply_layout(settings, default_layout("Bars"))
         return settings

@@ -7,7 +7,7 @@ from PIL import Image, ImageColor, ImageDraw, ImageFilter
 from va_config import GLOBE_FLOW_MATERIALS, MANA_ENERGY_TEXTURE, RESOURCE_MATERIALS
 
 
-OVERFLOW_FLOW_FRAMES = 120
+OVERFLOW_FLOW_FRAMES = 60
 GLOBE_FLOW_FRAMES = 4 * OVERFLOW_FLOW_FRAMES
 
 
@@ -21,7 +21,7 @@ def _flow_coordinates(height):
     return width, x, y
 
 
-@lru_cache(maxsize=192)
+@lru_cache(maxsize=160)
 def _flow_tile(height, color, frame, resource):
     width, x, y = _flow_coordinates(height)
     phase = (frame or 0) * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
@@ -201,7 +201,7 @@ def _fill_mask(width, height, radius):
     return mask.resize((width, height), Image.Resampling.LANCZOS)
 
 
-@lru_cache(maxsize=384)
+@lru_cache(maxsize=512)
 def _orb_tile(height, color, frame, material):
     width, x, y = _flow_coordinates(height)
     phase = (frame % OVERFLOW_FLOW_FRAMES) * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
@@ -266,7 +266,7 @@ def _globe_flow_coordinates(width, height):
     return x, y
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=512)
 def globe_fill_texture(width, height, top, color, frame, material):
     x, y = _globe_flow_coordinates(width, height)
     phase = (frame % OVERFLOW_FLOW_FRAMES) * (2 * np.pi / OVERFLOW_FLOW_FRAMES)
@@ -282,7 +282,7 @@ def globe_fill_texture(width, height, top, color, frame, material):
     return Image.fromarray(pixels)
 
 
-@lru_cache(maxsize=96)
+@lru_cache(maxsize=160)
 def globe_overflow_liquid(width, height, top, color, frame, resource, *, surging):
     x, y = _globe_flow_coordinates(width, height)
     phase = frame * (2 * np.pi / OVERFLOW_FLOW_FRAMES)

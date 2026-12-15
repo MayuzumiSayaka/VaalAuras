@@ -1492,10 +1492,6 @@ class _SkillCatalog:
         rgb = np.asarray(image) if not isinstance(image, np.ndarray) else image
         return self._best_skill_scores(self._batch_inner_scores([rgb]))
 
-    def _dimmed_skill_scores(self, image):
-        grid = _resize_15x15_rgb(image)
-        return self._batch_dimmed_scores(grid[None])
-
     def recognize_hud(self, frame, regions, origin, monitor_size, known, *, include_empty=False):
         """Return an empty string for visible empty slots when requested and omit unreadable slots."""
         sx, sy = monitor_size[0] / REFERENCE_SIZE[0], monitor_size[1] / REFERENCE_SIZE[1]

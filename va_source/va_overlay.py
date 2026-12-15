@@ -586,7 +586,7 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False, glo
     if material in GLOBE_FLOW_MATERIALS.values():
         tile_height = min(height, 96)
         tile_width = max(1, round(width * tile_height / height))
-        surface = top * tile_height / height if material in (LIFE_GLOBE_TEXTURE, MANA_ENERGY_TEXTURE) else 0
+        surface = round(top * tile_height / height) if material in (LIFE_GLOBE_TEXTURE, MANA_ENERGY_TEXTURE) else 0
         liquid = globe_fill_texture(tile_width, tile_height, surface, color,
                                     frame % OVERFLOW_FLOW_FRAMES, material)
         if glow_phase is not None:
@@ -638,7 +638,7 @@ def _paint_resource_globe(canvas, info, frame, glow_phase):
                     tile_height = min(depth, 96)
                     tile_width = max(1, round(width * tile_height / depth))
                     flow_frame = 0 if texture == "Still Flow" else frame % OVERFLOW_FLOW_FRAMES
-                    liquid = globe_overflow_liquid(tile_width, tile_height, top * tile_height / depth,
+                    liquid = globe_overflow_liquid(tile_width, tile_height, round(top * tile_height / depth),
                                                   tint, flow_frame, name,
                                                   surging=texture == DEFAULT_GLOBE_OVERFLOW_TEXTURE)
                     liquid = liquid.resize(mask.size, Image.Resampling.BILINEAR)
@@ -789,7 +789,7 @@ def _animate_bar_texture(canvas, info, texture, frame, *, resource=None):
 
 def _animate_resource_textures(canvas, bars, now, *, glow_phase=None):
     active = False
-    tick = int(now * EFFECT_GLOW_FPS)
+    tick = int(now * (EFFECT_GLOW_FPS / 2))
     frame = tick % OVERFLOW_FLOW_FRAMES
     glow_phase = effect_glow_frame(now) if glow_phase is None else glow_phase
     for name, info in bars.items():
