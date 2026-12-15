@@ -143,6 +143,11 @@ from va_updater import (
 )
 
 
+_RAM_TRIM_MB = 250
+_RAM_TRIM_DELAY = 5.0
+_RAM_TRIM_COOLDOWN = 120.0
+
+
 _COALESCABLE_MESSAGE_KINDS = frozenset({
     "diagnostic",
     "skills",
@@ -339,6 +344,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self.perf_monitor.record_event("session", "VaalAuras started.")
         self._perf_overlay = None
         self._last_perf_sample_at = 0.0
+        self._ram_high_since = None
+        self._ram_trim_after = 0.0
         self._perf_graph_ram_measured = False
         self._deferred_gc = None
         self._last_logged_diag = None
@@ -2109,6 +2116,22 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             if monitor:
                 perf_mon.set_monitor_refresh_hz(monitor_refresh_hz(monitor))
 
+    def _maybe_trim_ram(self, sample):
+        if sys.platform != "win32" or self.status not in ("running", "warning"):
+            return
+        if sample.ram_mb < _RAM_TRIM_MB:
+            self._ram_high_since = None
+            return
+        if self._ram_high_since is None:
+            self._ram_high_since = sample.ts
+        if sample.ts < self._ram_trim_after or sample.ts - self._ram_high_since < _RAM_TRIM_DELAY:
+            return
+        # Windows may need to reload active pages after a trim. Wait for a break in gameplay.
+        if not (self._in_safe_area or self._skill_bar_gray or self._game_screen_open) and is_poe2_in_foreground():
+            return
+        self._ram_trim_after = sample.ts + _RAM_TRIM_COOLDOWN
+        trim_process_working_set()
+
     def _update_perf_display(self, *, overlay_visible: bool):
         perf_mon = getattr(self, "perf_monitor", None)
         if perf_mon is None:
@@ -2122,7 +2145,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             now = time.monotonic()
             if now - self._last_perf_sample_at >= 2.0:
                 self._last_perf_sample_at = now
-                perf_mon.sample(status=self.status, diagnostic_only=True)
+                self._maybe_trim_ram(perf_mon.sample(status=self.status, diagnostic_only=True))
             return
 
         t0 = time.perf_counter()
@@ -2146,6 +2169,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     status=self.status,
                     poll_delay=float(self.settings.get("poll_delay", DEFAULT_POLL_DELAY)),
                 )
+                self._maybe_trim_ram(snap)
                 graph = getattr(self, "_perf_graph", None)
                 dock = getattr(self, "_perf_dock", None)
                 dock_visible = graph is not None and dock is not None and dock.winfo_exists() and dock.winfo_viewable()
@@ -2307,6 +2331,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 self.detection_note.config(text="Waiting for the overlay to stop…")
                 return
         self._calibration_only = calibration_only
+        self._ram_high_since = None
         self._sound_alert_state.reset()
         self._calibration_notice_until = 0.0
         self._in_safe_area = None
