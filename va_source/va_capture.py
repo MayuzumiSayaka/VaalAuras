@@ -50,7 +50,7 @@ from va_config import (
 from va_debuff_detection import BuffDetector, DebuffDetector
 from va_debuff_tracking import fill_unread_debuff_badges
 from va_game_screens import (
-    GAME_SCREEN_POLL_INTERVAL, GameScreenDetector, dialogue_capture_box, gameplay_capture_box,
+    GAME_SCREEN_POLL_INTERVAL, GameScreenDetector, gameplay_capture_box,
     panel_capture_box, pause_capture_box,
 )
 from va_gc import can_collect_here
@@ -592,7 +592,6 @@ class CaptureWorker:
                     "panel": panel_capture_box(monitor["width"], monitor["height"]),
                     "pause": pause_capture_box(monitor["width"], monitor["height"]),
                     "gameplay": gameplay_capture_box(monitor["width"], monitor["height"]),
-                    "dialogue": dialogue_capture_box(monitor["width"], monitor["height"]),
                 }
                 game_screens = GameScreenDetector(ocr, monitor["height"])
                 count_cache = {}
@@ -743,7 +742,7 @@ class CaptureWorker:
                     was_blocked = game_screens.blocked
                     with default_cuda_stream():
                         blocked = game_screens.observe(crops["panel"], crops["pause"], crops["gameplay"],
-                                                       time.monotonic(), dialogue=crops["dialogue"])
+                                                       time.monotonic())
                     if blocked and not was_blocked and ocr_incidents is not None:
                         ocr_incidents.reset(time.monotonic())
                     if perf_mon is not None and blocked != was_blocked:
