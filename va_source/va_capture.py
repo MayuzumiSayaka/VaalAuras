@@ -1325,7 +1325,6 @@ class CaptureWorker:
                         res_started_at = time.monotonic()
                         res_no_progress = 0
                         vis_map = self.settings.get("bar_visibility", {})
-                        cur_frame = init_frame
                         for res_attempt in range(1, _STARTUP_RES_MAX_ATTEMPTS):
                             if stop_event.is_set() or not is_poe2_in_foreground():
                                 break
@@ -1346,7 +1345,7 @@ class CaptureWorker:
                                     and self._tracks_resource("life", vis_map)
                                     and ("life" not in calibrated_strips or self.stats["life"].cur is None)
                                 )
-                                _, _, has_uncal_pair = missing_row_probe(cur_frame, side)
+                                _, _, has_uncal_pair = missing_row_probe(init_frame, side)
                                 if has_uncal_pair:
                                     any_uncal_pair = True
                                 if not working or missing_life or labeled or has_uncal_pair:
@@ -1366,14 +1365,13 @@ class CaptureWorker:
                             if next_frame is None:
                                 res_no_progress += 1
                                 continue
-                            cur_frame = next_frame
                             init_frame = next_frame
                             prev_cal = set(calibrated_strips)
                             prev_working = {n for n in STAT_NAMES if self.stats[n].cur is not None}
                             for side in incomplete_sides:
                                 other_pitch = hint_pitch_map.get("left" if side == "right" else "right")
                                 run_side_calibration(
-                                    cur_frame, side, keep_on_empty=True, hint_pitch=other_pitch
+                                    init_frame, side, keep_on_empty=True, hint_pitch=other_pitch
                                 )
                             now_working = {n for n in STAT_NAMES if self.stats[n].cur is not None}
                             if set(calibrated_strips) != prev_cal or now_working != prev_working:
@@ -1386,6 +1384,7 @@ class CaptureWorker:
                     self.messages.put(("auto_calibration", (stop_event, calibration_note, True)))
                     return
                 rebuild_checker(seed_frame=init_frame)
+                init_frame = next_frame = None
 
                 last_vram_check = last_periodic_gc = time.monotonic()
 
@@ -1405,6 +1404,8 @@ class CaptureWorker:
 
                 prev_gc_threshold = gc.get_threshold()
                 reclaim_memory(force_vram=True, request_gc=True)
+                # Drop cold model-loading pages once, before live capture starts.
+                trim_process_working_set()
                 gc.set_threshold(2000, 20, 10)
                 dim_cache = {}
 
