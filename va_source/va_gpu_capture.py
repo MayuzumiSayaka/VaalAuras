@@ -3,10 +3,24 @@
 import math
 import time
 
+import cv2
+import numpy as np
 import torch
 
 from va_config import CD_BRIGHTNESS_CAP, CD_FALLBACK_THRESHOLD, CD_MIN_READY_BRIGHTNESS
 from va_perf_monitor import add_thread_gpu_ms, is_perf_tracking_active
+
+
+def _bgr_extrema(pixels, *, need_min=False):
+    if pixels.is_cuda:
+        bgr = pixels[..., :3]
+        return (bgr.amin(dim=3) if need_min else None), bgr.amax(dim=3)
+    # Split the packed BGRA batch once instead of reducing strided channels per pixel.
+    b, g, r, _ = cv2.split(pixels.numpy().reshape(-1, pixels.shape[2], 4))
+    shape = pixels.shape[:-1]
+    high = torch.from_numpy(cv2.max(cv2.max(b, g), r)).view(shape)
+    low = torch.from_numpy(cv2.min(cv2.min(b, g), r)).view(shape) if need_min else None
+    return low, high
 
 
 class _GpuFrameChecker:
@@ -147,9 +161,7 @@ class _GpuFrameChecker:
         self.gpu_prev_whiteness.copy_(self._strip_whiteness())
 
     def _strip_whiteness(self):
-        bgr = self.gpu_strips[:, :, :, :3]
-        low = bgr.amin(dim=3)
-        high = bgr.amax(dim=3)
+        low, high = _bgr_extrema(self.gpu_strips, need_min=True)
         return (low - 1.15 * (high - low)).clamp_(0, 255)
 
     def _run_ops(self):
@@ -159,11 +171,20 @@ class _GpuFrameChecker:
         visual_cd = None
         if self.n_strips > 0:
             curr_w = self._strip_whiteness()
-            pix_changed = ((curr_w - self.gpu_prev_whiteness).abs() > 18) & self.gpu_strip_mask
-            strip_changed = pix_changed.sum(dim=(1, 2)) > 5
-            self.gpu_prev_whiteness.copy_(torch.where(strip_changed[:, None, None], curr_w, self.gpu_prev_whiteness))
+            if self.use_cuda:
+                pix_changed = ((curr_w - self.gpu_prev_whiteness).abs() > 18) & self.gpu_strip_mask
+                strip_changed = pix_changed.sum(dim=(1, 2)) > 5
+                self.gpu_prev_whiteness.copy_(torch.where(strip_changed[:, None, None], curr_w, self.gpu_prev_whiteness))
+            else:
+                # NumPy views share the CPU tensors. Only copy rows that crossed the threshold.
+                current, previous = curr_w.numpy(), self.gpu_prev_whiteness.numpy()
+                hits = (np.abs(current - previous) > 18) & self.gpu_strip_mask.numpy()
+                changed = np.count_nonzero(hits, axis=(1, 2)) > 5
+                np.copyto(previous, current, where=changed[:, None, None])
+                strip_changed = torch.from_numpy(changed)
         if self.n_slots > 0:
-            skill_maxc = torch.clamp(self.gpu_skills[:, :, :, :3].amax(dim=3).float(), max=CD_BRIGHTNESS_CAP)
+            _, brightest = _bgr_extrema(self.gpu_skills)
+            skill_maxc = brightest.float().clamp_(max=CD_BRIGHTNESS_CAP)
             raw_vec = (skill_maxc * self.gpu_skill_weights).sum(dim=(1, 2))
             self.ema_vec.copy_(torch.where(self.ema_init, 0.20 * self.ema_vec + 0.80 * raw_vec, raw_vec))
             self.ema_init.fill_(True)

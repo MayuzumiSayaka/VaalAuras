@@ -593,7 +593,11 @@ class CaptureWorker:
                     "pause": pause_capture_box(monitor["width"], monitor["height"]),
                     "gameplay": gameplay_capture_box(monitor["width"], monitor["height"]),
                 }
-                game_screens = GameScreenDetector(ocr, monitor["height"])
+                # Menu, effect and charm probes only need a stream switch when they actually read text.
+                probe_ocr = ocr
+                if use_gpu and ocr is not None:
+                    probe_ocr = SimpleNamespace(recognize=default_cuda_stream()(ocr.recognize))
+                game_screens = GameScreenDetector(probe_ocr, monitor["height"])
                 count_cache = {}
                 last_screen_probe = -math.inf
                 resume_pending = False
@@ -740,9 +744,8 @@ class CaptureWorker:
                                 crop = slice_frame_box(frame, frame_box, box)
                         crops[name] = grab_screen_region(box) if crop is None else crop
                     was_blocked = game_screens.blocked
-                    with default_cuda_stream():
-                        blocked = game_screens.observe(crops["panel"], crops["pause"], crops["gameplay"],
-                                                       time.monotonic())
+                    blocked = game_screens.observe(crops["panel"], crops["pause"], crops["gameplay"],
+                                                   time.monotonic())
                     if blocked and not was_blocked and ocr_incidents is not None:
                         ocr_incidents.reset(time.monotonic())
                     if perf_mon is not None and blocked != was_blocked:
@@ -1453,7 +1456,7 @@ class CaptureWorker:
                         mss_wins=0, last_scan=-math.inf, last_probe=-math.inf,
                     )
                 charm_box = _clamp_box(charm_capture_box(monitor_height), monitor_width, monitor_height)
-                charm_detector = CharmDetector(ocr)
+                charm_detector = CharmDetector(probe_ocr)
                 charm_views = ()
                 last_charm_scan = -math.inf
                 flask_box = _clamp_box(flask_capture_box(monitor_height), monitor_width, monitor_height)
@@ -1475,16 +1478,14 @@ class CaptureWorker:
                             scan.last_scan = now
                             frame = effect_crop(upper_frame, scan.box)
                             source = upper_source
-                            with default_cuda_stream():
-                                observations = scan.detector.detect(frame, monitor_width, monitor_height)
+                            observations = scan.detector.detect(frame, monitor_width, monitor_height)
                             if group in fallback_groups:
                                 scan.last_probe = now
                                 backup = effect_crop(fallback, scan.box)
                                 if backup is not None and frame is not None and np.array_equal(backup, frame):
                                     alternate = observations
                                 else:
-                                    with default_cuda_stream():
-                                        alternate = scan.detector.detect(backup, monitor_width, monitor_height)
+                                    alternate = scan.detector.detect(backup, monitor_width, monitor_height)
                                 empty = frame is None or not frame[:, :, :3].any()
                                 if empty or len(alternate) > len(observations):
                                     scan.mss_wins = scan.mss_wins + 1 if not empty else 2
@@ -1938,7 +1939,7 @@ class CaptureWorker:
                                 continue
                             if scan.detector is None:
                                 try:
-                                    scan.detector = scan.detector_type(*EFFECT_CATALOGS[group], ocr)
+                                    scan.detector = scan.detector_type(*EFFECT_CATALOGS[group], probe_ocr)
                                 except (OSError, ValueError) as error:
                                     scan.failed = True
                                     if perf_mon is not None:
@@ -1991,7 +1992,9 @@ class CaptureWorker:
                         if not is_poe2_in_foreground():
                             skill_roster.pause_for_focus(skill_sample_time)
                             continue
-                        if probe_game_screens(
+                        # If the deadline passed during a strip-only DXGI grab, request the
+                        # menu strips next frame instead of doing extra synchronous MSS grabs.
+                        if (want_screen_probe or screen_crops is None) and probe_game_screens(
                             full_frame=full_frame,
                             upper_frame=upper_frame,
                             upper_box=upper_box,
@@ -2919,8 +2922,7 @@ class CaptureWorker:
                         publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
                                              fallback_groups, fallback, now)
                         if charm_frame is not None:
-                            with default_cuda_stream():
-                                views = charm_detector.detect(charm_frame)
+                            views = charm_detector.detect(charm_frame)
                             if views != charm_views:
                                 charm_views = views
                                 self.messages.put(("charms", (stop_event, charm_views)))
@@ -3019,6 +3021,7 @@ class CaptureWorker:
             charm_detector = None
             flask_detector = None
             game_screens = None
+            probe_ocr = None
             cpu_frame = upper_frame = full_frame = init_frame = fallback = None
             ocr = None
             if prev_stream is not None:

@@ -50,7 +50,7 @@ def _gameplay_markers():
 
 
 def _gameplay_hud_visible(frame):
-    gray = cv2.cvtColor(frame[:, :, :3], cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     gray = cv2.resize(gray, _HUD_PROBE_SIZE, interpolation=cv2.INTER_LINEAR)
     width, height = _HUD_PROBE_SIZE
     for (x, y, right, bottom), marker in zip(_HUD_MARKER_RECTS, _gameplay_markers()):
@@ -66,11 +66,11 @@ def _panel_patch(frame, scale, x, y, half_width, half_height):
     top, bottom = round((y - half_height) * scale), round((y + half_height) * scale)
     if left < 0 or right > frame.shape[1] or top < 0 or bottom > frame.shape[0]:
         return None
-    return frame[top:bottom, left:right, :3]
+    return frame[top:bottom, left:right]
 
 
 def _gold_banner_end(patch, *, dim=False):
-    blue, green, red = cv2.split(patch)
+    blue, green, red = cv2.split(patch)[:3]
     gold = ((red >= (55 if dim else 140)) & (green >= (43 if dim else 108)) & (red >= green)
             & (cv2.subtract(green, blue) >= (6 if dim else 14)) & (cv2.subtract(red, green) <= 80))
     return gold.mean(axis=1) >= 0.64
@@ -90,7 +90,7 @@ def _panel_open(frame, scale, title_x, close_x, y, close_y_offset=0, *, tracked=
     close = _panel_patch(frame, scale, close_x, y + close_y_offset, 9, 9)
     if close is None or not close.size:
         return False
-    blue, green, red = cv2.split(close)
+    blue, green, red = cv2.split(close)[:3]
     # The pale cross sits inside a red circular button beside the banner.
     # When a tooltip dims the panel, the red disk and pale cross retain
     # their contrast even where their absolute brightness drops.
@@ -135,7 +135,7 @@ def _visible_panels(frame, scale, tracked):
 
 
 def _heading_crop(frame, scale):
-    blue, green, red = cv2.split(frame[:, :, :3])
+    blue, green, red = cv2.split(frame)[:3]
     # The heading uses pale gold lettering on a dark panel.
     gold = ((red >= 140) & (green >= 115) & (red >= green)
             & (cv2.subtract(green, blue) >= 14) & (cv2.subtract(red, green) <= 65))
@@ -156,7 +156,7 @@ def _heading_crop(frame, scale):
         mask = line[:, left:right]
         if 0.10 <= mask.mean() <= 0.62:
             # Retain the antialiased edges for small HUD text.
-            gray = cv2.cvtColor(frame[top:bottom, left:right, :3], cv2.COLOR_BGR2GRAY)
+            gray = cv2.cvtColor(frame[top:bottom, left:right], cv2.COLOR_BGR2GRAY)
             return mask, 255 - gray
     return None
 
