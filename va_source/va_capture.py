@@ -72,7 +72,7 @@ from va_resources import (
     _easyocr_resource_pair,
     _explicit_resource_pair,
     _life_digit_span,
-    _life_read_too_short,
+    _life_read_mismatch,
     _life_strip_width,
     _open_ocr_reader,
     _parse_number_pair,
@@ -80,6 +80,7 @@ from va_resources import (
     _read_extrapolated_mana,
     _read_hud_labels,
     _read_labeled_resource,
+    _read_life_digits,
     _read_native_resource_pair,
     _recognize_isolated_resources,
     _resource_glyph_ink,
@@ -1114,20 +1115,20 @@ class CaptureWorker:
                 def recover_full_life(crop, span, maximum):
                     # Exclude nearby labels and require the decoder to cover the visible digits.
                     scale = layout["scale"][1]
-                    left, right = span
+                    left, right, _ = span
                     pad = math.ceil(4 * scale)
                     crop = crop[:, max(0, left - pad):right + pad]
                     pair, *_ = _read_native_resource_pair(
                         crop, scale=scale, prev_max=maximum, min_width=right - left - pad,
                     )
-                    if pair and pair[1] == maximum and not _life_read_too_short(pair, span, scale):
+                    if pair and pair[1] == maximum and not _life_read_mismatch(pair, span, scale):
                         return pair
                     with (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
                         for projection in ("bright", "neutral"):
                             pair = _recognize_isolated_resources(
                                 ocr, {"life": crop}, projection=projection, gpu_reader=gpu_crnn,
                             ).get("life")
-                            if pair and pair[1] == maximum and not _life_read_too_short(pair, span, scale):
+                            if pair and pair[1] == maximum and not _life_read_mismatch(pair, span, scale):
                                 return pair
                     return None
 
@@ -1303,13 +1304,22 @@ class CaptureWorker:
                         top, bottom, left, right = strips["life"]
                         life_pair = readings.get("life")
                         maximum = life_pair[1] if life_pair else prev_max_map.get("life")
-                        width = _life_strip_width(maximum, layout["scale"][1])
+                        scale = layout["scale"][1]
+                        width = _life_strip_width(max(9999, maximum or 0), scale)
                         left = max(rx0, min(left, right - width))
+                        mid = (top + bottom) // 2
+                        top = max(ry0, min(top, mid - round(10 * scale)))
+                        bottom = min(ry1, max(bottom, mid + round(10 * scale)))
                         strips["life"] = (top, bottom, left, right)
-                        if life_pair:
-                            crop = union_frame[top:bottom, left:right, :3]
-                            span = _life_digit_span(_resource_glyph_ink(crop), layout["scale"][1])
-                            if _life_read_too_short(life_pair, span, layout["scale"][1]):
+                        crop = union_frame[top:bottom, left:right, :3]
+                        digits = _read_life_digits(crop, scale)
+                        if digits is not None:
+                            readings["life"] = digits
+                            if digits != life_pair:
+                                glyph_boxes.pop("life", None)
+                        elif life_pair:
+                            span = _life_digit_span(_resource_glyph_ink(crop), scale)
+                            if _life_read_mismatch(life_pair, span, scale):
                                 glyph_boxes.pop("life", None)
                                 readings["life"] = recover_full_life(crop, span, maximum)
                     calibrated_strips.update(strips)
@@ -1614,17 +1624,17 @@ class CaptureWorker:
                         last_verified_label_ink = label_ink
                     return None
 
-                def publish_resource_readings(readings, confirmed_changes, scan_images, now):
+                def publish_resource_readings(readings, confirmed_changes, scan_images, now, *, life_verified=False):
                     accepted = 0
                     for name, final_pair, prev_max, corroborated in readings:
                         pending_resource_reads.discard(name)
-                        if name == "life":
+                        if name == "life" and not life_verified:
                             # Check every candidate, including repeated reads of the same suffix.
                             current, maximum = final_pair or (self.stats[name].cur, prev_max)
                             if maximum and current is not None:
                                 crop, ink = scan_images[name]
                                 span = _life_digit_span(ink, layout["scale"][1])
-                                if _life_read_too_short((current, maximum), span, layout["scale"][1]):
+                                if _life_read_mismatch((current, maximum), span, layout["scale"][1]):
                                     final_pair = recover_full_life(crop, span, maximum)
                                     corroborated = False
                         if final_pair is not None and self.stats[name].feed(
@@ -2611,10 +2621,19 @@ class CaptureWorker:
                             hud_scale = layout["scale"][1]
                             native_updates = {}
                             native_corroborated = set()
+                            life_verified = False
                             confirmed_changes = set()
                             for i in changed_indices:
                                 name = strip_names[i]
                                 crop, ink = scan_images[name]
+                                if name == "life":
+                                    digits = _read_life_digits(crop, hud_scale)
+                                    if digits is not None:
+                                        native_updates[name] = digits
+                                        native_corroborated.add(name)
+                                        verified_maximums.pop(name, None)
+                                        life_verified = True
+                                        continue
                                 if not np.any(ink == 2):
                                     continue
                                 prev_max = self.stats[name].max
@@ -2670,7 +2689,7 @@ class CaptureWorker:
                             if right_recal_frame is not None:
                                 native_batch = [item for item in native_batch if item[0] not in right_side_names]
                             accepted_count = publish_resource_readings(
-                                native_batch, confirmed_changes, scan_images, now,
+                                native_batch, confirmed_changes, scan_images, now, life_verified=life_verified,
                             )
 
                             number_crops = {

@@ -804,18 +804,34 @@ def _life_digit_span(ink, scale):
     """Find the number cluster, including the thin strokes before a thousands comma."""
     columns = np.flatnonzero(np.count_nonzero(ink, axis=0) >= max(2, round(2 * scale)))
     if not len(columns):
-        return 0, 0
+        return 0, 0, None
     gaps = np.flatnonzero(np.diff(columns) > 10 * scale)
     groups = np.split(columns, gaps + 1) if len(gaps) else (columns,)
     digits = max(groups, key=len)
-    return int(digits[0]), int(digits[-1]) + 1
+    left, right = int(digits[0]), int(digits[-1]) + 1
+    slash = _resource_glyph_bank(round(scale, 3))[0]["/"]["core"]
+    pad = max(2, round(4 * scale))
+    mask = cv2.copyMakeBorder(ink.astype(np.float32), pad, pad, 0, 0, cv2.BORDER_CONSTANT)
+    center = None
+    if mask.shape[0] >= slash.shape[0] and mask.shape[1] >= slash.shape[1]:
+        scores = cv2.matchTemplate(mask, slash, cv2.TM_CCORR_NORMED)
+        _, confidence, _, (x, _) = cv2.minMaxLoc(scores)
+        if confidence >= 0.80:
+            center = x + slash.shape[1] // 2
+    return left, right, center
 
 
-def _life_read_too_short(pair, span, scale):
-    """Reject suffixes like 455/2,533 when the HUD shows 3,455/2,533."""
+def _life_read_mismatch(pair, span, scale):
+    """A plausible total width can still put the slash between the wrong digits."""
     current, maximum = pair
-    expected = sum(_RESOURCE_GLYPH_ADVANCE_1080P[ch] for ch in f"{current:,}/{maximum:,}")
-    return span[1] - span[0] > (expected + 4) * scale
+    left, right, center = span
+    widths = _RESOURCE_GLYPH_ADVANCE_1080P
+    before = sum(widths[ch] for ch in f"{current:,}") + widths["/"] / 2
+    after = sum(widths[ch] for ch in f"{maximum:,}") + widths["/"] / 2
+    if center is not None:
+        return (abs(center - left - before * scale) > 6 * scale
+                or abs(right - center - after * scale) > 6 * scale)
+    return right - left > (before + after + 4) * scale
 
 
 def _resource_glyphs_match(ink, previous):
@@ -937,6 +953,73 @@ def _resource_glyph_bank(scale_key):
     k_core_2d = np.ascontiguousarray(k_core.reshape(w_max * h_s, n_body))
     k_ring_2d = np.ascontiguousarray(k_ring.reshape(w_max * h_s, n_body))
     return templates, h_s, w_max, k_core_2d, k_ring_2d
+
+
+def _read_life_digits(bgr, scale):
+    """Anchor on the slash and account for every visible glyph on both sides."""
+    if not bgr.size:
+        return None
+    templates, height, _, _, _ = _resource_glyph_bank(round(scale, 3))
+    pad = max(2, round(4 * scale))
+    gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+    gray = cv2.copyMakeBorder(gray, pad, pad, pad, pad, cv2.BORDER_CONSTANT)
+    if gray.shape[0] < height or gray.shape[1] < 2 * height:
+        return None
+    ink = np.maximum(gray.astype(np.float32) - 110, 0)
+    slash = templates["/"]["core"]
+    scores = cv2.matchTemplate(ink, slash, cv2.TM_CCORR_NORMED)
+    _, confidence, _, (x, y) = cv2.minMaxLoc(scores)
+    if confidence < 0.80:
+        return None
+    center = x + slash.shape[1] // 2
+    row = ink[y:y + height]
+    matches = {ch: cv2.matchTemplate(row, templates[ch]["core"], cv2.TM_CCORR_NORMED)[0]
+               for ch in _RESOURCE_GLYPH_BODY_CHARS}
+    # Ignore flashes above the ascenders and beneath the comma.
+    peaks = gray[y + round(3 * scale):y + round(17 * scale)].max(axis=0)
+    for level in (200, 185, 210):
+        columns = np.flatnonzero(peaks >= level)
+        if not len(columns):
+            continue
+        # Isolate the contiguous number group containing the slash.
+        gaps = np.flatnonzero(np.diff(columns) > 9 * scale)
+        groups = np.split(columns, gaps + 1)
+        group = next((g for g in groups if g[0] <= center <= g[-1]), None)
+        if group is None:
+            continue
+        chars = []
+        for run in np.split(group, np.flatnonzero(np.diff(group) > 1) + 1):
+            left, right = int(run[0]), int(run[-1])
+            if left <= center <= right:
+                # Retry at another threshold if a neighboring digit merged into the slash.
+                if len(run) > slash.shape[1] or abs((left + right) / 2 - center) > 1.5 * scale:
+                    break
+                chars.append("/")
+                continue
+            best, second, digit = 0.0, 0.0, ""
+            for ch, values in matches.items():
+                width = templates[ch]["w"]
+                if abs(width - 2 * scale - len(run)) > 3 * scale:
+                    continue
+                origin = (left + right - width + 1) / 2
+                lo = max(0, math.ceil(origin - 1.6 * scale))
+                hi = min(len(values), math.floor(origin + 1.6 * scale) + 1)
+                if hi <= lo:
+                    continue
+                score = float(values[lo:hi].max())
+                if score > best:
+                    best, second, digit = score, best, ch
+                else:
+                    second = max(second, score)
+            if best < 0.77 or best - second < 0.055:
+                break
+            chars.append(digit)
+        else:
+            text = "".join(chars)
+            pair = _explicit_resource_pair(text)
+            if pair and pair[1] and text == f"{pair[0]:,}/{pair[1]:,}":
+                return pair
+    return None
 
 
 def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None, min_width=0):
