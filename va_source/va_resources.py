@@ -597,6 +597,9 @@ class SpatialAnchorMemory:
         x1_local = (bx1 * sx - ux0) - sx0
         if not 0 <= yc_local < sh or x1_local <= 0 or x0_local >= sw:
             return None
+        # A remembered low Life value can be several digits narrower than overflow.
+        if name == "life":
+            x0_local = 0.0
         return (yc_local, max(8.0, a["glyph_h"] * sy), x0_local, x1_local, a["locked"])
 
 
@@ -795,6 +798,19 @@ def _resource_glyph_ink(bgr):
     core = (lo >= RESOURCE_WHITE_LEVEL) & (edge >= 65)
     stroke = (lo >= 140) & (chroma <= 65) & (edge >= 32) & _resource_white_support(lo)
     return core.astype(np.uint8) + stroke
+
+
+def _life_read_too_short(pair, ink, scale):
+    """Detect a suffix such as 71/2,527 when the visible row says 3,771/2,527."""
+    current, maximum = pair
+    expected = sum(_RESOURCE_GLYPH_ADVANCE_1080P[ch] for ch in f"{current:,}/{maximum:,}")
+    columns = np.flatnonzero(np.count_nonzero(ink == 2, axis=0) >= max(2, round(2 * scale)))
+    if not len(columns):
+        return False
+    # Ignore separate text to the left and allow for glyph rounding at HUD scale.
+    gaps = np.flatnonzero(np.diff(columns) > 11 * scale)
+    start = columns[gaps[-1] + 1] if len(gaps) else columns[0]
+    return bool(columns[-1] - start + 1 > (expected + 6) * scale)
 
 
 def _resource_glyphs_match(ink, previous):

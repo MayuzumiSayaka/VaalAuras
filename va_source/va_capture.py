@@ -71,6 +71,7 @@ from va_resources import (
     _conflicting_resource_rows,
     _easyocr_resource_pair,
     _explicit_resource_pair,
+    _life_read_too_short,
     _life_strip_width,
     _open_ocr_reader,
     _parse_number_pair,
@@ -1109,6 +1110,20 @@ class CaptureWorker:
                 def missing_row_ink(frame, side):
                     return missing_row_probe(frame, side)[0]
 
+                def recover_low_life(crop, ink, maximum):
+                    # Check the whole row without the remembered mask or slash hint.
+                    scale = layout["scale"][1]
+                    pair, *_ = _read_native_resource_pair(crop, scale=scale, prev_max=maximum)
+                    if pair and pair[1] == maximum and not _life_read_too_short(pair, ink, scale):
+                        return pair
+                    with (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
+                        pair = _recognize_isolated_resources(
+                            ocr, {"life": crop}, projection="bright", gpu_reader=gpu_crnn,
+                        ).get("life")
+                    if pair and pair[1] == maximum and not _life_read_too_short(pair, ink, scale):
+                        return pair
+                    return None
+
                 def run_side_calibration(union_frame, side, keep_on_empty=False, force_reset=False,
                                          force_stats=None, hint_pitch=None, required_labels=(), labels=None):
                     nonlocal last_verified_label_ink
@@ -1276,12 +1291,20 @@ class CaptureWorker:
                             parse_fail_counts.pop(n, None)
                             last_strip_scan.pop(n, None)
                             native_read_cache.pop(n, None)
-                    if "life" in strips and "life" not in numbered_rows:
-                        # The fallback detector pads the observed digits, which can be just 1/2,446.
+                    if "life" in strips:
+                        # Keep the whole number even if the detected label overlaps its first digits.
                         top, bottom, left, right = strips["life"]
-                        maximum = readings.get("life", (None, prev_max_map.get("life")))[1]
+                        life_pair = readings.get("life")
+                        maximum = life_pair[1] if life_pair else prev_max_map.get("life")
                         width = _life_strip_width(maximum, layout["scale"][1])
-                        strips["life"] = (top, bottom, max(rx0, min(left, right - width)), right)
+                        left = max(rx0, min(left, right - width))
+                        strips["life"] = (top, bottom, left, right)
+                        if life_pair and life_pair[0] * 10 < maximum:
+                            crop = union_frame[top:bottom, left:right, :3]
+                            ink = _resource_glyph_ink(crop)
+                            if _life_read_too_short(life_pair, ink, layout["scale"][1]):
+                                glyph_boxes.pop("life", None)
+                                readings["life"] = recover_low_life(crop, ink, maximum)
                     calibrated_strips.update(strips)
                     verified_number_rows.update(numbered_rows)
                     now_cal = time.monotonic()
@@ -1588,6 +1611,14 @@ class CaptureWorker:
                     accepted = 0
                     for name, final_pair, prev_max, corroborated in readings:
                         pending_resource_reads.discard(name)
+                        if name == "life":
+                            # A failed read would otherwise keep displaying the last low value.
+                            current, maximum = final_pair or (self.stats[name].cur, prev_max)
+                            if maximum and current is not None and current * 10 < maximum:
+                                crop, ink = scan_images[name]
+                                if _life_read_too_short((current, maximum), ink, layout["scale"][1]):
+                                    final_pair = recover_low_life(crop, ink, maximum)
+                                    corroborated = False
                         if final_pair is not None and self.stats[name].feed(
                             final_pair, now, corroborated=corroborated,
                             confirmed_maximum=name in confirmed_changes, is_life=name == "life",
