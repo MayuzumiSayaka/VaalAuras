@@ -1,4 +1,4 @@
-[Buff] (350)
+[Buff] (351)
 Acceleration_Shrine
 Agility
 Alchemists_Boon
@@ -256,6 +256,7 @@ Ruby_Charm
 Runefathers_Boast
 Sacrifice
 Sand_Blink
+Sandblast
 Sands_of_Time
 Sanguine_Revelry
 Sapphire_Charm
@@ -526,7 +527,7 @@ Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Duration] (86)
+[Duration] (87)
 Ancestral_Cry
 Apocalypse
 Arbiters_Reach
@@ -585,6 +586,7 @@ Rain_of_Blades
 Ravenous_Swarm
 Refutation
 Ritual_Sacrifice
+Sandblast
 Savage_Fury
 Scapegoat
 Scavenged_Plating
@@ -614,7 +616,7 @@ Walking_Calamity
 War_Banner
 Withering_Presence
 
-[AoE] (70)
+[AoE] (71)
 Ancestral_Cry
 Apocalypse
 Arcane_Parry
@@ -667,6 +669,7 @@ Power_Leylines
 Queens_Procession
 Radiance
 Rain_of_Blades
+Sandblast
 Seething_Metal
 Serpent_Bearer
 Shadow_Illusion
@@ -1000,7 +1003,7 @@ Triskelion_Cascade
 Unleash
 Vaal_Standard
 
-[Attack] (34)
+[Attack] (35)
 Ancestral_Cry
 Arcane_Parry
 Archon_of_Chayula
@@ -1023,6 +1026,7 @@ Maraketh_Standard
 Poison_Spores
 Queens_Procession
 Rain_of_Blades
+Sandblast
 Seething_Metal
 Shadow_Illusion
 Shock_and_Awe
@@ -1099,7 +1103,7 @@ Trinity
 Unbound_Avatar
 Walking_Calamity
 
-[Physical] (31)
+[Physical] (32)
 Arcane_Parry
 Archon_of_Chayula
 Azmerian_Swarms
@@ -1120,6 +1124,7 @@ Plague_Bearer
 Poison_Spores
 Queens_Procession
 Ravenous_Swarm
+Sandblast
 Scavenged_Plating
 Serpent_Bearer
 Shard_Scavenger
@@ -1188,7 +1193,7 @@ Sacrifice
 Soul_Offering
 Verisium_Manifestations
 
-[Conditional] (16)
+[Conditional] (17)
 Ancestral_Cry
 Apocalypse
 Archon_of_Chayula
@@ -1200,6 +1205,7 @@ Echoing_Strikes
 Eclipse
 Mantra_of_Destruction
 Pinnacle_of_Power
+Sandblast
 Shock_and_Awe
 Slicing_Winds
 Unbound_Avatar
@@ -1258,11 +1264,12 @@ Feral_Invocation
 Reapers_Invocation
 Spellslinger
 
-[Melee] (7)
+[Melee] (8)
 Ancestral_Cry
 Arcane_Parry
 Karui_Standard
 Magma_Barrier
+Sandblast
 Staggering_Palm
 Temper_Weapon
 Wind_Dancer
@@ -1318,10 +1325,11 @@ Mana_Battery
 Mana_Tempest
 Storm_Caster
 
-[Sustained] (4)
+[Sustained] (5)
 Arctic_Armour
 Briarpatch
 Galvanic_Field
+Sandblast
 Storm_Caster
 
 [Warcry] (5)
@@ -1386,7 +1394,8 @@ Galvanic_Field
 Ancestral_Cry
 Karui_Standard
 
-[Strike] (1)
+[Strike] (2)
+Sandblast
 Staggering_Palm
 
 [Wind] (1)
@@ -1395,8 +1404,9 @@ Staggering_Palm
 [Trap] (1)
 Contingency_Plan
 
-[Sword] (4)
+[Sword] (5)
 Echoing_Strikes
+Sandblast
 Seething_Metal
 Shock_and_Awe
 Slicing_Winds
