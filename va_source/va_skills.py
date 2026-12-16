@@ -8,7 +8,7 @@ import sys
 import time
 from collections import deque
 from functools import lru_cache
-from itertools import accumulate
+from itertools import accumulate, product
 from statistics import median
 from typing import NamedTuple
 
@@ -215,7 +215,7 @@ def _glory_faint_ridge(pix_bgr, out_bgr, in_bgr):
     # A lit edge can blend into its outer halo while remaining distinct from the icon.
     b, g, r = np.moveaxis(pix_bgr.astype(np.int16), -1, 0)
     return (
-        (r >= 95) & (g >= 90) & (r - g <= 24) & (g - r <= 30) & (g - b >= 25)
+        (r >= 78) & (g >= 74) & (r - g <= 24) & (g - r <= 30) & (g - b >= 25)
         & (g - in_bgr[..., 1] >= 28) & (r - in_bgr[..., 2] >= 35)
         & (g - out_bgr[..., 1] >= -12) & (r - out_bgr[..., 2] >= -30)
     )
@@ -805,7 +805,13 @@ class _SkillGloryTracker:
             # Bridge the bottom keybind badge even for wide bindings (e.g. RMB, SPACE, CTRL+R).
             in_keycap = (36.5 <= angs[i] <= 63.5) and (j < n) and (angs[j] <= 65.5)
             resume_ok = j < n and int(lit[j:min(n, j + 5)].sum()) >= 2
-            if resume_ok and (gap_len <= max_gap or in_keycap):
+            # A faded stretch can disappear entirely. Only cross it if a solid yellow run resumes.
+            bridge = gap_len <= max_gap or in_keycap
+            if resume_ok and not bridge and gap_len <= round(n * 0.10):
+                run = max(4, round(n * 0.04))
+                tail = crop[ys[j:j + run], xs[j:j + run]]
+                bridge = len(tail) == run and _glory_bright_yellow(tail, small=small).all()
+            if resume_ok and bridge:
                 i = j
             else:
                 break
@@ -1480,11 +1486,10 @@ class _SkillCatalog:
             if any(dimmed_scores[index] <= 0.20 and _skill_name_key(self._template_names[index]) in _GLORY_SKILLS
                    for index in ranked[:3]):
                 # The bronze frame can drown out a faint icon. Refine the crop inside it.
-                inset = round(edge * 0.10)
                 fine_shifts = range(-delta - 1, delta + 2)
                 fine_grids = []
-                for dy in fine_shifts:
-                    for dx in fine_shifts:
+                for inset in (round(edge * 0.05), round(edge * 0.10)):
+                    for dx, dy in product(fine_shifts, repeat=2):
                         left, top, right, bottom = _clamp_box(
                             (x0 + inset + dx, y0 + inset + dy, x1 - inset + dx, y1 - inset + dy), width, height,
                         )
