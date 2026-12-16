@@ -645,7 +645,10 @@ def _read_hud_labels(ocr, rgb):
         digit = re.search(r"\d", text)
         prefix = text[:digit.start()] if digit else text
         words = re.sub(r"[^a-z]", "", prefix.lower().replace("&", "and"))
-        if not words or confidence < 0.35:
+        # The skull can obscure the start of Corrupted Blood or split it into boxes.
+        if "blood" in text.lower().replace("0", "o") or words == "corrupted":
+            words = "corruptedblood"
+        elif not words or confidence < 0.35:
             continue
         if (digit and words in _HUD_LABEL_KEYS and confidence >= 0.44
                 and _explicit_resource_pair(text[digit.start():]) is not None):
@@ -664,13 +667,19 @@ def _read_hud_labels(ocr, rgb):
             lines.append((y, height, [part]))
     labels = []
     for y, height, parts in lines:
-        name = _HUD_LABEL_KEYS.get("".join(word for _, word, _ in sorted(parts)))
+        name = ("corrupted blood" if any(word == "corruptedblood" for _, word, _ in parts)
+                else _HUD_LABEL_KEYS.get("".join(word for _, word, _ in sorted(parts))))
         if name:
             right = max(right for _, _, right in parts)
             number = min((item for item in numbers if item[1] >= right and abs(item[0] - y) <= max(4, height * 0.35)),
                          key=lambda item: (abs(item[0] - y), -item[3]), default=None)
             labels.append(_HudLabel(name, y, height, right, number[2] if number else None))
     return labels
+
+
+def _is_corrupted_blood_row(labels, y):
+    return any(label.name == "corrupted blood" and abs(label.y - y) <= max(4, label.height * 0.65)
+               for label in labels)
 
 
 def _expected_hud_resources(side, labels):
@@ -776,6 +785,8 @@ def _read_labeled_resource(ocr, bgr, label, labels, column_right, prev_max, *, s
     strip_right = min(right, math.ceil(glyph_box[2] + label.height * 0.20))
     if label.name == "life":
         strip_left = max(left, min(strip_left, strip_right - _life_strip_width(maximum, scale)))
+        if label.number_box:
+            strip_right = min(width, max(strip_right, math.ceil(label.number_box[2])))
     if bottom <= top or strip_right - strip_left < 8:
         return None, None, None
     return pair, (top, bottom, strip_left, strip_right), glyph_box
@@ -821,9 +832,16 @@ def _life_digit_span(ink, scale):
     return left, right, center
 
 
+def _clipped_life_maximum(current, maximum):
+    # Allow one extra digit for overflow, but reject reads like 2,586/2.
+    return len(str(current)) > len(str(maximum)) + 1
+
+
 def _life_read_mismatch(pair, span, scale):
     """A plausible total width can still put the slash between the wrong digits."""
     current, maximum = pair
+    if _clipped_life_maximum(current, maximum):
+        return True
     left, right, center = span
     widths = _RESOURCE_GLYPH_ADVANCE_1080P
     before = sum(widths[ch] for ch in f"{current:,}") + widths["/"] / 2
@@ -1017,7 +1035,7 @@ def _read_life_digits(bgr, scale):
         else:
             text = "".join(chars)
             pair = _explicit_resource_pair(text)
-            if pair and pair[1] and text == f"{pair[0]:,}/{pair[1]:,}":
+            if pair and pair[1] and not _clipped_life_maximum(*pair) and text == f"{pair[0]:,}/{pair[1]:,}":
                 return pair
     return None
 
@@ -1735,6 +1753,8 @@ def _calibrate_side_strips(ocr, rgb_np, side, rel_zone, union_size, anchor_memor
             xs = [float(p[0]) for p in bbox]
             ys = [float(p[1]) for p in bbox]
             x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+            if _is_corrupted_blood_row(labels, (y0 + y1) / 2):
+                continue
             fg_s = _score_box_foreground(white_core, halo_contrast, x0, y0, x1, y1)
             raw_items.append({
                 "x0": x0, "x1": x1, "y0": y0, "y1": y1,

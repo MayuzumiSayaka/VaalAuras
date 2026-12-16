@@ -1310,6 +1310,9 @@ class CaptureWorker:
                         mid = (top + bottom) // 2
                         top = max(ry0, min(top, mid - round(10 * scale)))
                         bottom = min(ry1, max(bottom, mid + round(10 * scale)))
+                        for label in labels:
+                            if label.name == "corrupted blood" and ry0 + label.y < mid:
+                                top = max(top, round((ry0 + label.y + mid) / 2))
                         strips["life"] = (top, bottom, left, right)
                         crop = union_frame[top:bottom, left:right, :3]
                         digits = _read_life_digits(crop, scale)
