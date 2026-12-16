@@ -800,17 +800,22 @@ def _resource_glyph_ink(bgr):
     return core.astype(np.uint8) + stroke
 
 
-def _life_read_too_short(pair, ink, scale):
-    """Detect a suffix such as 71/2,527 when the visible row says 3,771/2,527."""
+def _life_digit_span(ink, scale):
+    """Find the number cluster, including the thin strokes before a thousands comma."""
+    columns = np.flatnonzero(np.count_nonzero(ink, axis=0) >= max(2, round(2 * scale)))
+    if not len(columns):
+        return 0, 0
+    gaps = np.flatnonzero(np.diff(columns) > 10 * scale)
+    groups = np.split(columns, gaps + 1) if len(gaps) else (columns,)
+    digits = max(groups, key=len)
+    return int(digits[0]), int(digits[-1]) + 1
+
+
+def _life_read_too_short(pair, span, scale):
+    """Reject suffixes like 455/2,533 when the HUD shows 3,455/2,533."""
     current, maximum = pair
     expected = sum(_RESOURCE_GLYPH_ADVANCE_1080P[ch] for ch in f"{current:,}/{maximum:,}")
-    columns = np.flatnonzero(np.count_nonzero(ink == 2, axis=0) >= max(2, round(2 * scale)))
-    if not len(columns):
-        return False
-    # Ignore separate text to the left and allow for glyph rounding at HUD scale.
-    gaps = np.flatnonzero(np.diff(columns) > 11 * scale)
-    start = columns[gaps[-1] + 1] if len(gaps) else columns[0]
-    return bool(columns[-1] - start + 1 > (expected + 6) * scale)
+    return span[1] - span[0] > (expected + 4) * scale
 
 
 def _resource_glyphs_match(ink, previous):
@@ -934,7 +939,7 @@ def _resource_glyph_bank(scale_key):
     return templates, h_s, w_max, k_core_2d, k_ring_2d
 
 
-def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None):
+def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None, min_width=0):
     """Match resource digits using white strokes and dark outlines.
 
     Return (pair, avg_score, min_score, min_margin, glyph_box, next_hint) or _NATIVE_NO_READ.
@@ -1296,7 +1301,7 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None):
         for cur, cur_t, c_avg, c_min, c_surp, c_m, lx, c_pl in lefts:
             cur_digits_len = len(cur_t.replace(",", ""))
             for mx, mx_t, m_avg, m_min, m_surp, m_m, rx, m_pl in rights:
-                if not _valid_resource_pair(cur, mx):
+                if rx - lx < min_width or not _valid_resource_pair(cur, mx):
                     continue
                 n_pl = len(c_pl) + 1 + len(m_pl)
                 avg_all = (c_avg * len(c_pl) + sl_s + m_avg * len(m_pl)) / n_pl

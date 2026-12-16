@@ -71,6 +71,7 @@ from va_resources import (
     _conflicting_resource_rows,
     _easyocr_resource_pair,
     _explicit_resource_pair,
+    _life_digit_span,
     _life_read_too_short,
     _life_strip_width,
     _open_ocr_reader,
@@ -1110,18 +1111,24 @@ class CaptureWorker:
                 def missing_row_ink(frame, side):
                     return missing_row_probe(frame, side)[0]
 
-                def recover_low_life(crop, ink, maximum):
-                    # Check the whole row without the remembered mask or slash hint.
+                def recover_full_life(crop, span, maximum):
+                    # Exclude nearby labels and require the decoder to cover the visible digits.
                     scale = layout["scale"][1]
-                    pair, *_ = _read_native_resource_pair(crop, scale=scale, prev_max=maximum)
-                    if pair and pair[1] == maximum and not _life_read_too_short(pair, ink, scale):
+                    left, right = span
+                    pad = math.ceil(4 * scale)
+                    crop = crop[:, max(0, left - pad):right + pad]
+                    pair, *_ = _read_native_resource_pair(
+                        crop, scale=scale, prev_max=maximum, min_width=right - left - pad,
+                    )
+                    if pair and pair[1] == maximum and not _life_read_too_short(pair, span, scale):
                         return pair
                     with (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
-                        pair = _recognize_isolated_resources(
-                            ocr, {"life": crop}, projection="bright", gpu_reader=gpu_crnn,
-                        ).get("life")
-                    if pair and pair[1] == maximum and not _life_read_too_short(pair, ink, scale):
-                        return pair
+                        for projection in ("bright", "neutral"):
+                            pair = _recognize_isolated_resources(
+                                ocr, {"life": crop}, projection=projection, gpu_reader=gpu_crnn,
+                            ).get("life")
+                            if pair and pair[1] == maximum and not _life_read_too_short(pair, span, scale):
+                                return pair
                     return None
 
                 def run_side_calibration(union_frame, side, keep_on_empty=False, force_reset=False,
@@ -1299,12 +1306,12 @@ class CaptureWorker:
                         width = _life_strip_width(maximum, layout["scale"][1])
                         left = max(rx0, min(left, right - width))
                         strips["life"] = (top, bottom, left, right)
-                        if life_pair and life_pair[0] * 10 < maximum:
+                        if life_pair:
                             crop = union_frame[top:bottom, left:right, :3]
-                            ink = _resource_glyph_ink(crop)
-                            if _life_read_too_short(life_pair, ink, layout["scale"][1]):
+                            span = _life_digit_span(_resource_glyph_ink(crop), layout["scale"][1])
+                            if _life_read_too_short(life_pair, span, layout["scale"][1]):
                                 glyph_boxes.pop("life", None)
-                                readings["life"] = recover_low_life(crop, ink, maximum)
+                                readings["life"] = recover_full_life(crop, span, maximum)
                     calibrated_strips.update(strips)
                     verified_number_rows.update(numbered_rows)
                     now_cal = time.monotonic()
@@ -1612,12 +1619,13 @@ class CaptureWorker:
                     for name, final_pair, prev_max, corroborated in readings:
                         pending_resource_reads.discard(name)
                         if name == "life":
-                            # A failed read would otherwise keep displaying the last low value.
+                            # Check every candidate, including repeated reads of the same suffix.
                             current, maximum = final_pair or (self.stats[name].cur, prev_max)
-                            if maximum and current is not None and current * 10 < maximum:
+                            if maximum and current is not None:
                                 crop, ink = scan_images[name]
-                                if _life_read_too_short((current, maximum), ink, layout["scale"][1]):
-                                    final_pair = recover_low_life(crop, ink, maximum)
+                                span = _life_digit_span(ink, layout["scale"][1])
+                                if _life_read_too_short((current, maximum), span, layout["scale"][1]):
+                                    final_pair = recover_full_life(crop, span, maximum)
                                     corroborated = False
                         if final_pair is not None and self.stats[name].feed(
                             final_pair, now, corroborated=corroborated,
@@ -1642,7 +1650,15 @@ class CaptureWorker:
                         else:
                             outcome = "no_valid_pair"
                             parse_fail_counts[name] = parse_fail_counts.get(name, 0) + 1
-                            self.stats[name].touch(now)
+                            if name == "life" and parse_fail_counts[name] == 3:
+                                self.stats[name].reset()
+                                sound_resource_readings[name] = (None, None)
+                                accepted_strips.pop(name, None)
+                                native_slash_hints.pop(name, None)
+                                native_read_cache.pop(name, None)
+                                self._bump_stats_version()
+                            else:
+                                self.stats[name].touch(now)
                         if perf_mon is not None:
                             diag = resource_diagnostics.setdefault(name, {})
                             diag[outcome] = diag.get(outcome, 0) + 1
@@ -2554,13 +2570,12 @@ class CaptureWorker:
                             since_scan = now - last_strip_scan.get(name, 0.0)
                             scan_due = resuming_hud or since_scan >= interval
                             crop = checker.resource_crop(i)
-                            # Recheck very low life without the cached slash position, even on a static HUD.
-                            if name == "life" and scan_due and name in accepted_strips:
-                                life = self.stats[name]
-                                if life.max and life.cur * 10 < life.max and now - accepted_strips[name][2] >= 1.0:
-                                    accepted_strips.pop(name)
-                                    native_slash_hints.pop(name, None)
-                                    native_read_cache.pop(name, None)
+                            # Periodically verify Life from scratch, even on a static HUD.
+                            if (name == "life" and scan_due and name in accepted_strips
+                                    and now - accepted_strips[name][2] >= 1.0):
+                                accepted_strips.pop(name)
+                                native_slash_hints.pop(name, None)
+                                native_read_cache.pop(name, None)
                             ink, reused = _resource_scan_ink(
                                 crop, accepted_strips.get(name), last_scanned_ink.get(name), now,
                                 changed=strip_changed_flags[i], due=scan_due, failed=bool(failures),
