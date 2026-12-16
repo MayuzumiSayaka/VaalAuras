@@ -908,6 +908,26 @@ class _SkillGloryTracker:
 
         if pct is None:
             pct = self._measure_percent(crop, self.rect)
+        # A square inferred from three edges can miss the 1px left track after 62%.
+        # Require a yellow ridge rising from the corner before moving the edge.
+        if self.quality >= 3 and 60 <= pct <= 64:
+            x0, y0, x1, y1 = self.rect
+            side = min(x1 - x0, y1 - y0)
+            if side < 48:
+                end = y1 - max(1, round(side * 0.065)) + 1
+                band = bgr[end - 5:end]
+                for x in (x0 - 1, x0 + 1):
+                    if not 0 < x < bgr.shape[1] - 1:
+                        continue
+                    edge, outer, inner = band[:, x], band[:, x - 1], band[:, x + 1]
+                    ridge = _glory_bright_yellow(edge, small=side < 34) & (outer[:, 1] <= 90)
+                    ridge |= _glory_faint_ridge(edge, outer, inner)
+                    if ridge.sum() >= 4:
+                        corrected = (x, y0, x1, y1)
+                        progress = self._measure_percent(crop, corrected)
+                        if progress > pct:
+                            self.rect, pct = corrected, progress
+                            break
         # Self-healing guard: if a locked rect reads 0% while strong yellow border pixels exist
         # elsewhere in the crop (e.g. HUD shifted or transient bad lock), unlock and re-localize.
         if self.quality >= 3 and pct == 0:
