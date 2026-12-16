@@ -172,6 +172,7 @@ WARCRY_SKILLS = (
     "Ferocious Roar",
     "Fortifying Cry",
     "Infernal Cry",
+    "Intimidate",
     "Lunar Blessing",
     "Seismic Cry",
     "Skeletal Brute",

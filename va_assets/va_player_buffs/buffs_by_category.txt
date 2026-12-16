@@ -351,7 +351,7 @@ Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Persistent] (174)
+[Persistent] (175)
 Alchemists_Boon
 Align_Fate
 Arbiters_Reach
@@ -423,6 +423,7 @@ Fulmination
 Future_Past
 Gelid_Palm
 Ghost_Dance
+Grim_Bargain
 Grim_Feast
 Harbinger_of_Madness
 Healing_Runes
@@ -527,7 +528,7 @@ Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Duration] (87)
+[Duration] (81)
 Ancestral_Cry
 Apocalypse
 Arbiters_Reach
@@ -536,7 +537,6 @@ Archon_of_Chayula
 Arctic_Howl
 Azmerian_Swarms
 Barkskin
-Barrage
 Bastion_of_Light
 Blessing_of_Lunaris
 Blood_Boil
@@ -550,7 +550,6 @@ Convalescence
 Defiance_Banner
 Dread_Banner
 Elemental_Conflux
-Emergency_Reload
 Empower_Medallion
 Encase_in_Jade
 Feasting_Blade
@@ -558,8 +557,8 @@ Freezing_Mark
 Frostflame
 Future_Past
 Galvanic_Field
-Herald_of_Ash
 Hollow_Focus
+Hollow_Shell
 Holyflame_Link
 Ice_Bite_I
 Ice_Bite_II
@@ -567,11 +566,9 @@ Ice_Tipped_Arrows
 Jagged_Edge
 Kalguuran_Standard
 Karui_Standard
-Leylines
 Lingering_Illusion
 Lunar_Blessing
 Malice
-Mantra_of_Destruction
 Maraketh_Standard
 Midnight_Zenith
 Mirage_Archer
@@ -605,9 +602,7 @@ The_Stars_Answer
 Toxic_Domain
 Toxic_Pustules
 Trail_of_Caltrops
-Triskelion_Cascade
 Unbound_Avatar
-Unleash
 Vaal_Standard
 Verisium_Manifestations
 Void_Illusion
@@ -960,7 +955,7 @@ The_Stars_Answer
 Trinity
 Unbound_Avatar
 
-[Spell] (41)
+[Spell] (42)
 Apocalypse
 Arctic_Armour
 Arctic_Tomb
@@ -986,6 +981,7 @@ Holyflame_Link
 Ice_Tipped_Arrows
 Mana_Battery
 Mana_Tempest
+Mantra_of_Destruction
 Pinnacle_of_Power
 Refutation
 Sand_Blink
@@ -1003,7 +999,7 @@ Triskelion_Cascade
 Unleash
 Vaal_Standard
 
-[Attack] (35)
+[Attack] (36)
 Ancestral_Cry
 Arcane_Parry
 Archon_of_Chayula
@@ -1011,6 +1007,7 @@ Charged_Staff
 Chargedflame
 Crackling_Palm
 Gelid_Palm
+Herald_of_Ash
 Herald_of_Blood
 Herald_of_Chayula
 Herald_of_Ice
@@ -1264,7 +1261,7 @@ Feral_Invocation
 Reapers_Invocation
 Spellslinger
 
-[Melee] (8)
+[Melee] (7)
 Ancestral_Cry
 Arcane_Parry
 Karui_Standard
@@ -1272,7 +1269,6 @@ Magma_Barrier
 Sandblast
 Staggering_Palm
 Temper_Weapon
-Wind_Dancer
 
 [Shapeshift] (5)
 Arctic_Howl
@@ -1325,7 +1321,8 @@ Mana_Battery
 Mana_Tempest
 Storm_Caster
 
-[Sustained] (5)
+[Sustained] (6)
+Archon_of_Chayula
 Arctic_Armour
 Briarpatch
 Galvanic_Field
@@ -1413,3 +1410,12 @@ Slicing_Winds
 
 [Link] (1)
 Holyflame_Link
+
+[Bone] (1)
+Bone_Offering
+
+[Fragment] (1)
+Ice_Tipped_Arrows
+
+[Undead] (1)
+Raging_Spirits
