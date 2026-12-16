@@ -236,7 +236,7 @@ def _glory_track_lit(pix_bgr, out_bgr, in_bgr, *, small=False):
         & (np.maximum(r - b, g - b) >= 8)
         & ((g - b >= 2) | (r - b >= 9))
         & (r - b >= -24)
-        & (r - g <= 36)
+        & ((r - g <= 36) | ((r - g <= 44) & (g - og >= 90)))
         & (g - r <= 64)
         & ((g >= (135 if small else 158)) | (g - og >= 18))
         & ~((b >= 205) & (g - b < 16) & (r - b < 22))
@@ -277,7 +277,12 @@ def _glory_track_lit(pix_bgr, out_bgr, in_bgr, *, small=False):
         & (g - og >= (18 if small else 28))
         & (g - ig >= (10 if small else 18))
     )
-    return bright | bleed | dim | _glory_faint_ridge(pix_bgr, out_bgr, in_bgr)
+    # A subpixel rim can light both columns while the artwork inside is brighter still.
+    split = (
+        (g >= 82) & (g - b >= 18) & (r - g <= 28) & (g - r <= 32)
+        & (og >= 52) & (og - out_bgr[:, 0] >= 16) & (g - og >= -12)
+    )
+    return bright | bleed | dim | split | _glory_faint_ridge(pix_bgr, out_bgr, in_bgr)
 
 
 def _build_glory_perimeter(x0, y0, x1, y1):
@@ -389,7 +394,7 @@ def _detect_glory_yellow_edges(crop, nom_box, *, expected_side=None):
     min_top = max(3, round(ref_s * 0.08))
     min_sep = max(2, step + 1)
 
-    def project_edges(ym, ridge, max_out_g=255):
+    def project_edges(ym, ridge, max_out_g, top_threshold=min_top):
         in_drop = 10 if small else 15
         if yt1 >= yt0:
             g_t = g[yt0:yt1 + 1, sx0:sx1]
@@ -432,22 +437,24 @@ def _detect_glory_yellow_edges(crop, nom_box, *, expected_side=None):
         else:
             rgt_m = np.empty((0, 0), dtype=bool)
         return (
-            _top_edge_peaks(top_m.sum(axis=1), yt0, min_top, min_sep=min_sep),
+            _top_edge_peaks(top_m.sum(axis=1), yt0, top_threshold, min_sep=min_sep),
             _top_edge_peaks(rgt_m.sum(axis=0), xr0, min_edge, min_sep=min_sep),
             _top_edge_peaks(bot_m.sum(axis=1), yb0, min_edge, min_sep=min_sep),
             _top_edge_peaks(lft_m.sum(axis=0), xl0, min_edge, min_sep=min_sep),
         )
 
     # First search strictly for bright yellow border edges (100% immune to bronze stone bezels).
-    tops, rgts, bots, lfts = project_edges(_glory_bright_yellow(crop[:, :, :3], small=small), 28 if small else 45, 90)
+    tops, rgts, bots, lfts = project_edges(_glory_bright_yellow(crop[:, :, :3], small=small), 28 if small else 45, 90,
+                                          top_threshold=max(2, round(ref_s * 0.05)))
     if not tops and not rgts and not bots and not lfts:
         # Fallback for starting cold on a dimmed (uncastable/weapon-swapped) Glory border over a dark groove.
         tops, rgts, bots, lfts = project_edges(_glory_dim_yellow(crop[:, :, :3], small=small), 24 if small else 35, 55)
     if tops and not rgts and xr1 >= xr0:
-        band = crop[sy0:sy1, :, :3]
+        # A partial right edge begins just below the top corner. Ignore artwork farther down.
+        band = crop[tops[0] + step:tops[0] + ref_s // 2, :, :3]
         faint = _glory_faint_ridge(band[:, xr0:xr1 + 1], band[:, xr0 + step:xr1 + 1 + step],
                                   band[:, xr0 - step:xr1 + 1 - step])
-        rgts = _top_edge_peaks(faint.sum(axis=0), xr0, min_edge, min_sep=min_sep)
+        rgts = _top_edge_peaks(faint.sum(axis=0), xr0, max(4, min_edge // 2), min_sep=min_sep)
     return tops, rgts, bots, lfts
 
 
@@ -640,12 +647,23 @@ def _localize_glory_border(crop, nom_box, *, expected_side=None):
 
     yt_lo, yt_hi = max(d2, ny0 - margin), min(h - lo_s - d2 - 1, ny0 + margin)
     xl_lo, xl_hi = max(d2, nx0 - margin), min(w - lo_s - d2 - 1, nx0 + margin)
+    size_weight = 4.0 if expected_side is not None else 0.15
+    center_weight = 0.25
+    # Before the arc reaches the left edge, its start at noon identifies the slot center.
+    # Reject a neighbouring skill's rim even when it has a stronger groove.
+    if tops and not lfts and expected_side is not None:
+        start = np.flatnonzero(_glory_bright_yellow(crop[tops[0]], small=ref_s < 34))
+        start = start[np.abs(2 * start - ncx) <= ref_s * 0.30]
+        if start.size:
+            ncx = 2 * int(start[0]) - step
+            ncy = 2 * tops[0] + ref_s
+            size_weight, center_weight = 24.0, 10.0
+            rgts = [r for r in rgts if abs(2 * r - ncx - ref_s) <= ref_s * 0.25]
     use_yellow_pair = bool(tops and rgts)
     top_set = set(tops)
     rgt_set = set(rgts)
     t_cands = tops if use_yellow_pair else list(range(yt_lo, yt_hi + 1))
     s_cands = list(range(lo_s, hi_s + 1))
-    size_weight = 4.0 if expected_side is not None else 0.15
 
     best_score = -1e9
     best_rect = (max(1, nx0), max(1, ny0), min(w - 2, nx1), min(h - 2, ny1))
@@ -672,14 +690,14 @@ def _localize_glory_border(crop, nom_box, *, expected_side=None):
             ys_arr = np.arange(yt_lo, y_hi + 1, dtype=np.int32)
             y_scores = (
                 top_eff[ys_arr] + bot_s[ys_arr + side]
-                - 0.25 * np.abs((2 * ys_arr + side) - ncy)
+                - center_weight * np.abs((2 * ys_arr + side) - ncy)
                 - size_weight * abs(side - ref_s)
             )
             by_idx = int(np.argmax(y_scores))
             xs_arr = np.arange(xl_lo, x_hi + 1, dtype=np.int32)
             x_scores = (
                 lft_s[xs_arr] + rgt_eff[xs_arr + side]
-                - 0.25 * np.abs((2 * xs_arr + side) - ncx)
+                - center_weight * np.abs((2 * xs_arr + side) - ncx)
             )
             bx_idx = int(np.argmax(x_scores))
             score = float(y_scores[by_idx]) + float(x_scores[bx_idx])
@@ -855,7 +873,7 @@ class _SkillGloryTracker:
                 bm = _glory_bright_yellow(band, small=small)
                 if ix1 > ix0 and iy1 > iy0:
                     bm[iy0 - oy0:iy1 - oy0, ix0 - ox0:ix1 - ox0] = False
-                min_px = max(4, round(ref_s * 0.15))
+                min_px = max(2, round(ref_s * 0.05))
                 bm_count = int(bm.sum())
                 if bm_count >= min_px:
                     if self.quality >= 2:
