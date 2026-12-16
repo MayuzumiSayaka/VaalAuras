@@ -1590,7 +1590,7 @@ class CaptureWorker:
                         pending_resource_reads.discard(name)
                         if final_pair is not None and self.stats[name].feed(
                             final_pair, now, corroborated=corroborated,
-                            confirmed_maximum=name in confirmed_changes,
+                            confirmed_maximum=name in confirmed_changes, is_life=name == "life",
                         ):
                             outcome = "accepted"
                             if name in RESOURCE_SOUND_STATS:
@@ -2587,6 +2587,16 @@ class CaptureWorker:
                                     if (navg >= 0.72 and nmin >= 0.60 and nmrg >= 0.05
                                             and not self.stats[name].needs_digit_confirmation(npair)):
                                         native_corroborated.add(name)
+                                    elif (name == "life" and prev_max == maximum
+                                          and self.stats[name].needs_current_confirmation(npair)
+                                          and (npair[0] > maximum) != (self.stats[name].cur > maximum)):
+                                        # Life can cross back before the next frame. Check the same digits now.
+                                        with (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
+                                            check = _recognize_isolated_resources(
+                                                ocr, {name: crop}, gpu_reader=gpu_crnn,
+                                            )
+                                        if check.get(name) == npair:
+                                            native_corroborated.add(name)
                                     continue
                                 verified = verified_maximums.get(name)
                                 if (verified and maximum == verified[0]

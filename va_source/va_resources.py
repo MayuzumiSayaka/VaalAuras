@@ -1859,7 +1859,7 @@ class Stat:
             or abs(current - self.cur) > max(2, math.ceil(maximum * 0.04))
         ))
 
-    def feed(self, reading, now=None, *, corroborated=False, confirmed_maximum=False):
+    def feed(self, reading, now=None, *, corroborated=False, confirmed_maximum=False, is_life=False):
         if reading is None:
             return False
         current, maximum = reading
@@ -1880,9 +1880,10 @@ class Stat:
                 if confirmed and not max_changed:
                     pending_current = pending[0]
                     # A regenerating resource may change on every frame, even below a digit boundary.
-                    # Two overflow readings can be far apart during rapid recovery.
+                    # After losing overflow, Life can already be recovering on the next frame.
+                    lost_overflow = is_life and max(current, pending_current) < maximum < self.cur
                     recovering = self.cur < maximum < min(current, pending_current)
-                    confirmed = current == pending_current or (
+                    confirmed = current == pending_current or lost_overflow or (
                         (pending_current - self.cur) * (current - self.cur) > 0
                         and (abs(current - pending_current) <= max(2, math.ceil(maximum * 0.04))
                              or (recovering and len(str(current)) == len(str(pending_current))))
