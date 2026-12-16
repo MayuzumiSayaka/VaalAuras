@@ -519,8 +519,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                     except (TypeError, ValueError, OverflowError):
                                         continue
                                     name = str(s.get("name", ""))
-                                    if _skill_name_key(name) == "kelari's judgment":
+                                    name_key = _skill_name_key(name)
+                                    if name_key == "kelari's judgment":
                                         name = "Kelari's Judgement"
+                                    elif name_key == "spirits of ngamahu":
+                                        name = "Spirit of Ngamahu"
                                     entry = {
                                         "id": str(s.get("id", "")),
                                         "key": str(s.get("key", "")),

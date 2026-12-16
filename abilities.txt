@@ -1,4 +1,3 @@
-[DNT]_Crushing_Earth
 Abyssal_Pact
 Acidic_Concoction
 Alchemist's_Boon
@@ -68,7 +67,6 @@ Cluster_Trap
 Coiling_Bolts
 Combat_Frenzy
 Comet
-Conceal
 Concussive_Trap
 Conductive_Runes
 Consecrate
@@ -168,7 +166,6 @@ Furious_Slam
 Fury_of_the_Mountain
 Future-Past
 Galvanic_Field
-Galvanic_Shards
 Gas_Arrow
 Gas_Grenade
 Gathering_Storm
@@ -242,7 +239,6 @@ Mantra_of_Destruction
 Maul
 Meditate
 Midnight_Zenith
-Mirage_Archer
 Mirage_Deadeye
 Mirror_of_Refraction
 Mist_Raven
@@ -315,7 +311,6 @@ Runic_Reprieve
 Runic_Tempering
 Ruzhan's_Fury
 Ruzhan's_Reckoning
-Ruzhan's_Trap
 Ruzhan,_the_Blazing_Sword
 Sacrifice
 Sand_Scour
@@ -332,7 +327,6 @@ Shattering_Palm
 Shattering_Spite
 Shield_Charge
 Shield_Wall
-Shockburst_Rounds
 Shockchain_Arrow
 Shockwave_Totem
 Shrapnel_Trap
@@ -368,7 +362,6 @@ Spearfield
 Spell_Totem
 Spellslinger
 Spiral_Volley
-Spiraling_Conspiracy
 Spirit_Vessel
 Staggering_Palm
 Stampede
@@ -417,7 +410,6 @@ Virtuous_Barrier
 Vivid_Stampede
 Void_Illusion
 Volatile_Dead
-Volatile_Shades
 Volcanic_Fissure
 Volcano
 Voltaic_Barrier
@@ -459,7 +451,6 @@ Infernal_Step
 Kalguuran_Standard
 Karui_Standard
 Keeper_of_the_Flame
-Knife_in_the_Dark
 Liberator's_Chariot
 Maraketh_Standard
 Molten_Forge
@@ -481,7 +472,7 @@ Mountain's_Wake
 Perfect_Squall
 Radiance
 Siege_of_Sands
-Spirits_of_Ngamahu
+Spirit_of_Ngamahu
 Tasalio's_Charge
 Tear_Through_Reality
 Thunderous_Impact

@@ -111,7 +111,9 @@ def _skill_artwork_values(icon):
 @lru_cache(maxsize=512)
 def _skill_name_key(name):
     key = " ".join(name.replace("_", " ").split()).casefold()
-    # Keep the saved cooldown sound key when displaying the updated spelling.
+    # Keep the saved cooldown sound keys and bundled icon names after spelling changes.
+    if key == "spirit of ngamahu":
+        return "spirits of ngamahu"
     return "kelari's judgment" if key == "kelari's judgement" else key
 
 
@@ -1099,6 +1101,7 @@ _SKILL_ICON_VARIANTS = {
 }
 
 _RENAMED_SKILLS = {
+    "[dnt] crushing earth": "crushing earth",
     "galvanic shards": "shockburst shards",
     "mirage archer": "projected mirage",
     "shockburst rounds": "galvanic rounds",
