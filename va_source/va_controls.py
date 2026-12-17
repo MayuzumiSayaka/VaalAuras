@@ -2347,7 +2347,7 @@ class SettingsControls:
         if name and name not in self._effect_catalog_icons[ui.kind]:
             note = "Automatic tracking requires a HUD icon."
         if not name:
-            note = f"No {group} match these filters." if ui.aliases else f"{group[:-1].title()} catalog unavailable."
+            note = f"No {ui.kind} match these filters." if ui.aliases else f"{ui.kind[:-1].title()} catalog unavailable."
         ui.rule_note.config(text=note)
         if note:
             ui.rule_note.pack(anchor="w")
@@ -2373,7 +2373,7 @@ class SettingsControls:
         color = ask_themed_color(
             self.root,
             initial_color=rule.get("glow", EFFECT_GLOW_COLORS[ui.kind]),
-            title=f"{group[:-1].title()} glow color",
+            title=f"{ui.kind[:-1].title()} glow color",
             theme=self._app_theme(),
             style_window=self._style_windows_title_bar,
         )
