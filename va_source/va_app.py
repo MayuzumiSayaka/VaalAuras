@@ -672,7 +672,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     elif key == "resource_globe_order":
                         if isinstance(value, list) and all(isinstance(name, str) for name in value):
                             names = set(value)
-                            if len(names) == len(value) and set(STAT_NAMES) - {"valour"} <= names <= set(STAT_NAMES):
+                            if len(names) == len(value) and set(STAT_NAMES) - {"valour", "corrupted blood"} <= names <= set(STAT_NAMES):
                                 settings[key] = value + [name for name in STAT_NAMES if name not in names]
                     elif key == "resource_globe_texture":
                         if value in RESOURCE_GLOBE_TEXTURES:
@@ -761,6 +761,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 if current == LEGACY_DEFAULT_SEARCH[side]:
                     settings["search_zones"][side] = list(SEARCH[side])
 
+        if tuple(settings["search_zones"]["left"]) == (38, 784, 220, 873):
+            settings["search_zones"]["left"] = list(SEARCH["left"])
+            self._settings_migrated = True
         if tuple(settings["search_zones"]["right"]) in ((1725, 784, 1885, 873), (1725, 784, 1920, 918)):
             settings["search_zones"]["right"] = list(SEARCH["right"])
             self._settings_migrated = True

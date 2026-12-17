@@ -677,9 +677,34 @@ def _read_hud_labels(ocr, rgb):
     return labels
 
 
-def _is_corrupted_blood_row(labels, y):
-    return any(label.name == "corrupted blood" and abs(label.y - y) <= max(4, label.height * 0.65)
-               for label in labels)
+def _left_hud_column(bgr, zone_left, scale, *, check_normal=True):
+    """Return the layout and row centers only for aligned, outlined HUD digits."""
+    # The last digits move from x204 to x248 at 1080p. A single bright patch
+    # or a third row (Ward) alone is insufficient evidence of a layout change.
+    for shifted, edge, required in ((True, 248, 3), (False, 204, 2)):
+        if not shifted and not check_normal:
+            break
+        left = round((edge - 15) * scale) - zone_left
+        right = round((edge + 4) * scale) - zone_left
+        if left < 0 or right > bgr.shape[1] or right <= left:
+            continue
+        if not shifted:
+            # Wider values also have digits at x204 while the column is shifted.
+            tail = bgr[:, right:round(252 * scale) - zone_left]
+            if tail.size and np.count_nonzero(_resource_glyph_ink(tail) == 2) >= 16 * scale:
+                continue
+        ink = _resource_glyph_ink(bgr[:, left:right])
+        active = (ink > 0).any(axis=1)
+        if active.sum() < required * 6 * scale:
+            continue
+        kernel = np.ones((2 * round(scale) + 1, 1), np.uint8)
+        active = cv2.morphologyEx(active[:, None].astype(np.uint8), cv2.MORPH_CLOSE, kernel).ravel()
+        limits = np.flatnonzero(np.diff(active, prepend=False, append=False))
+        centers = [(a + b) / 2 for a, b in limits.reshape(-1, 2)
+                   if 6 * scale <= b - a <= 19 * scale]
+        if len(centers) >= required and all(18 * scale <= gap <= 28 * scale for gap in np.diff(centers)):
+            return shifted, centers
+    return None
 
 
 def _expected_hud_resources(side, labels):
@@ -756,7 +781,7 @@ def _read_labeled_resource(ocr, bgr, label, labels, column_right, prev_max, *, s
         else:
             left = max(left, round(right - label.height * 5))
         crop_left, crop_right = left, right
-    if label.name == "life":
+    if label.name in SIDE_ORDER["left"]:
         left = max(0, round(label.right) + 1)
         crop_left = max(left, min(crop_left, crop_right - _life_strip_width(prev_max, scale)))
     sub_crop = bgr[top:bottom, crop_left:crop_right]
@@ -783,7 +808,7 @@ def _read_labeled_resource(ocr, bgr, label, labels, column_right, prev_max, *, s
     left_pad = max(label.height * 0.60, extra_digits * digit_width)
     strip_left = left if pair == (0, 0) else max(left, math.floor(glyph_box[0] - left_pad))
     strip_right = min(right, math.ceil(glyph_box[2] + label.height * 0.20))
-    if label.name == "life":
+    if label.name in ("life", "corrupted blood"):
         strip_left = max(left, min(strip_left, strip_right - _life_strip_width(maximum, scale)))
         if label.number_box:
             strip_right = min(width, max(strip_right, math.ceil(label.number_box[2])))
@@ -1753,8 +1778,6 @@ def _calibrate_side_strips(ocr, rgb_np, side, rel_zone, union_size, anchor_memor
             xs = [float(p[0]) for p in bbox]
             ys = [float(p[1]) for p in bbox]
             x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-            if _is_corrupted_blood_row(labels, (y0 + y1) / 2):
-                continue
             fg_s = _score_box_foreground(white_core, halo_contrast, x0, y0, x1, y1)
             raw_items.append({
                 "x0": x0, "x1": x1, "y0": y0, "y1": y1,

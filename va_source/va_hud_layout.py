@@ -239,6 +239,8 @@ def _hidden_live_bars(settings, values):
     if settings.get("resource_display") == "Globe":
         return ()
     hidden = ("valour",) if values.get("valour", (None, None))[1] in (None, 0) else ()
+    if settings["bar_visibility"].get("corrupted blood") and not values.get("corrupted blood", (None,))[0]:
+        hidden += ("corrupted blood",)
     if values["darkness"][1] in (None, 0):
         return (*hidden, "darkness")
     if settings["bar_visibility"]["darkness"] and values["rage"][1] in (None, 0):

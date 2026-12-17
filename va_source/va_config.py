@@ -27,7 +27,7 @@ LEGACY_DEFAULT_SEARCH = {
     "right": (1490, 690, 1896, 900),
 }
 SEARCH = {
-    "left": (38, 784, 220, 873),
+    "left": (0, 756, 270, 873),
     "right": (1650, 760, 1920, 918),
 }
 
@@ -61,8 +61,8 @@ DEFAULT_RESOURCE_ANCHORS = {
         "glyph_h": 13.5, "halo_score": 0.85, "hits": 0, "locked": False, "reference": True,
     },
 }
-STAT_NAMES = ("life", "shield", "ward", "mana", "spirit", "rage", "darkness", "valour")
-LABEL_REQUIRED_RESOURCES = frozenset(("darkness", "valour"))
+STAT_NAMES = ("life", "shield", "ward", "mana", "spirit", "rage", "darkness", "valour", "corrupted blood")
+LABEL_REQUIRED_RESOURCES = frozenset(("darkness", "valour", "corrupted blood"))
 RESOURCE_DISPLAY_MODES = ("Bars", "Globe")
 RESOURCE_GLOBE_TEXTURES = ("Bar textures", "Resource Flow")
 RESOURCE_GLOBE_SIZE_RANGE = (64, 320)
@@ -76,22 +76,22 @@ RESOURCE_CONDITIONAL_COLOR_KEYS = (
 )
 REQUIRED = ("life", "shield", "ward", "mana", "rage")
 SIDE_ORDER = {
-    "left": ("life", "shield", "ward"),
+    "left": ("corrupted blood", "life", "shield", "ward"),
     "right": ("mana", "spirit", "rage", "darkness", "valour"),
 }
 BAR_HEIGHTS = {
     "life": 25, "mana": 25,
-    "ward": 15, "shield": 15, "spirit": 15, "rage": 15, "darkness": 15, "valour": 15,
+    "ward": 15, "shield": 15, "spirit": 15, "rage": 15, "darkness": 15, "valour": 15, "corrupted blood": 15,
 }
 BAR_LABELS = {
     "life": "Life", "shield": "Shield", "ward": "Ward",
     "mana": "Mana", "spirit": "Spirit", "rage": "Rage", "darkness": "Darkness",
-    "valour": "Valour",
+    "valour": "Valour", "corrupted blood": "Corrupted Blood",
 }
 BAR_COLORS = {
     "life": "#ff0b00", "shield": "#65e9ff", "ward": "#74a9ff",
     "mana": "#0087ff", "spirit": "#92ff00", "rage": "#ff0000", "darkness": "#8952a7",
-    "valour": "#d6a94f",
+    "valour": "#d6a94f", "corrupted blood": "#bd1745",
 }
 
 BAR_W = 250
@@ -117,7 +117,7 @@ RESOURCE_MATERIALS = {
 }
 GLOBE_FLOW_MATERIALS = {"life": LIFE_GLOBE_TEXTURE, "mana": MANA_ENERGY_TEXTURE, **RESOURCE_MATERIALS}
 DEFAULT_FILL_TEXTURES = {
-    "life": "Currents", "mana": MANA_ENERGY_TEXTURE, "valour": "Solid", **RESOURCE_MATERIALS,
+    "life": "Currents", "mana": MANA_ENERGY_TEXTURE, "valour": "Solid", "corrupted blood": "Solid", **RESOURCE_MATERIALS,
 }
 FILL_TEXTURES = ("Solid", "Currents", "Filaments", "Nebula", MANA_ENERGY_TEXTURE, *RESOURCE_MATERIALS.values())
 BAR_STYLE = {"border": "Square", "font": "Segoe UI", "size": 0, "fixed_width": 0}
@@ -125,7 +125,7 @@ MIXED_VALUE = "Mixed"
 SAMPLE_VALUES = {
     "life": (1872, 2450), "shield": (386, 620), "ward": (98, 160),
     "mana": (347, 580), "spirit": (72, 100), "rage": (26, 40), "darkness": (820, 1100),
-    "valour": (28, 40),
+    "valour": (28, 40), "corrupted blood": (207, 3018),
 }
 
 DEFAULT_SKILL_REGIONS = {
@@ -418,10 +418,10 @@ DEFAULT_SETTINGS = {
     "monitor": 1,
     "search_zones": {key: list(value) for key, value in SEARCH.items()},
     "bar_visibility": {
-        "life": True, "shield": True, "ward": True,
+        "life": True, "shield": True, "ward": True, "corrupted blood": False,
         "mana": True, "rage": True, "spirit": True, "darkness": True, "valour": True,
     },
-    "bar_order_left": ["ward", "shield", "life"],
+    "bar_order_left": ["ward", "shield", "life", "corrupted blood"],
     "bar_order_right": ["rage", "darkness", "spirit", "mana", "valour"],
     "bar_styles": {
         name: dict(BAR_STYLE, height=BAR_HEIGHTS[name], text_format="Values",
@@ -471,7 +471,7 @@ DEFAULT_SETTINGS = {
         "spirit": BAR_COLORS["spirit"],
         "rage": BAR_COLORS["rage"], "rage_full": "#ffd165",
         "darkness": BAR_COLORS["darkness"], "darkness_full": "#ca87ff",
-        "valour": BAR_COLORS["valour"],
+        "valour": BAR_COLORS["valour"], "corrupted blood": BAR_COLORS["corrupted blood"],
         "flask_life": "#c83b35", "flask_mana": "#3868e8",
         "bg": "#17151c", "line": "#09080c", "early_glow": "#5000ff",
     },

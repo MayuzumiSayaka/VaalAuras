@@ -71,6 +71,8 @@ from va_resources import (
     _conflicting_resource_rows,
     _easyocr_resource_pair,
     _explicit_resource_pair,
+    _HudLabel,
+    _left_hud_column,
     _life_digit_span,
     _life_read_mismatch,
     _life_strip_width,
@@ -650,7 +652,8 @@ class CaptureWorker:
                         sx_l, sy_l = layout["scale"]
                         if use_spatial_mem:
                             strip_corridors = [
-                                self.anchor_memory.get_strip_corridor(n, box, (ux0, uy0), sx_l, sy_l)
+                                None if n in SIDE_ORDER["left"] and "corrupted blood" in side_labels.get("left", ())
+                                else self.anchor_memory.get_strip_corridor(n, box, (ux0, uy0), sx_l, sy_l)
                                 for n, box in strip_boxes
                             ]
                         else:
@@ -664,6 +667,9 @@ class CaptureWorker:
                                     *layout["gray_skill_boxes"],
                                 )
                             ]
+                            # Keep both left number columns in the live frame between calibrations.
+                            lx, ly, lr, lb = layout["rel_zones"]["left"]
+                            roi_boxes.append((ly, lb, lx, lr))
                             rx0 = min(b[2] for b in roi_boxes)
                             ry0 = min(b[0] for b in roi_boxes)
                             rx1 = max(b[3] for b in roi_boxes)
@@ -1133,7 +1139,7 @@ class CaptureWorker:
                     return None
 
                 def run_side_calibration(union_frame, side, keep_on_empty=False, force_reset=False,
-                                         force_stats=None, hint_pitch=None, required_labels=(), labels=None):
+                                         force_stats=None, hint_pitch=None, required_labels=(), labels=None, left_crop=None):
                     nonlocal last_verified_label_ink
                     ux0, uy0, ux1, uy1 = layout["union_box"]
                     union_size = (max(1, ux1 - ux0), max(1, uy1 - uy0))
@@ -1143,7 +1149,7 @@ class CaptureWorker:
                     visible_stats = {n for n in SIDE_ORDER[side] if self._tracks_resource(n, vis_map)}
                     use_prior = use_spatial_mem and not force_reset
 
-                    bgr_np = union_frame[ry0:ry1, rx0:rx1, :3]
+                    bgr_np = union_frame[ry0:ry1, rx0:rx1, :3] if left_crop is None else left_crop
                     rgb_np = np.ascontiguousarray(bgr_np[:, :, ::-1])
                     zone = layout["abs_zones"][side]
                     if labels is None:
@@ -1152,7 +1158,33 @@ class CaptureWorker:
                         else:
                             with default_cuda_stream():
                                 labels = _read_hud_labels(ocr, rgb_np)
+                    column = None
+                    if side == "left":
+                        scale = layout["scale"][1]
+                        column = _left_hud_column(bgr_np, zone[0], scale)
+                        if column is not None and column[0]:
+                            # The skull may hide the entire label. Reserve the row above Life.
+                            y = column[1][0]
+                            if not any(label.name == "corrupted blood" for label in labels):
+                                if any(label.name == "life" and label.y <= y + 12 * scale for label in labels):
+                                    if left_crop is not None:
+                                        return False
+                                else:
+                                    labels = [*labels, _HudLabel("corrupted blood", y, 16 * scale,
+                                                                 max(0, 144 * scale - zone[0]))]
+                        elif column is not None:
+                            labels = [label for label in labels if label.name != "corrupted blood"]
                     label_names = {label.name for label in labels}
+                    if side == "left":
+                        shifted = "corrupted blood" in label_names
+                        if shifted != ("corrupted blood" in side_labels.get("left", ())):
+                            keep_on_empty = False
+                            use_prior = False
+                        if shifted:
+                            use_prior = False
+                        if not shifted and self.stats["corrupted blood"].cur is not None:
+                            self.stats["corrupted blood"].reset()
+                            self._bump_stats_version()
                     wrong_rows = _conflicting_resource_rows(calibrated_strips, labels, ry0) if side == "right" else set()
                     if required_labels and label_names.isdisjoint(required_labels) and not wrong_rows:
                         probe_ink, probe_mid, has_pair = missing_row_probe(union_frame, side)
@@ -1188,6 +1220,8 @@ class CaptureWorker:
                             visible_stats=visible_stats, labels=labels,
                         )
                     column_right = max((box[2] - rx0 for box in glyph_boxes.values()), default=rx1 - rx0)
+                    if column is not None:
+                        column_right = round((248 if column[0] else 204) * layout["scale"][1]) - zone[0]
                     numbered_rows = set()
                     # A detected label and its number provide tighter bounds than the stroke projection.
                     for label in labels:
@@ -1314,7 +1348,7 @@ class CaptureWorker:
                             if label.name == "corrupted blood" and ry0 + label.y < mid:
                                 top = max(top, round((ry0 + label.y + mid) / 2))
                         strips["life"] = (top, bottom, left, right)
-                        crop = union_frame[top:bottom, left:right, :3]
+                        crop = bgr_np[top - ry0:bottom - ry0, left - rx0:right - rx0]
                         digits = _read_life_digits(crop, scale)
                         if digits is not None:
                             readings["life"] = digits
@@ -1335,7 +1369,7 @@ class CaptureWorker:
                         ok = self.stats[n].feed(pair, now_cal) if pair is not None else False
                         if ok and n in RESOURCE_SOUND_STATS:
                             sound_resource_readings[n] = pair
-                        if use_spatial_mem and n in glyph_boxes:
+                        if use_spatial_mem and n in glyph_boxes and "corrupted blood" not in label_names:
                             old = self.anchor_memory.get_zone_anchor(n, zone, sx_l, sy_l)
                             moved = old and any(label.name == n and abs(label.y - old["yc"]) > label.height / 2
                                                 for label in labels)
@@ -1900,7 +1934,8 @@ class CaptureWorker:
                             for side in ("left", "right"):
                                 side_has_any = any(n in calibrated_strips for n in SIDE_ORDER[side])
                                 labeled_names = side_labels.get(side, ())
-                                fast_retry = now < refresh_until and any(
+                                retry_left = side == "left" and "corrupted blood" in labeled_names
+                                fast_retry = (retry_left or now < refresh_until) and any(
                                     self._tracks_resource(name, vis_map) and name not in calibrated_strips
                                     and (not side_has_any or name in labeled_names or self.stats[name].max is not None)
                                     for name in SIDE_ORDER[side]
@@ -2254,6 +2289,18 @@ class CaptureWorker:
                             gray_candidate = gray
 
                         t_after_cap = time.perf_counter() if track_perf else 0.0
+                        lx, ly, lr, lb = layout["abs_zones"]["left"]
+                        gx, gy = lower_box[:2]
+                        left_crop = cpu_frame[ly - gy:lb - gy, lx - gx:lr - gx, :3]
+                        has_blood = "corrupted blood" in side_labels.get("left", ())
+                        column = _left_hud_column(left_crop, lx, layout["scale"][1], check_normal=has_blood)
+                        if column is not None and column[0] != has_blood:
+                            # Rebind before the old crops can publish truncated numbers from this frame.
+                            result = run_side_calibration(None, "left", force_reset=True, left_crop=left_crop)
+                            last_recal_attempt["left"] = now
+                            if result is not False:
+                                rebuild_checker()
+                                continue
                         strip_changed_flags, visual_cds = checker.check_frame(cpu_frame)
                         t_after_chk = time.perf_counter() if track_perf else 0.0
                         # Publish cooldowns before OCR and catalog scans delay the capture timestamp.
@@ -2629,13 +2676,13 @@ class CaptureWorker:
                             for i in changed_indices:
                                 name = strip_names[i]
                                 crop, ink = scan_images[name]
-                                if name == "life":
+                                if name in ("life", "corrupted blood"):
                                     digits = _read_life_digits(crop, hud_scale)
                                     if digits is not None:
                                         native_updates[name] = digits
                                         native_corroborated.add(name)
                                         verified_maximums.pop(name, None)
-                                        life_verified = True
+                                        life_verified |= name == "life"
                                         continue
                                 if not np.any(ink == 2):
                                     continue
