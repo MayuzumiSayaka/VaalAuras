@@ -2142,10 +2142,17 @@ class SettingsControls:
                     anchors = source.get("layout_anchors", {})
                     for key in tuple(anchors):
                         links = anchors[key]
-                        if key in keys or links["primary"]["target"] in keys:
+                        if key in keys:
                             anchors.pop(key)
-                        elif links.get("fallback", {}).get("target") in keys:
-                            links.pop("fallback")
+                            continue
+                        for role in tuple(links):
+                            if links[role]["target"] in keys:
+                                links.pop(role)
+                        if "primary" not in links:
+                            if "fallback" in links:
+                                links["primary"] = links.pop("fallback")
+                            else:
+                                anchors.pop(key)
                     if source is not self.settings:
                         source.pop(selected, None)
                 self.settings[selected] = new_effect_bar()
@@ -3446,18 +3453,18 @@ class SettingsControls:
         self._label(row, label, theme.text, 8).pack(side="left")
         swatch = tk.Button(row, bg=self.settings["colors"][key], width=3, height=1,
                            relief="flat", bd=0, cursor="hand2",
-                           command=lambda k=key: self._pick_color(k),
+                           command=lambda: self._pick_color(key, label),
                            highlightthickness=1, highlightbackground=theme.line)
         swatch.pack(side="right")
         if toggle is not None:
             self._check(row, "", toggle, inline=True)
         self.swatches[key] = swatch
 
-    def _pick_color(self, key):
+    def _pick_color(self, key, label=None):
         color = ask_themed_color(
             self.root,
             initial_color=self.settings["colors"][key],
-            title=f"Choose {key.replace('_', ' ')} color",
+            title=f"{label or BAR_LABELS[key]} color" if key != "early_glow" else "Glow color",
             theme=self._app_theme(),
             style_window=self._style_windows_title_bar,
         )

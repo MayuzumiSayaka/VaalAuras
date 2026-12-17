@@ -1815,7 +1815,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         ("Bar length (both flasks)", draft_settings[group], "height", *FLASK_LAYOUT_RANGES["height"]),
                         ("Flask spacing", draft_settings[group], "gap", *FLASK_LAYOUT_RANGES["gap"])]
             low, high = (32, 72) if group == "skills" else DEBUFF_LAYOUT_RANGES["slot_size"]
-            return [(f"Icon size (all {group})", draft_settings[group], "slot_size", low, high)]
+            label = (effect_bar_label(group, draft_settings[group]["kind"])
+                     if group in CUSTOM_EFFECT_BARS else f"all {group}")
+            return [(f"Icon size ({label})", draft_settings[group], "slot_size", low, high)]
 
         slot_glows = {}
 

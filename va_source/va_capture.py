@@ -1599,7 +1599,7 @@ class CaptureWorker:
                                 observations = None
                             else:
                                 names = ", ".join(observation.name for observation in observations)
-                                message = f"{source} ? {names or f'No {group} recognized'}"
+                                message = f"{source} · {names or f'No {group} recognized'}"
                             self.messages.put((group, (stop_event, now, observations, message, None)))
                             scan.visible = True
 
