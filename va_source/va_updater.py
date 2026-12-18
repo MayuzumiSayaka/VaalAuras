@@ -203,16 +203,15 @@ def check_for_update(
     url: str | None = None,
     timeout: float = 8.0,
 ) -> ReleaseInfo | None:
-    """Query the release endpoint and return ReleaseInfo if a newer version exists."""
+    """Return a newer release or None when current. Let failed checks reach the UI."""
     if os.environ.get("VAALAURAS_DISABLE_UPDATE_CHECK", "").strip() == "1":
-        return None
-    try:
-        payload = _http_get_json(update_endpoint_url(url), timeout=timeout)
-    except (OSError, urllib.error.URLError, ValueError, json.JSONDecodeError):
-        return None
+        raise RuntimeError("Update checks are disabled.")
+    payload = _http_get_json(update_endpoint_url(url), timeout=timeout)
     release = parse_release_payload(payload) if payload else None
-    if release is None:
-        return None
+    if release is None or not re.fullmatch(
+        r"v?\d+(?:\.\d+){1,3}", _PRERELEASE_SUFFIX_RE.sub("", release.version), re.I
+    ):
+        raise ValueError("Invalid release information.")
     if not is_newer_version(release.version, current_version):
         return None
     return release
@@ -373,7 +372,7 @@ def download_file_verified(
 
 
 _APPLY_HELPER_SCRIPT = """
-import json, os, pathlib, shutil, subprocess, sys, time
+import json, os, pathlib, shutil, subprocess, sys, tempfile, time
 
 pid = int(sys.argv[1])
 install_root = pathlib.Path(sys.argv[2])
@@ -418,42 +417,69 @@ def _retry_fs(fn, label):
             time.sleep(0.2)
     raise RuntimeError(f"Failed to {label}: {last_err}")
 
+backup = None
+changed = []
 try:
-    app_dir.mkdir(parents=True, exist_ok=True)
+    if _pid_alive(pid):
+        raise RuntimeError("VaalAuras is still running.")
     code_dir = staging_dir / "code"
-    if code_dir.is_dir():
-        # Remove stale compiled/source code files before placing the new native binaries.
-        for existing in list(app_dir.iterdir()):
-            if existing.is_file() and existing.suffix.lower() in (".pyd", ".so", ".py", ".pyc", ".pyz"):
-                _retry_fs(existing.unlink, f"remove old file {existing.name}")
-        for item in code_dir.iterdir():
-            if item.is_file():
-                dest = app_dir / item.name
-                _retry_fs(lambda s=item, d=dest: shutil.copy2(s, d), f"install {item.name}")
+    replacements = {app_dir / item.name: item for item in code_dir.iterdir()
+                    if item.name.startswith("va_") and item.suffix in (".so", ".pyd") and item.is_file()}
+    if not replacements:
+        raise RuntimeError("Missing staged modules.")
+    if new_assets_sha:
+        replacements[app_dir / "vaalauras.pak"] = staging_dir / "vaalauras.pak"
+    stale = [p for p in app_dir.iterdir() if p.is_file() and p not in replacements
+             and p.suffix.lower() in (".pyd", ".so", ".py", ".pyc", ".pyz")]
 
-    staged_pak = staging_dir / "vaalauras.pak"
-    if staged_pak.is_file():
-        dest_pak = app_dir / "vaalauras.pak"
-        _retry_fs(lambda: shutil.move(str(staged_pak), str(dest_pak)), "replace vaalauras.pak")
+    manifest_path = install_root / "install_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
+    manifest["version"] = new_version
+    if new_assets_sha:
+        manifest["assetsSha256"] = new_assets_sha
+    if new_deps_fp:
+        manifest["depsFingerprint"] = new_deps_fp
+    staged_manifest = staging_dir / "install_manifest.json"
+    staged_manifest.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    # Keep recovery files outside staging, which is cleared on the next download.
+    backup = pathlib.Path(tempfile.mkdtemp(prefix=".update-backup-", dir=install_root))
+    for dest in (*replacements, *stale):
+        if dest.is_file():
+            try:
+                os.link(dest, backup / dest.name)
+            except OSError:
+                shutil.copy2(dest, backup / dest.name)
+
+    for dest, source in replacements.items():
+        _retry_fs(lambda: source.replace(dest), f"install {dest.name}")
+        changed.append(dest)
+    for dest in stale:
+        _retry_fs(dest.unlink, f"remove {dest.name}")
+        changed.append(dest)
+    _retry_fs(lambda: staged_manifest.replace(manifest_path), "save version")
 except Exception as err:
+    errors = []
+    for dest in reversed(changed):
+        saved = backup / dest.name
+        try:
+            if saved.is_file():
+                _retry_fs(lambda: saved.replace(dest), f"restore {dest.name}")
+            else:
+                _retry_fs(lambda: dest.unlink(missing_ok=True), f"remove {dest.name}")
+        except (OSError, RuntimeError) as restore_error:
+            errors.append(str(restore_error))
+    if backup and not errors:
+        shutil.rmtree(backup, ignore_errors=True)
     try:
         with open(app_dir / "vaalauras_crash.log", "a", encoding="utf-8") as log:
-            log.write(f"\\n[updater] Update aborted to avoid partial install: {err}\\n")
+            log.write(f"\\n[updater] Update failed: {err}\\n")
+            if errors:
+                log.write(f"Recovery files: {backup}. Restore errors: {errors}\\n")
     except OSError:
         pass
     sys.exit(1)
-
-manifest_path = install_root / "install_manifest.json"
-try:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
-except Exception:
-    manifest = {}
-manifest["version"] = new_version
-if new_assets_sha:
-    manifest["assetsSha256"] = new_assets_sha
-if new_deps_fp:
-    manifest["depsFingerprint"] = new_deps_fp
-manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+shutil.rmtree(backup, ignore_errors=True)
 
 if sys.platform == "win32":
     try:
@@ -519,8 +545,9 @@ def stage_delta_update(
         raise ValueError(f"Refusing to install {PAK_FILENAME} without a valid expected SHA-256.")
 
     staging = install_root / ".update-staging"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True, exist_ok=True)
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir()
 
     total_expected = max(1, plan.estimated_download_bytes)
     completed_bytes = 0

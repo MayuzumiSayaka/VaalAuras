@@ -137,6 +137,8 @@ def select_layout_settings(current, incoming, sections):
     for key in ("mana_low", "rage_full", "darkness_full", *RESOURCE_BORDER_GLOW_KEYS):
         incoming["colors"].setdefault(key, DEFAULT_SETTINGS["colors"][key])
     if sections == supported:
+        for key in ("monitor", "poll_delay", "skipped_update_version"):
+            incoming[key] = current.get(key, DEFAULT_SETTINGS[key])
         incoming["hotkeys"] = deepcopy(current.get("hotkeys", DEFAULT_SETTINGS["hotkeys"]))
         incoming["sound_alerts"] = deepcopy(current.get("sound_alerts", {}))
         copy_local_layout_sounds(incoming, current)

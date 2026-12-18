@@ -1004,13 +1004,20 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 pass
 
         def _worker():
-            release = check_for_update(APP_VERSION)
+            try:
+                release = check_for_update(APP_VERSION)
+            except Exception as error:
+                release = error
             self.messages.put(("update_check", (release, manual)))
 
         threading.Thread(target=_worker, name="VaalAurasUpdateCheck", daemon=True).start()
 
     def _on_update_check_complete(self, release, *, manual: bool = False):
         self._update_check_inflight = False
+        failed = isinstance(release, Exception)
+        if failed and manual:
+            self.settings["last_manual_update_check"] = 0.0
+            self._schedule_save()
         try:
             if not self.root.winfo_exists():
                 return
@@ -1028,11 +1035,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 pass
 
         lbl = getattr(self, "_update_status_label", None)
-        if release is None:
+        if failed or release is None:
             if manual and lbl is not None:
                 try:
                     if lbl.winfo_exists():
-                        lbl.configure(text=f"Up to date (v{APP_VERSION}).")
+                        lbl.configure(text="Could not check for updates. Try again." if failed
+                                      else f"Up to date (v{APP_VERSION}).")
                 except tk.TclError:
                     pass
             return
@@ -1385,12 +1393,6 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self.stop()
             if self.worker is not None:
                 raise ValueError("The overlay is still stopping. Try importing again in a moment.")
-            # A stopped worker can leave status and readings queued for the old layout.
-            while True:
-                try:
-                    self.messages.get_nowait()
-                except queue.Empty:
-                    break
         if not full_import:
             settings["remembered_locations"] = anchor_memory.to_dict()
         try:
