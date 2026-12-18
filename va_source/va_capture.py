@@ -1793,6 +1793,8 @@ class CaptureWorker:
                             in_safe_area is True and current_area is False
                         )
                         load_revision = area_log.load_revision
+                        if area_loaded or (current_area is True and in_safe_area is not True):
+                            glory_trackers.clear()
                         character_relogged = character_menu_revision != area_log.character_menu_revision
                         if character_relogged:
                             if perf_mon is not None:
@@ -2284,6 +2286,8 @@ class CaptureWorker:
                             gray = (in_safe_area is not True and not self.settings["show_overlay_in_hideouts"]
                                     and _skill_row_is_gray(cpu_frame, lower_box, layout["gray_skill_boxes"]))
                             if gray == gray_candidate and gray != gray_skill_bar:
+                                if in_safe_area is None:
+                                    glory_trackers.clear()
                                 gray_skill_bar = gray
                                 self.messages.put(("gray_skill_bar", (stop_event, gray)))
                             gray_candidate = gray

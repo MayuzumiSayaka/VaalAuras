@@ -746,6 +746,7 @@ class _SkillGloryTracker:
         self.quality = 0
         self._lock_score = -1e9
         self._miss_streak = 0
+        self._probe_yellow = 0
         self._perim = None
         self._perim_key = None
         self._last_crop = None
@@ -848,7 +849,7 @@ class _SkillGloryTracker:
         if crop is None or crop.ndim < 3 or min(crop.shape[:2]) < 16 or crop.shape[2] < 3:
             return None
         bgr = crop[:, :, :3]
-        if (self._miss_streak == 0 and self._last_crop is not None and self.rect is not None
+        if (self._miss_streak not in (1, 2) and self._last_crop is not None and self.rect is not None
                 and bgr.shape == self._last_crop.shape and np.array_equal(bgr, self._last_crop)):
             return self._last_pct
         pct = None
@@ -955,17 +956,23 @@ class _SkillGloryTracker:
                         if progress > pct:
                             self.rect, pct = corrected, progress
                             break
-        # Self-healing guard: if a locked rect reads 0% while strong yellow border pixels exist
-        # elsewhere in the crop (e.g. HUD shifted or transient bad lock), unlock and re-localize.
-        if self.quality >= 3 and pct == 0:
-            small = min(self.rect[2] - self.rect[0], self.rect[3] - self.rect[1]) < 34
-            if int(_glory_bright_yellow(bgr, small=small).sum()) >= 30:
+        # A shifted track can still overlap part of the old square. Check for more
+        # yellow than the measured arc explains, even when the reading isn't zero.
+        if self.quality >= 3 and pct < 100:
+            side = min(self.rect[2] - self.rect[0], self.rect[3] - self.rect[1])
+            yellow = int(_glory_bright_yellow(bgr, small=side < 34).sum())
+            if yellow >= max(30, round(4 * side * pct / 100) + 10):
+                if self._miss_streak >= 3 and yellow >= self._probe_yellow + 8:
+                    self._miss_streak = 0
                 self._miss_streak += 1
-                if self._miss_streak >= 3:
+                # Retry on the third frame, then sparingly on animated artwork.
+                if self._miss_streak % 24 == 3:
+                    self._probe_yellow = yellow
                     cand_rect, cand_q, cand_sc = _localize_glory_border(
                         crop, self.nom_box, expected_side=self.expected_side
                     )
-                    if cand_q >= 3 and cand_rect != self.rect:
+                    if cand_q >= 3 and cand_rect != self.rect and (
+                            pct == 0 or self._measure_percent(crop, cand_rect) > pct):
                         self.rect = cand_rect
                         self.quality = cand_q
                         self._lock_score = cand_sc
