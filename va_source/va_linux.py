@@ -17,6 +17,7 @@ SHAPE_UNSORTED = 0
 
 PROP_MODE_REPLACE = 0
 XA_ATOM = 4
+XA_CARDINAL = 6
 XA_STRING = 31
 XA_WINDOW = 33
 
@@ -420,6 +421,51 @@ def get_window_title(xid: int) -> str:
         except Exception:
             continue
     return ""
+
+
+def get_window_pid(xid: int) -> int | None:
+    """Read _NET_WM_PID from an X11 window ID, or None if unavailable."""
+    if not xid:
+        return None
+    x11, _xext, dpy = _thread_display()
+    if x11 is None:
+        return None
+    try:
+        atom = x11.XInternAtom(dpy, b"_NET_WM_PID", 0)
+        actual_type = ctypes.c_ulong()
+        actual_format = ctypes.c_int()
+        nitems = ctypes.c_ulong()
+        bytes_after = ctypes.c_ulong()
+        prop = ctypes.c_void_p()
+        status = x11.XGetWindowProperty(
+            dpy, xid, atom, 0, 1, 0, XA_CARDINAL,
+            ctypes.byref(actual_type), ctypes.byref(actual_format),
+            ctypes.byref(nitems), ctypes.byref(bytes_after),
+            ctypes.byref(prop),
+        )
+        if status != 0 or not prop.value:
+            return None
+        try:
+            if nitems.value < 1:
+                return None
+            pid = int(ctypes.cast(prop, ctypes.POINTER(ctypes.c_ulong)).contents.value)
+            return pid or None
+        finally:
+            x11.XFree(prop)
+    except Exception:
+        return None
+
+
+def is_app_or_poe2_in_foreground_linux() -> bool:
+    """Return True strictly when this app or Path of Exile 2 is the active X11 window."""
+    xid = get_active_window()
+    if not xid:
+        return False
+    pid = get_window_pid(xid)
+    if pid is not None and pid == os.getpid():
+        return True
+    title = get_window_title(xid)
+    return bool(title) and title.strip().lower() in ("path of exile 2", "path of exile")
 
 
 def is_poe2_in_foreground_linux() -> bool:

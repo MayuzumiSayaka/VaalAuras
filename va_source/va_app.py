@@ -23,6 +23,7 @@ from va_capture_backend import (
     _USER32,
     _open_mss,
     get_foreground_window,
+    is_app_or_poe2_in_foreground,
     is_poe2_in_foreground,
     set_foreground_window,
 )
@@ -1735,7 +1736,19 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_cooldown_states.clear()
         self._layout_version += 1
 
-    def _start_hotkeys(self, bindings):
+    def _shortcuts_focused(self):
+        if is_app_or_poe2_in_foreground():
+            return True
+        if sys.platform != "win32":
+            root = getattr(self, "root", None)
+            if root is not None:
+                try:
+                    return root.focus_displayof() is not None
+                except Exception:
+                    pass
+        return False
+
+    def _start_hotkeys(self, bindings, *, probe_availability=False):
         self._hotkeys = create_global_hotkeys(
             {"overlay": lambda: self._toggle_overlay(notify=True),
              "activate": lambda: activate_main_window(self.root),
@@ -1744,6 +1757,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             bindings=bindings,
             unlock_action=self._toggle_layout_editor_shortcut if _USER32 is None else None,
             visibility_action=self._toggle_overlay_visibility,
+            active=True if probe_availability else self._shortcuts_focused(),
         )
 
     def _stop_hotkeys(self):
@@ -1765,7 +1779,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._start_hotkeys(current)
             return "That shortcut is already assigned in VaalAuras."
         proposed = {**current, action: binding}
-        self._start_hotkeys(proposed)
+        self._start_hotkeys(proposed, probe_availability=True)
         if self._hotkeys is not None and action in self._hotkeys.unavailable:
             self._stop_hotkeys()
             self._start_hotkeys(current)
@@ -1776,13 +1790,18 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
 
     def _poll_layout_shortcut(self):
         self.root.after(40, self._poll_layout_shortcut)
+        focused = self._shortcuts_focused()
         if self._hotkeys is not None:
-            self._hotkeys.dispatch()
+            set_active = getattr(self._hotkeys, "set_active", None)
+            if callable(set_active):
+                set_active(focused)
+            if focused:
+                self._hotkeys.dispatch()
         if _USER32 is None:
             return
         alt_down = _USER32.GetAsyncKeyState(0x12) & 0x8000
         chord = not self._hotkey_capture and windows_hotkey_pressed(self.settings["hotkeys"]["unlock"])
-        pressed = chord and not self._unlock_keys_down
+        pressed = focused and chord and not self._unlock_keys_down
         self._unlock_keys_down = chord
         editor = self.layout_editor
         if editor:

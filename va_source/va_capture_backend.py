@@ -13,6 +13,7 @@ import numpy as np
 from va_linux import (
     focus_window as _linux_focus_window,
     get_active_window as _linux_get_active_window,
+    is_app_or_poe2_in_foreground_linux as _linux_is_app_or_poe2_in_foreground,
     is_ctrl_pressed_linux as _linux_is_ctrl_pressed,
     is_poe2_in_foreground_linux as _linux_is_poe2_in_foreground,
     make_linux_click_through as _linux_make_click_through,
@@ -47,6 +48,8 @@ if _USER32 is not None:
     _USER32.GetWindowTextLengthW.restype = ctypes.c_int
     _USER32.GetWindowTextW.argtypes = [_wintypes.HWND, _wintypes.LPWSTR, ctypes.c_int]
     _USER32.GetWindowTextW.restype = ctypes.c_int
+    _USER32.GetClassNameW.argtypes = [_wintypes.HWND, _wintypes.LPWSTR, ctypes.c_int]
+    _USER32.GetClassNameW.restype = ctypes.c_int
     _USER32.SetForegroundWindow.argtypes = [_wintypes.HWND]
     _USER32.SetForegroundWindow.restype = _wintypes.BOOL
     _USER32.GetAncestor.argtypes = [_wintypes.HWND, _wintypes.UINT]
@@ -62,6 +65,8 @@ if _USER32 is not None:
     _USER32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     _USER32.GetAsyncKeyState.restype = ctypes.c_short
 _FG_CACHE = (None, 0.0, True)
+_APP_OR_POE2_FG_CACHE = (None, 0.0, False)
+_POE2_WINDOW_TITLES = frozenset(("path of exile 2", "path of exile"))
 
 
 def is_ctrl_pressed():
@@ -71,6 +76,46 @@ def is_ctrl_pressed():
         return False
     try:
         return bool(_USER32.GetAsyncKeyState(0x11) & 0x8000)
+    except Exception:
+        return False
+
+
+def is_app_or_poe2_in_foreground():
+    """Return True strictly when a VaalAuras window or Path of Exile 2 is focused."""
+    global _APP_OR_POE2_FG_CACHE
+    if sys.platform != "win32":
+        return _linux_is_app_or_poe2_in_foreground()
+    if _USER32 is None:
+        return False
+    try:
+        hwnd = _USER32.GetForegroundWindow()
+        if not hwnd:
+            return False
+        now = time.monotonic()
+        cached_hwnd, cached_at, cached_result = _APP_OR_POE2_FG_CACHE
+        if hwnd == cached_hwnd and now - cached_at < 0.2:
+            return cached_result
+
+        process_id = _wintypes.DWORD()
+        if not _USER32.GetWindowThreadProcessId(hwnd, ctypes.byref(process_id)):
+            return False
+        if process_id.value == os.getpid():
+            result = True
+        else:
+            cls_buf = ctypes.create_unicode_buffer(64)
+            cls_len = _USER32.GetClassNameW(hwnd, cls_buf, len(cls_buf))
+            if cls_len and cls_buf.value == "POEWindowClass":
+                result = True
+            else:
+                length = _USER32.GetWindowTextLengthW(hwnd)
+                if length:
+                    title = ctypes.create_unicode_buffer(length + 1)
+                    _USER32.GetWindowTextW(hwnd, title, len(title))
+                    result = title.value.strip().lower() in _POE2_WINDOW_TITLES
+                else:
+                    result = False
+        _APP_OR_POE2_FG_CACHE = hwnd, now, result
+        return result
     except Exception:
         return False
 

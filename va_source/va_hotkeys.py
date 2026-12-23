@@ -1,6 +1,7 @@
 """Listen for global hotkeys (Windows and Linux X11) and dispatch their actions on the Tk thread."""
 
 import ctypes
+import os
 import queue
 import re
 import select
@@ -62,6 +63,7 @@ _X11_MODIFIERS = {"Ctrl": CONTROL_MASK, "Shift": SHIFT_MASK, "Alt": MOD1_MASK}
 _MOD_NOREPEAT = 0x4000
 _WM_HOTKEY = 0x0312
 _WM_QUIT = 0x0012
+_WM_APP_SET_ACTIVE = 0x8001
 _X11_LOCK_MASKS = (0, LOCK_MASK, MOD2_MASK, LOCK_MASK | MOD2_MASK)
 _KEY_NAME = re.compile(r"[a-zA-Z0-9_]+\Z")
 _MODIFIER_KEY = re.compile(r"(?:Alt|Control|Shift|Meta|Super|Hyper)_[LR]\Z")
@@ -218,23 +220,44 @@ def _configured_actions(actions, bindings, unlock_action, visibility_action):
 
 
 class WindowsHotkeys:
-    def __init__(self, actions, *, bindings=DEFAULT_HOTKEYS, visibility_action=None):
+    def __init__(self, actions, *, bindings=DEFAULT_HOTKEYS, visibility_action=None, active=True):
         configured = _configured_actions(actions, bindings, None, visibility_action)
         self._pending = queue.SimpleQueue()
         self._ready = threading.Event()
+        self._active = bool(active)
+        self._desired_active = bool(active)
         self.unavailable = tuple(name for name, _, _ in configured)
         self._thread = threading.Thread(target=self._listen, args=(configured,), name="Windows hotkeys", daemon=True)
         self._thread.start()
         self._ready.wait()
 
+    def clear_pending(self):
+        while True:
+            try:
+                self._pending.get_nowait()
+            except queue.Empty:
+                return
+
+    def set_active(self, active):
+        active = bool(active)
+        if active == self._active:
+            return
+        self._active = active
+        self._desired_active = active
+        if not active:
+            self.clear_pending()
+        if self._thread.is_alive():
+            _user32.PostThreadMessageW(self._thread.native_id, _WM_APP_SET_ACTIVE, int(active), 0)
+
     def _listen(self, configured):
         message = wintypes.MSG()
         registered = {}
-        try:
-            # Give the listener its own message queue, separate from Tk's event loop.
-            _user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)
+
+        def register_all():
             unavailable = []
             for number, (name, (modifiers, key), action) in enumerate(configured, start=1):
+                if number in registered:
+                    continue
                 code = _windows_key(key)
                 mask = sum(_WIN_MODIFIERS[modifier] for modifier in modifiers)
                 if code and _user32.RegisterHotKey(None, number, mask | _MOD_NOREPEAT, code):
@@ -242,13 +265,33 @@ class WindowsHotkeys:
                 else:
                     unavailable.append(name)
             self.unavailable = tuple(unavailable)
+
+        def unregister_all():
+            for number in list(registered):
+                _user32.UnregisterHotKey(None, number)
+            registered.clear()
+            self.clear_pending()
+
+        try:
+            # Give the listener its own message queue, separate from Tk's event loop.
+            _user32.PeekMessageW(ctypes.byref(message), None, 0, 0, 0)
+            if self._desired_active:
+                register_all()
+            else:
+                self.unavailable = ()
             self._ready.set()
-            while registered and _user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
-                if message.message == _WM_HOTKEY and message.wParam in registered:
+            if not configured:
+                return
+            while _user32.GetMessageW(ctypes.byref(message), None, 0, 0) > 0:
+                if message.message == _WM_APP_SET_ACTIVE:
+                    if self._desired_active and not registered:
+                        register_all()
+                    elif not self._desired_active and registered:
+                        unregister_all()
+                elif message.message == _WM_HOTKEY and self._desired_active and message.wParam in registered:
                     self._pending.put(registered[message.wParam])
         finally:
-            for number in registered:
-                _user32.UnregisterHotKey(None, number)
+            unregister_all()
             self._ready.set()
 
     def dispatch(self):
@@ -260,6 +303,8 @@ class WindowsHotkeys:
             action()
 
     def close(self):
+        self._desired_active = False
+        self.clear_pending()
         if self._thread.is_alive() and _user32.PostThreadMessageW(self._thread.native_id, _WM_QUIT, 0, 0):
             self._thread.join()
 
@@ -267,11 +312,19 @@ class WindowsHotkeys:
 class X11Hotkeys:
     """Global hotkey listener using a dedicated X11 display connection."""
 
-    def __init__(self, actions, *, bindings=DEFAULT_HOTKEYS, unlock_action=None, visibility_action=None):
+    def __init__(self, actions, *, bindings=DEFAULT_HOTKEYS, unlock_action=None, visibility_action=None, active=True):
         configured = _configured_actions(actions, bindings, unlock_action, visibility_action)
         self._pending = queue.SimpleQueue()
         self._ready = threading.Event()
         self._stop = threading.Event()
+        self._active = bool(active)
+        self._desired_active = bool(active)
+        self._wake_r = self._wake_w = None
+        if sys.platform != "win32":
+            try:
+                self._wake_r, self._wake_w = os.pipe()
+            except OSError:
+                self._wake_r = self._wake_w = None
         self.unavailable = tuple(name for name, _, _ in configured)
         self._thread = threading.Thread(
             target=self._listen,
@@ -281,6 +334,30 @@ class X11Hotkeys:
         )
         self._thread.start()
         self._ready.wait(timeout=2.0)
+
+    def clear_pending(self):
+        while True:
+            try:
+                self._pending.get_nowait()
+            except queue.Empty:
+                return
+
+    def _wake(self):
+        if self._wake_w is not None:
+            try:
+                os.write(self._wake_w, b"\x00")
+            except OSError:
+                pass
+
+    def set_active(self, active):
+        active = bool(active)
+        if active == self._active:
+            return
+        self._active = active
+        self._desired_active = active
+        if not active:
+            self.clear_pending()
+        self._wake()
 
     def _listen(self, configured):
         x11, _xext = load_x11()
@@ -303,6 +380,7 @@ class X11Hotkeys:
 
         grabbed = []          # [(keycode, base_mod), ...]
         dispatch_map = {}     # {(keycode, base_mod): action}
+
         def try_grab(keysym, base_mod, action):
             nonlocal grab_failed
             keycode = int(x11.XKeysymToKeycode(dpy, keysym))
@@ -321,49 +399,87 @@ class X11Hotkeys:
             dispatch_map[(keycode, base_mod)] = action
             return True
 
-        prev_handler = x11.XSetErrorHandler(ctypes.cast(_err_handler, ctypes.c_void_p))
-        unavailable = []
-        try:
-            for name, (modifiers, key), action in configured:
-                keysym = ord(key.lower()) if len(key) == 1 else x11.XStringToKeysym(key.encode("ascii"))
-                mask = sum(_X11_MODIFIERS[modifier] for modifier in modifiers)
-                if not keysym or not try_grab(keysym, mask, action):
-                    unavailable.append(name)
-        finally:
-            x11.XSetErrorHandler(prev_handler)
+        def grab_all():
+            prev_handler = x11.XSetErrorHandler(ctypes.cast(_err_handler, ctypes.c_void_p))
+            unavailable = []
+            try:
+                for name, (modifiers, key), action in configured:
+                    keysym = ord(key.lower()) if len(key) == 1 else x11.XStringToKeysym(key.encode("ascii"))
+                    mask = sum(_X11_MODIFIERS[modifier] for modifier in modifiers)
+                    if not keysym or not try_grab(keysym, mask, action):
+                        unavailable.append(name)
+            finally:
+                x11.XSetErrorHandler(prev_handler)
+            self.unavailable = tuple(unavailable)
 
-        self.unavailable = tuple(unavailable)
-        self._ready.set()
-
-        fd = x11.XConnectionNumber(dpy)
-        ev = XEvent()
-        mask_filter = CONTROL_MASK | MOD1_MASK | SHIFT_MASK
-        try:
-            while not self._stop.is_set() and dispatch_map:
-                try:
-                    readable, _, _ = select.select([fd], [], [], 0.15)
-                except (OSError, ValueError):
-                    break
-                if not readable:
-                    continue
-                while x11.XPending(dpy) > 0:
-                    x11.XNextEvent(dpy, ctypes.byref(ev))
-                    if ev.type == KEY_PRESS:
-                        key = (int(ev.xkey.keycode), int(ev.xkey.state) & mask_filter)
-                        action = dispatch_map.get(key)
-                        if action is not None:
-                            self._pending.put(action)
-        finally:
+        def ungrab_all():
             for keycode, base_mod in grabbed:
                 for lock_mod in _X11_LOCK_MASKS:
                     try:
                         x11.XUngrabKey(dpy, keycode, base_mod | lock_mod, root)
                     except Exception:
                         pass
+            if grabbed:
+                try:
+                    x11.XSync(dpy, 0)
+                except Exception:
+                    pass
+            grabbed.clear()
+            dispatch_map.clear()
+            self.clear_pending()
+
+        is_grabbed = False
+        if self._desired_active:
+            grab_all()
+            is_grabbed = True
+        else:
+            self.unavailable = ()
+        self._ready.set()
+
+        fd = x11.XConnectionNumber(dpy)
+        watch_fds = [fd, self._wake_r] if self._wake_r is not None else [fd]
+        ev = XEvent()
+        mask_filter = CONTROL_MASK | MOD1_MASK | SHIFT_MASK
+        try:
+            while not self._stop.is_set() and configured:
+                if self._desired_active != is_grabbed:
+                    if self._desired_active:
+                        grab_all()
+                        is_grabbed = True
+                    else:
+                        ungrab_all()
+                        is_grabbed = False
+                try:
+                    readable, _, _ = select.select(watch_fds, [], [], 0.15)
+                except (OSError, ValueError):
+                    break
+                if self._wake_r is not None and self._wake_r in readable:
+                    try:
+                        os.read(self._wake_r, 64)
+                    except OSError:
+                        pass
+                if fd not in readable:
+                    continue
+                while x11.XPending(dpy) > 0:
+                    x11.XNextEvent(dpy, ctypes.byref(ev))
+                    if ev.type == KEY_PRESS and self._desired_active and is_grabbed:
+                        key = (int(ev.xkey.keycode), int(ev.xkey.state) & mask_filter)
+                        action = dispatch_map.get(key)
+                        if action is not None:
+                            self._pending.put(action)
+        finally:
+            ungrab_all()
             try:
                 x11.XCloseDisplay(dpy)
             except Exception:
                 pass
+            for pipe_fd in (self._wake_r, self._wake_w):
+                if pipe_fd is not None:
+                    try:
+                        os.close(pipe_fd)
+                    except OSError:
+                        pass
+            self._wake_r = self._wake_w = None
             self._ready.set()
 
     def dispatch(self):
@@ -375,18 +491,23 @@ class X11Hotkeys:
             action()
 
     def close(self):
+        self._desired_active = False
         self._stop.set()
+        self.clear_pending()
+        self._wake()
         if self._thread.is_alive():
             self._thread.join(timeout=1.0)
 
 
-def create_global_hotkeys(actions, *, bindings=DEFAULT_HOTKEYS, unlock_action=None, visibility_action=None):
+def create_global_hotkeys(actions, *, bindings=DEFAULT_HOTKEYS, unlock_action=None, visibility_action=None, active=True):
     """Create the platform-appropriate global hotkey listener, or None if unavailable."""
     if sys.platform == "win32":
-        return WindowsHotkeys(actions, bindings=bindings, visibility_action=visibility_action)
+        return WindowsHotkeys(actions, bindings=bindings, visibility_action=visibility_action, active=active)
     x11, _ = load_x11()
     if x11 is not None:
-        return X11Hotkeys(actions, bindings=bindings, unlock_action=unlock_action, visibility_action=visibility_action)
+        return X11Hotkeys(
+            actions, bindings=bindings, unlock_action=unlock_action, visibility_action=visibility_action, active=active
+        )
     return None
 
 
