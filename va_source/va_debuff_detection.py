@@ -126,20 +126,26 @@ def _rim_border_mask(rgb, rim_channel, *, strict=False, loose=False):
 
 
 def _has_debuff_frame(patch, rim_channel, threshold, *, strict=False):
-    mask = _rim_border_mask(patch, rim_channel, strict=strict)
-    if not mask.any():
-        return False
     inset = _FRAME_EDGE_INSET
 
-    def has_edge(rows):
-        # Test both sides from the outside in using the same color mask.
-        strips = np.stack((rows[:11, inset:-inset], rows[:-12:-1, inset:-inset]))
+    def has_edge(pair):
+        mask = _rim_border_mask(pair, rim_channel, strict=strict)
+        if not mask.any():
+            return False
+        strips = mask.reshape(2, 11, -1)
         coverage = strips.sum(axis=2) * (1.0 / strips.shape[2])
         # The bottom rim of the freeze meter can sit four pixels from the sample edge.
         baseline = (coverage[:, :7] + coverage[:, 1:8] + coverage[:, 2:9]) * (1.0 / 3.0)
         return bool(np.any(coverage[:, 4:11] - baseline >= threshold))
 
-    return has_edge(mask) and has_edge(mask.T)
+    horiz = np.concatenate((patch[:11, inset:-inset], patch[:-12:-1, inset:-inset]), axis=0)
+    if not has_edge(horiz):
+        return False
+    vert = np.concatenate((
+        patch[inset:-inset, :11].transpose(1, 0, 2),
+        patch[inset:-inset, :-12:-1].transpose(1, 0, 2),
+    ), axis=0)
+    return has_edge(vert)
 
 
 def _possible_frame_rims(channels, center_y, scale, *, rim_channel=0):
@@ -233,10 +239,12 @@ def _timer_seconds(minutes, seconds):
 
 
 def _trim_badge(glyphs, threshold=70):
-    ys, xs = np.where(glyphs >= threshold)
-    if not xs.size:
+    mask = glyphs >= threshold
+    cols = np.flatnonzero(mask.any(axis=0))
+    if not cols.size:
         return None
-    return glyphs[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    rows = np.flatnonzero(mask.any(axis=1))
+    return glyphs[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
 
 
 # Antialiasing levels (0–9) from native HUD digits. The badge and resource rows
@@ -274,8 +282,20 @@ def _digit_templates():
     samples = (*_HUD_DIGITS, *(sample for _, sample in _COMPACT_BADGE_DIGITS))
     images = [np.array([list(row) for row in digit.split()], dtype=np.float32) / 9 for digit in samples]
     shapes = np.stack([cv2.resize(image, (12, 18)) for image in images])
-    aspect = np.array([image.shape[1] / image.shape[0] for image in images])
-    return shapes, aspect
+    weights = np.full((18, 12), 0.80 / (18 * 12), dtype=np.float32)
+    # The upper-left stem separates 5 from 3 even when antialiasing makes
+    # their top, middle and bottom strokes look alike.
+    weights[3:8, :4] += 0.12 / (5 * 4)
+    # The bottom-right baseline separates 2 from 7 at compact HUD sizes.
+    weights[14:, 4:] += 0.08 / (4 * 8)
+    aspect = np.array([image.shape[1] / image.shape[0] for image in images], dtype=np.float32)
+    compact_ids = np.array([digit for digit, _ in _COMPACT_BADGE_DIGITS], dtype=np.intp)
+    return (
+        np.ascontiguousarray(shapes.reshape(len(samples), -1), dtype=np.float32),
+        np.ascontiguousarray(weights.ravel(), dtype=np.float32),
+        aspect,
+        compact_ids,
+    )
 
 
 def _badge_digit_scores(glyph):
@@ -285,20 +305,13 @@ def _badge_digit_scores(glyph):
     ratio = width / height
     if height < 5 or not 0.22 <= ratio <= 0.95:
         return None
-    templates, aspect = _digit_templates()
-    contrast = max(100, min(175, float(glyph.max()) - 48))
-    ink = np.clip((glyph.astype(np.float32) - 48) / contrast, 0, 1)
-    shape = cv2.resize(ink, (12, 18))
-    error = np.abs(templates - shape)
-    # The upper-left stem separates 5 from 3 even when antialiasing makes
-    # their top, middle and bottom strokes look alike.
-    stem_error = error[:, 3:8, :4].mean(axis=(1, 2))
-    # The bottom-right baseline separates 2 from 7 at compact HUD sizes.
-    base_error = error[:, 14:, 4:].mean(axis=(1, 2))
-    scores = (0.80 * error.mean(axis=(1, 2)) + 0.12 * stem_error
-              + 0.08 * base_error + 0.20 * np.abs(aspect - ratio))
+    templates_flat, weights, aspect, compact_ids = _digit_templates()
+    contrast = max(100.0, min(175.0, float(glyph.max()) - 48.0))
+    ink = np.clip((glyph.astype(np.float32) - 48.0) * (1.0 / contrast), 0.0, 1.0)
+    shape_flat = cv2.resize(ink, (12, 18)).ravel()
+    scores = np.abs(templates_flat - shape_flat) @ weights + 0.20 * np.abs(aspect - ratio)
     digits = scores[:10].copy()
-    np.minimum.at(digits, [digit for digit, _ in _COMPACT_BADGE_DIGITS], scores[10:])
+    np.minimum.at(digits, compact_ids, scores[10:])
     return digits
 
 
@@ -311,6 +324,7 @@ def _badge_digit_views(glyphs):
     thresholds = dict.fromkeys(
         max(76, round(peak * fraction)) for fraction in (0.42, 0.56, 0.58, 0.72, 0.83, 0.89)
     )
+    score_cache = {}
     for threshold in thresholds:
         columns = np.flatnonzero((glyphs >= threshold).any(axis=0))
         if not columns.size:
@@ -321,24 +335,34 @@ def _badge_digit_views(glyphs):
             low, high = columns[gap] + 1, columns[gap + 1]
             middle = (low + high) // 2
             cuts.append(range(max(low, middle - 1), min(high, middle + 1) + 1))
-        digits = _best_badge_digit_cuts(glyphs, (*cuts, (width,)), max(76, round(threshold * 0.70)), height)
+        digits = _best_badge_digit_cuts(
+            glyphs, (*cuts, (width,)), max(76, round(threshold * 0.70)), height, score_cache,
+        )
         if digits:
             yield np.stack(digits)
 
 
-def _best_badge_digit_cuts(glyphs, cuts, cutoff, height):
+def _best_badge_digit_cuts(glyphs, cuts, cutoff, height, score_cache=None):
     # A blank column at a high cutoff can still contain an antialiased
     # stroke. Try each nearby split and keep the best fit across the line.
+    min_h = max(6, height * 0.72)
     paths = {0: (0.0, ())}
     for candidates in cuts:
         next_paths = {}
         for right in candidates:
             best_cost = float("inf")
             for left, (cost, digits) in paths.items():
-                glyph = _trim_badge(glyphs[:, left:right], cutoff)
-                if glyph is None or glyph.shape[0] < max(6, height * 0.72):
-                    continue
-                scores = _badge_digit_scores(glyph)
+                if score_cache is not None:
+                    ckey = (left, right, cutoff)
+                    if ckey in score_cache:
+                        scores = score_cache[ckey]
+                    else:
+                        glyph = _trim_badge(glyphs[:, left:right], cutoff)
+                        scores = _badge_digit_scores(glyph) if (glyph is not None and glyph.shape[0] >= min_h) else None
+                        score_cache[ckey] = scores
+                else:
+                    glyph = _trim_badge(glyphs[:, left:right], cutoff)
+                    scores = _badge_digit_scores(glyph) if (glyph is not None and glyph.shape[0] >= min_h) else None
                 if scores is None:
                     continue
                 cost += float(scores.min())
@@ -585,20 +609,20 @@ def recognize_badges(ocr, glyphs, allowlist, cutoff=None, *, min_confidence=0.25
     for badge in glyphs.values():
         if cutoff is not None:
             badge = (badge >= cutoff).astype(np.uint8) * 255
-        image = Image.fromarray(255 - np.pad(badge, 1))
-        image = image.resize((image.width * 5, image.height * 5), Image.Resampling.BICUBIC)
-        images.append(image)
-    row_height = max(image.height for image in images)
-    width = max(image.width for image in images)
-    panel = Image.new("L", (width, row_height * len(images)), 255)
+        padded = np.pad(255 - badge, 1, constant_values=255)
+        images.append(cv2.resize(padded, (padded.shape[1] * 5, padded.shape[0] * 5), interpolation=cv2.INTER_CUBIC))
+    row_height = max(image.shape[0] for image in images)
+    width = max(image.shape[1] for image in images)
+    panel = np.full((row_height * len(images), width), 255, dtype=np.uint8)
     boxes = []
     for row, image in enumerate(images):
         y = row * row_height
-        panel.paste(image, (0, y))
-        boxes.append([0, image.width, y, y + image.height])
+        h, w = image.shape
+        panel[y:y + h, :w] = image
+        boxes.append([0, w, y, y + h])
     try:
         reads = ocr.recognize(
-            np.asarray(panel), horizontal_list=boxes, free_list=[],
+            panel, horizontal_list=boxes, free_list=[],
             allowlist=allowlist, contrast_ths=0.0, batch_size=min(8, len(boxes)), detail=1,
         )
     except (RuntimeError, ValueError, TypeError, IndexError):
@@ -631,6 +655,8 @@ class DebuffDetector:
         self._badge_cache = OrderedDict()
         self._slot_match_cache = OrderedDict()
         self._inner_match_cache = OrderedDict()
+        self._badge_crop_cache = {}
+        self._last_grid = None
         self._last_detect_key = None
         self._last_detect_frame = None
         self._last_detect_watch_w = 0
@@ -936,7 +962,7 @@ class DebuffDetector:
                 ix1, iy1 = min(active_right, int(np.ceil(ax + half_in))), min(height, int(np.ceil(ay + half_in)))
                 if ix1 - ix0 >= 8 and iy1 - iy0 >= 8:
                     in_patch = active_rgb[iy0:iy1, ix0:ix1]
-                    inner_cache[inner_key] = (ax, ay, (ix0, iy0, ix1, iy1), in_patch.tobytes(), result)
+                    inner_cache[inner_key] = (ax, ay, (ix0, iy0, ix1, iy1), in_patch.copy(), result)
                     inner_cache.move_to_end(inner_key)
                     while len(inner_cache) > _SLOT_MATCH_CACHE_SIZE:
                         inner_cache.popitem(last=False)
@@ -963,9 +989,9 @@ class DebuffDetector:
             if inner_cache is not None:
                 in_cached = inner_cache.get(inner_key)
                 if in_cached is not None:
-                    c_ax, c_ay, (ix0, iy0, ix1, iy1), c_bytes, c_res = in_cached
+                    c_ax, c_ay, (ix0, iy0, ix1, iy1), c_arr, c_res = in_cached
                     if ix1 <= active_right and iy1 <= height:
-                        if active_rgb[iy0:iy1, ix0:ix1].tobytes() == c_bytes and has_matched_frame(
+                        if np.array_equal(active_rgb[iy0:iy1, ix0:ix1], c_arr) and has_matched_frame(
                             c_ax, c_ay, center, next_in_row, 0.94
                         ):
                             inner_cache.move_to_end(inner_key)
@@ -1159,31 +1185,38 @@ class DebuffDetector:
     def _recognize_badges(self, glyphs, allowlist, cutoff=None):
         return recognize_badges(self._ocr, glyphs, allowlist, cutoff)
 
-    def _read_badge_counts(self, badges):
+    def _read_badge_counts(self, badges, *, skip_native=()):
         counts = {}
         pending = {}
         for key, badge in badges.items():
-            text = _read_badge_digits(badge)
-            if text is not None and re.fullmatch(r"0|[1-9]\d*", text):
-                counts[key] = int(text)
-            else:
-                pending[key] = badge
+            if key not in skip_native:
+                text = _read_badge_digits(badge)
+                if text is not None and re.fullmatch(r"0|[1-9]\d*", text):
+                    counts[key] = int(text)
+                    continue
+            pending[key] = badge
         if not pending:
             return counts
         # Low-resolution shapes can be ambiguous. Require agreement between
         # grayscale strokes and a thresholded view before accepting OCR alone.
         gray = self._recognize_badges(pending, "0123456789")
-        binary = self._recognize_badges(pending, "0123456789", cutoff=98)
-        for key, text in gray.items():
-            if text != binary.get(key) or not re.fullmatch(r"0|[1-9]\d*", text):
-                continue
-            if _badge_digits_support(pending[key], text):
+        supported = {
+            key: pending[key] for key, text in gray.items()
+            if re.fullmatch(r"0|[1-9]\d*", text) and _badge_digits_support(pending[key], text)
+        }
+        if not supported:
+            return counts
+        binary = self._recognize_badges(supported, "0123456789", cutoff=98)
+        for key in supported:
+            text = gray[key]
+            if text == binary.get(key):
                 counts[key] = int(text)
         return counts
 
     def _decode_badges(self, badges, scale):
         values = {}
         counts = {}
+        tried_native = set()
         percent_badges = {}
         timer_digits = {}
         percent_fallback = {}
@@ -1198,6 +1231,7 @@ class DebuffDetector:
                 if text is not None and re.fullmatch(r"0|[1-9]\d*", text):
                     values[key] = (None, None, int(text))
                     continue
+                tried_native.add(key)
             if kind == "count":
                 counts[key] = badge
                 continue
@@ -1255,7 +1289,10 @@ class DebuffDetector:
                 duration = _timer_seconds(minutes, seconds)
                 if duration is not None:
                     values[key] = (duration, None, None)
-        values.update({key: (None, None, count) for key, count in self._read_badge_counts(counts).items()})
+        values.update({
+            key: (None, None, count)
+            for key, count in self._read_badge_counts(counts, skip_native=tried_native).items()
+        })
         return values
 
     def _read_badges(self, badges, scale):
@@ -1311,11 +1348,27 @@ class DebuffDetector:
         matches, row_top = self._scan_icons(frame, scale, row_top)
         badges = {}
         keys_by_slot = {}
+        reused_by_slot = {}
+        crop_cache = getattr(self, "_badge_crop_cache", None)
+        next_crop_cache = {}
+        now_badge = time.monotonic()
+        by0 = max(0, round(self.badge_top * scale) - row_top)
+        by1 = min(frame.shape[0], round(self.badge_bottom * scale) - row_top)
         for index, center, name, _, _ in matches:
             if center is None:
                 keys_by_slot[index] = ()
                 continue
             can_show_count = self.default_count_badges or name in self._flat_badges
+            bx0 = max(0, round(center - _BADGE_HALF_WIDTH * scale))
+            bx1 = min(frame.shape[1], round(center + _BADGE_HALF_WIDTH * scale))
+            raw_badge = frame[by0:by1, bx0:bx1, :3]
+            ckey = (index, name, bx0, bx1, by0, by1, round(scale, 4), can_show_count)
+            cached_slot = crop_cache.get(ckey) if crop_cache is not None else None
+            if cached_slot is not None and now_badge < cached_slot[2] and np.array_equal(raw_badge, cached_slot[0]):
+                reused_by_slot[index] = cached_slot[1]
+                next_crop_cache[ckey] = cached_slot
+                keys_by_slot[index] = ()
+                continue
             first, second = self._badge_lines(frame, center, scale, row_top, can_show_count=can_show_count)
             keys = []
             for kind, badge in zip(self._badge_kinds(name, second is not None), (first, second)):
@@ -1323,12 +1376,24 @@ class DebuffDetector:
                     key = (name, kind, scale, badge.shape, badge.tobytes())
                     badges[key] = badge
                     keys.append(key)
-            keys_by_slot[index] = keys
-        readings = self._read_badges(badges, scale)
+            keys_by_slot[index] = (keys, ckey, raw_badge)
+        readings = self._read_badges(badges, scale) if badges else {}
         observations = []
         any_unread = False
         for index, _, name, path, artwork in matches:
-            keys = keys_by_slot[index]
+            reused = reused_by_slot.get(index)
+            if reused is not None:
+                seconds, percentage, flat, timer_vis, mag_vis, was_unread = reused
+                if was_unread:
+                    any_unread = True
+                observations.append(DebuffObservation(
+                    name=name, source_slot=index, icon_path=path, duration_seconds=seconds,
+                    magnitude_percent=percentage, magnitude_flat=flat, timer_visible=timer_vis,
+                    magnitude_visible=mag_vis, icon_rgb=artwork,
+                ))
+                continue
+            slot_entry = keys_by_slot[index]
+            keys = slot_entry[0] if slot_entry else ()
             seconds, percentage, flat = None, None, None
             for key in keys:
                 duration, magnitude, count = readings[key]
@@ -1342,14 +1407,24 @@ class DebuffDetector:
                             and _timer_parts(badges[keys[-1]], scale) is not None)
             unread_value = (bool(keys) and keys[0][1] not in _TIMER_KINDS and readings[keys[0]] == _NO_BADGE
                             and (len(keys) > 1 or not unread_timer))
-            if unread_timer or unread_value:
+            is_unread = unread_timer or unread_value
+            if is_unread:
                 any_unread = True
+            timer_vis = seconds is not None or unread_timer
+            mag_vis = percentage is not None or flat is not None or unread_value
+            if slot_entry:
+                _, ckey, raw_badge = slot_entry
+                expires = now_badge + 0.5 if is_unread else float("inf")
+                next_crop_cache[ckey] = (
+                    raw_badge.copy(), (seconds, percentage, flat, timer_vis, mag_vis, is_unread), expires,
+                )
             observations.append(DebuffObservation(
                 name=name, source_slot=index, icon_path=path, duration_seconds=seconds,
-                magnitude_percent=percentage, magnitude_flat=flat, timer_visible=seconds is not None or unread_timer,
-                magnitude_visible=percentage is not None or flat is not None or unread_value,
-                icon_rgb=artwork,
+                magnitude_percent=percentage, magnitude_flat=flat, timer_visible=timer_vis,
+                magnitude_visible=mag_vis, icon_rgb=artwork,
             ))
+        if crop_cache is not None:
+            self._badge_crop_cache = next_crop_cache
         result = tuple(observations)
         # Only watch the active left prefix plus trailing empty probe slots so moving
         # 3D world scenery on the empty right side of the top strip never forces re-scans.
@@ -1399,13 +1474,58 @@ class BuffDetector(DebuffDetector):
         return ("buff_value" if profile == "value" else "buff_badge"), "buff_badge"
 
     def _scan_icons(self, frame, scale, row_top):
-        lead_width = min(frame.shape[1], int(np.ceil((136.5 + 3 * _SLOT_PITCH + 38) * scale)))
+        h, w = frame.shape[:2]
+        last_grid = getattr(self, "_last_grid", None)
+        # Fast empty-row check when no grid was active on the previous scan.
+        if last_grid is None:
+            probe_w = min(w, int(np.ceil((136.5 + _SLOT_PITCH + 38) * scale)))
+            probe_h = min(h, int(np.ceil((self.art_y + 9 + 34) * scale) - row_top) + 1)
+            if probe_h > 0 and probe_w > 0:
+                corner_hits = self._rim_channel_columns_bgr(frame[:probe_h, :probe_w])
+                min_hits = max(1, int(6 * scale))
+                if not any(int(col.sum()) >= min_hits for col in corner_hits.values()):
+                    return (), row_top
+
+        lead_panel_w = min(w, max(1, int(np.ceil(76 * scale)) + 1))
+        lead_panel_h = min(h, max(1, int(np.ceil(87 * scale)) + 1))
+        panel_slice = frame[:lead_panel_h, :lead_panel_w]
+        panel_rgb = (
+            cv2.cvtColor(panel_slice, cv2.COLOR_BGR2RGB)
+            if panel_slice.shape[2] in (3, 4)
+            else np.ascontiguousarray(panel_slice[:, :, 2::-1])
+        )
+        leading = self._leading_buff(panel_rgb, scale)
+
+        # Steady-state shortcut: probe the remembered active grid directly before
+        # running the 4-grid framed_slots search.
+        regular_grids = ((_FIRST_CENTER, 0), (_FIRST_CENTER + 25, 0))
+        meter_grids = ((136.5, 9), (136.5, 0))
+        if last_grid is not None and (last_grid in meter_grids) == bool(leading):
+            first, drop = last_grid
+            origin = row_top - round(drop * scale)
+            fast_matches = self._match_icons(frame, scale, origin, first * scale)
+            if (fast_matches and fast_matches[0][0] == 0 and fast_matches[0][3]
+                    and fast_matches[0][1] is not None
+                    and abs(fast_matches[0][1] - first * scale) <= 3 * scale):
+                if first != _FIRST_CENTER + 25:
+                    return ((leading, *fast_matches) if leading else fast_matches), origin
+                # Ensure a removed separator did not shift icons left to _FIRST_CENTER.
+                left_w = min(w, int(np.ceil((_FIRST_CENTER + 36) * scale)) + 1)
+                left_slice = frame[:, :left_w]
+                left_rgb = (
+                    cv2.cvtColor(left_slice, cv2.COLOR_BGR2RGB)
+                    if left_slice.shape[2] in (3, 4)
+                    else np.ascontiguousarray(left_slice[:, :, 2::-1])
+                )
+                if self._frame_color(left_rgb, _FIRST_CENTER * scale, self.art_y * scale - row_top, scale) is None:
+                    return fast_matches, origin
+
+        lead_width = min(w, int(np.ceil((136.5 + 3 * _SLOT_PITCH + 38) * scale)))
         lead_slice = frame[:, :lead_width]
         if lead_slice.shape[2] in (3, 4):
             lead_rgb = cv2.cvtColor(lead_slice, cv2.COLOR_BGR2RGB)
         else:
             lead_rgb = np.ascontiguousarray(lead_slice[:, :, 2::-1])
-        leading = self._leading_buff(lead_rgb, scale)
 
         def framed_slots(grid):
             first, drop = grid
@@ -1424,24 +1544,24 @@ class BuffDetector(DebuffDetector):
 
         # The separator alone shifts the grid right. A leading framed effect
         # with a meter also occupies space and can lower the regular row.
-        regular_grids = ((_FIRST_CENTER, 0), (_FIRST_CENTER + 25, 0))
-        meter_grids = ((136.5, 9), (136.5, 0))
         grids = meter_grids + regular_grids if leading else regular_grids + meter_grids
         scores = [framed_slots(grid) for grid in grids]
         best = max(scores)
         candidates = []
-        for (first, drop), score in zip(grids, scores):
+        for grid, score in zip(grids, scores):
             if score == best:
+                first, drop = grid
                 origin = row_top - round(drop * scale)
-                candidates.append((self._match_icons(frame, scale, origin, first * scale, lead_rgb), origin))
+                candidates.append((self._match_icons(frame, scale, origin, first * scale, lead_rgb), origin, grid))
                 if not best:
                     # Keep the default grid's alignment corrections for weak rims.
                     break
         # The leading artwork can resemble a colored rim on another grid.
         # Prefer the grid with catalog matches when frame counts are tied.
-        matches, badge_top = max(candidates, key=lambda item: (
+        matches, badge_top, best_grid = max(candidates, key=lambda item: (
             sum(bool(match[3]) for match in item[0]), len(item[0]),
         ))
+        self._last_grid = best_grid if matches else None
         return ((leading, *matches) if leading else matches), badge_top
 
     def _leading_buff(self, image, scale):
@@ -1465,13 +1585,23 @@ class BuffDetector(DebuffDetector):
             panel = image.resize((width, height), Image.Resampling.BILINEAR,
                                  box=(0, 0, width * scale, height * scale))
             panel_rgb = np.asarray(panel)
-        red, green, blue = np.moveaxis(panel_rgb.astype(np.int16), 2, 0)
-        gold = (red >= 65) & (green >= 55) & (red - blue >= 12) & (green - blue >= 6)
-        if (gold[3:12, 15:65].mean(axis=1).max() < 0.65
-                or gold[12:58, 7:17].mean(axis=0).max() < 0.55
+        # Check the compact top gold edge first so non-meter rows exit in microseconds.
+        top_r, top_g, top_b = cv2.split(panel_rgb[3:12, 15:65])
+        top_gold = (
+            (top_r >= 65) & (top_g >= 55)
+            & (cv2.subtract(top_r, top_b) >= 12) & (cv2.subtract(top_g, top_b) >= 6)
+        )
+        if top_gold.mean(axis=1).max() < 0.65:
+            return None
+        red, green, blue = cv2.split(panel_rgb)
+        gold = (
+            (red >= 65) & (green >= 55)
+            & (cv2.subtract(red, blue) >= 12) & (cv2.subtract(green, blue) >= 6)
+        )
+        if (gold[12:58, 7:17].mean(axis=0).max() < 0.55
                 or gold[12:58, 63:74].mean(axis=0).max() < 0.55):
             return None
-        meter = (red >= 58) & (red - np.maximum(green, blue) >= 26)
+        meter = (red >= 58) & (cv2.subtract(red, cv2.max(green, blue)) >= 26)
         if np.count_nonzero(meter[69:84, 21:61].mean(axis=1) >= 0.16) < 3:
             return None
         boxes = [(17 + dx, 11 + dy, 64 + dx, 58 + dy)
