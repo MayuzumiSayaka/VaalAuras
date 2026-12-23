@@ -359,8 +359,16 @@ def _compute_overlay_foreground_np(rgb_np, chroma_reject=1.15):
     effective_min = np.maximum(local_min_w, local_min_dark * 0.72)
     local_max_w = _max_filter_5x5(white_core)
 
-    is_outline = (dark_val < 95.0) & (local_max_w > 110.0)
-    is_glyph_core = (white_core > 155.0) & (effective_min < 65.0)
+    # Allow semi-transparent dark outlines over bright snow while still rejecting colored VFX and flat flashes.
+    snow_outline_gate = (
+        np.clip((local_max_w - local_min_w - 80.0) * (1.0 / 65.0), 0.0, 1.0)
+        * np.clip((135.0 - local_min_dark) * (1.0 / 45.0), 0.0, 1.0)
+        * (local_max_w >= 205.0).astype(np.float32)
+    )
+    is_outline = ((dark_val < 95.0) & (local_max_w > 110.0)) | (
+        (dark_val < 130.0) & (local_max_w >= 205.0) & ((local_max_w - dark_val) >= 85.0)
+    )
+    is_glyph_core = (white_core > 155.0) & ((effective_min < 65.0) | (snow_outline_gate >= 0.45))
     bg_wt = np.where(is_outline | is_glyph_core, 0.0, 1.0).astype(np.float32)
     wt_mean = _box_filter_2d(bg_wt, 13, 27)
     val_mean = _box_filter_2d(white_core * bg_wt, 13, 27)
@@ -380,16 +388,19 @@ def _compute_overlay_foreground_np(rgb_np, chroma_reject=1.15):
     alpha_high = np.max(np.where(valid_channels, alpha_channels, 0.0), axis=2)
     alpha_spread = np.where(valid_count >= 2, alpha_high - alpha_low, 0.0)
     alpha_agreement = np.where(valid_count >= 2, np.clip(1.0 - alpha_spread / 0.35, 0.0, 1.0), 0.55)
-    text_context = (local_max_w > 110.0) & (effective_min < 68.0)
+    text_context = (local_max_w > 110.0) & ((effective_min < 68.0) | (snow_outline_gate >= 0.45))
     white_alpha = alpha_mean * alpha_agreement * text_context.astype(np.float32) * 255.0
     alpha_local_min = _min_filter_5x5(white_alpha)
     alpha_halo = np.clip((white_alpha - alpha_local_min) / 42.0, 0.05, 1.0)
-    alpha_outline_gate = np.clip((76.0 - np.maximum(alpha_local_min, local_min_dark * 0.72)) / 54.0, 0.08, 1.0)
+    alpha_outline_gate = np.maximum(
+        np.clip((76.0 - np.maximum(alpha_local_min, local_min_dark * 0.72)) / 54.0, 0.08, 1.0),
+        snow_outline_gate,
+    )
     alpha_signal = white_alpha * alpha_halo * alpha_outline_gate
 
     # A glyph stroke MUST sit next to its true dark HUD outline.
     halo_contrast = np.clip((white_core - local_min_w) / 42.0, 0.05, 1.0)
-    dark_outline_gate = np.clip((76.0 - effective_min) / 54.0, 0.08, 1.0)
+    dark_outline_gate = np.maximum(np.clip((76.0 - effective_min) / 54.0, 0.08, 1.0), snow_outline_gate)
     outline_boost = np.clip((72.0 - effective_min) * (local_max_w * (1.0 / 255.0)), 0.0, 255.0)
 
     fg_signal = (
@@ -400,7 +411,7 @@ def _compute_overlay_foreground_np(rgb_np, chroma_reject=1.15):
     # Over bright pure-white flashes, erase open white background outside the 1px dark outline.
     white_bg_frac = float((white_core > 180.0).mean()) if white_core.size else 0.0
     if white_bg_frac > 0.25:
-        encl = _enclosed_outline_mask_np(dark_val < 120.0, radius=max(5, int(round(f.shape[0] * 0.28))))
+        encl = _enclosed_outline_mask_np(dark_val < 130.0, radius=max(5, int(round(f.shape[0] * 0.28))))
         is_wb = min(1.0, (white_bg_frac - 0.25) * 6.0)
         bg_gate = np.where(encl, 1.0, 1.0 - is_wb).astype(np.float32)
         fg_signal = fg_signal * bg_gate
@@ -825,35 +836,95 @@ def _channel_bounds(bgr):
 _RESOURCE_OUTLINE_KERNEL = np.ones((5, 5), dtype=np.uint8)
 
 
+def _scenery_escape_mask(
+    binary, scale, top_limit=0, bot_limit=None, max_w_scale=15.0, *,
+    keep_slash=False, check_sides=False,
+):
+    """Identify bright components that exit the text band or exceed digit width (Ritual lines, borders, snow)."""
+    h, w = binary.shape
+    if bot_limit is None:
+        bot_limit = h - 1
+    n_cc, labels, stats, _ = cv2.connectedComponentsWithStats(binary.astype(np.uint8), connectivity=8)
+    if n_cc <= 1:
+        return np.zeros((h, w), dtype=bool)
+    lefts = stats[1:, cv2.CC_STAT_LEFT]
+    tops = stats[1:, cv2.CC_STAT_TOP]
+    heights = stats[1:, cv2.CC_STAT_HEIGHT]
+    widths = stats[1:, cv2.CC_STAT_WIDTH]
+    rights = lefts + widths - 1
+    bots = tops + heights - 1
+    max_w = max(14.0, float(max_w_scale) * scale)
+    if keep_slash:
+        slash_like = (
+            (tops >= max(1, int(round(1.5 * scale))))
+            & (widths <= 8.0 * scale)
+            & (heights >= 14.0 * scale)
+            & (heights <= 20.0 * scale)
+        )
+        bad = (tops <= top_limit) | ((bots >= bot_limit) & (~slash_like)) | (widths > max_w)
+    else:
+        bad = (tops <= top_limit) | (bots >= bot_limit) | (widths > max_w)
+    if check_sides:
+        bad = bad | (lefts <= 0) | (rights >= w - 1)
+    if not bad.any():
+        return np.zeros((h, w), dtype=bool)
+    lookup = np.zeros(n_cc, dtype=bool)
+    lookup[1:] = bad
+    return lookup[labels]
+
+
 def _resource_glyph_ink(bgr):
     # Keep a bright stroke core and a softer antialiasing band. The band lets
     # the same glyph match across changes in the scenery behind it.
     lo, hi = _channel_bounds(bgr)
     chroma = hi - lo
-    edge = lo - cv2.erode(lo, _RESOURCE_OUTLINE_KERNEL)
-    core = (lo >= RESOURCE_WHITE_LEVEL) & (edge >= 65)
-    stroke = (lo >= 140) & (chroma <= 65) & (edge >= 32) & _resource_white_support(lo)
+    eroded = cv2.erode(lo, _RESOURCE_OUTLINE_KERNEL)
+    edge = lo - eroded
+    dark_near = eroded <= 125
+    core = (lo >= RESOURCE_WHITE_LEVEL) & (edge >= 65) & dark_near
+    stroke = (lo >= 140) & (chroma <= 65) & (edge >= 32) & dark_near & _resource_white_support(lo)
     return core.astype(np.uint8) + stroke
 
 
 def _life_digit_span(ink, scale):
     """Find the number cluster, including the thin strokes before a thousands comma."""
-    columns = np.flatnonzero(np.count_nonzero(ink, axis=0) >= max(2, round(2 * scale)))
+    h, w = ink.shape
+    core = ink == 2
+    if h >= 6 and w >= 6 and core.any():
+        bad_core = _scenery_escape_mask(core, scale, keep_slash=True, check_sides=True)
+        clean_core = core & (~bad_core)
+        if clean_core.any():
+            near_core = cv2.dilate(clean_core.astype(np.uint8), _KERNEL_3X3) > 0
+            clean_ink = np.where(clean_core | ((ink == 1) & near_core & (~bad_core)), ink, 0)
+        else:
+            clean_ink = np.where(~bad_core, ink, 0)
+    else:
+        clean_ink = ink
+    slash = _resource_glyph_bank(round(scale, 3))[0]["/"]["core"]
+    pad = max(2, round(4 * scale))
+    mask = cv2.copyMakeBorder(clean_ink.astype(np.float32), pad, pad, 0, 0, cv2.BORDER_CONSTANT)
+    center = None
+    band = clean_ink
+    if mask.shape[0] >= slash.shape[0] and mask.shape[1] >= slash.shape[1]:
+        scores = cv2.matchTemplate(mask, slash, cv2.TM_CCORR_NORMED)
+        _, confidence, _, (x, y) = cv2.minMaxLoc(scores)
+        if confidence >= 0.80:
+            center = x + slash.shape[1] // 2
+            y0 = max(0, y - pad + int(round(1.5 * scale)))
+            y1 = min(h, y - pad + slash.shape[0])
+            if y1 > y0:
+                band = clean_ink[y0:y1]
+    columns = np.flatnonzero(np.count_nonzero(band, axis=0) >= max(2, round(2 * scale)))
     if not len(columns):
         return 0, 0, None
     gaps = np.flatnonzero(np.diff(columns) > 10 * scale)
     groups = np.split(columns, gaps + 1) if len(gaps) else (columns,)
-    digits = max(groups, key=len)
+    digits = None
+    if center is not None:
+        digits = next((g for g in groups if g[0] - 4 * scale <= center <= g[-1] + 4 * scale), None)
+    if digits is None:
+        digits = max(groups, key=len)
     left, right = int(digits[0]), int(digits[-1]) + 1
-    slash = _resource_glyph_bank(round(scale, 3))[0]["/"]["core"]
-    pad = max(2, round(4 * scale))
-    mask = cv2.copyMakeBorder(ink.astype(np.float32), pad, pad, 0, 0, cv2.BORDER_CONSTANT)
-    center = None
-    if mask.shape[0] >= slash.shape[0] and mask.shape[1] >= slash.shape[1]:
-        scores = cv2.matchTemplate(mask, slash, cv2.TM_CCORR_NORMED)
-        _, confidence, _, (x, _) = cv2.minMaxLoc(scores)
-        if confidence >= 0.80:
-            center = x + slash.shape[1] // 2
     return left, right, center
 
 
@@ -1094,6 +1165,14 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None, min_
     # and pure white (255), while staying strong on black outlines even with 4:2:0 portal bleed.
     dark_metric = 0.55 * hi_f + 0.45 * lum_f
     d_obs = np.clip((162.0 - dark_metric) * (1.0 / 120.0), 0.0, 1.0)
+    near_white = cv2.dilate(((lo >= white_thr) & ((hi - lo) <= 35)).astype(np.uint8), _KERNEL_3X3) > 0
+    local_hi = cv2.dilate(dark_metric, _RESOURCE_OUTLINE_KERNEL)
+    d_snow = np.where(
+        near_white & (dark_metric < 145.0) & (local_hi >= 195.0),
+        np.clip((local_hi - dark_metric - 55.0) * (1.0 / 85.0), 0.0, 1.0),
+        0.0,
+    )
+    d_obs = np.maximum(d_obs, d_snow)
 
     # White core: soft-chroma neutral white + outline-boosted thin-stroke recovery inside true dark outlines.
     w_floor = 105.0 if scale >= 0.85 else 90.0
@@ -1178,12 +1257,23 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None, min_
     w_pad_w = w_pad.shape[1]
     min_char_w = min(templates[ch]["w"] for ch in _RESOURCE_GLYPH_BODY_CHARS)
     hud_core_bin = None
+    escape_cache = {}
 
     def get_hud_core_bin():
         nonlocal hud_core_bin
         if hud_core_bin is None:
             hud_core_bin = (lo_pad >= white_thr) & (cv2.dilate((d_pad >= 0.42).astype(np.uint8), _KERNEL_3X3) > 0)
         return hud_core_bin
+
+    def get_escape_mask(y0):
+        mask = escape_cache.get(y0)
+        if mask is None:
+            bright = (w_pad > 0.58) & (d_pad < 0.25)
+            top_lim = y0 + max(0, int(round(0.5 * scale)))
+            bot_lim = y0 + h_t - max(1, int(round(1.5 * scale)))
+            mask = _scenery_escape_mask(bright, scale, top_limit=top_lim, bot_limit=bot_lim, max_w_scale=15.0)
+            escape_cache[y0] = mask
+        return mask
 
     def eval_y_scores(y0):
         # Zero-copy BLAS GEMM scores all 11 chars across both channels in ~25 microseconds.
@@ -1216,6 +1306,7 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None, min_
         peak_hits = 0
         digit_cnt = 0
         max_lo_seen = 0
+        esc = get_escape_mask(y0)
         for ch, bx in placements:
             t = templates[ch]
             w_c = t["w"]
@@ -1235,6 +1326,11 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None, min_
                 lo_patch = lo_pad[y0 : y0 + h_t, bx : bx + w_c]
                 p_mask = t["peak_mask"]
                 if p_mask.any():
+                    if ch != "/":
+                        lit_p = (w_pad[y0 : y0 + h_t, bx : bx + w_c] > 0.58) & p_mask
+                        lit_cnt = int(np.count_nonzero(lit_p))
+                        if lit_cnt and int(np.count_nonzero(esc[y0 : y0 + h_t, bx : bx + w_c] & lit_p)) * 2 >= lit_cnt:
+                            return False
                     lo_core = lo_patch[p_mask]
                     lo_max = int(lo_core.max())
                     if lo_max > max_lo_seen:
@@ -1254,7 +1350,7 @@ def _read_native_resource_pair(bgr, *, scale=1.0, prev_max=None, hint=None, min_
         x1 = min(w_pad_w, int(x1))
         if x1 - x0 < 3 or ry1 <= ry0:
             return False
-        patch = hcb[ry0:ry1, x0:x1]
+        patch = hcb[ry0:ry1, x0:x1] & (~get_escape_mask(y0)[ry0:ry1, x0:x1])
         # Ignore full-height vertical UI/loot-box borders that run straight past top & bottom of the row.
         r_above = y0 + max(0, int(round(1 * scale)))
         r_below = min(w_pad.shape[0] - 1, y0 + h_t - max(1, int(round(2 * scale))))
@@ -1479,10 +1575,15 @@ def _resource_isolation_geometry(bgr):
     # keep only white strokes enclosed by true dark HUD outlines.
     if float((ink >= 120).mean()) > 0.28:
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-        dark = (0.55 * high.astype(np.float32) + 0.45 * gray) < 120.0
+        dark = (0.55 * high.astype(np.float32) + 0.45 * gray) < 130.0
         encl = _enclosed_outline_mask_np(dark, radius=max(5, int(round(height * 0.28))))
         ink = np.where(encl, ink, 0).astype(np.uint8)
         support = support & encl
+    if height >= 16 and width >= 16:
+        esc = _scenery_escape_mask(ink >= 60, max(0.5, height / 24.0), keep_slash=True)
+        if esc.any():
+            ink = np.where(esc, 0, ink).astype(np.uint8)
+            support = support & (~esc)
     _, labels_cc, stats, _ = cv2.connectedComponentsWithStats((ink >= 45).astype(np.uint8), connectivity=8)
     components = stats[1:]
     keep = (components[:, cv2.CC_STAT_HEIGHT] >= height * 0.29) & (components[:, cv2.CC_STAT_AREA] >= height * 0.17)
@@ -1524,9 +1625,13 @@ def _isolated_resource_image(bgr, *, projection="neutral"):
         ink = np.clip((neutral - 190) * (255 / 50), 0, 255).astype(np.uint8) * support
         if float((ink >= 120).mean()) > 0.28:
             gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY).astype(np.float32)
-            dark = (0.55 * high.astype(np.float32) + 0.45 * gray) < 120.0
+            dark = (0.55 * high.astype(np.float32) + 0.45 * gray) < 130.0
             encl = _enclosed_outline_mask_np(dark, radius=max(5, int(round(ink.shape[0] * 0.28))))
             ink = np.where(encl, ink, 0).astype(np.uint8)
+        if ink.shape[0] >= 16 and ink.shape[1] >= 16:
+            esc = _scenery_escape_mask(ink >= 60, max(0.5, ink.shape[0] / 24.0), keep_slash=True)
+            if esc.any():
+                ink = np.where(esc, 0, ink).astype(np.uint8)
         columns = np.flatnonzero((ink >= 40).any(axis=0))
         if len(columns) < 8:
             return None

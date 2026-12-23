@@ -616,7 +616,16 @@ class _GpuCrnnReader:
             white_core.unsqueeze(0).unsqueeze(0), kernel_size=5, stride=1, padding=2
         ).squeeze(0).squeeze(0)
 
-        bg_wt = (~((dark_val < 95.0) & (local_max_w > 110.0)) & ~((white_core > 155.0) & (effective_min < 65.0))).to(torch.float32)
+        snow_outline_gate = (
+            ((local_max_w - local_min_w - 80.0) * (1.0 / 65.0)).clamp(0.0, 1.0)
+            * ((135.0 - local_min_dark) * (1.0 / 45.0)).clamp(0.0, 1.0)
+            * (local_max_w >= 205.0).to(torch.float32)
+        )
+        is_outline = ((dark_val < 95.0) & (local_max_w > 110.0)) | (
+            (dark_val < 130.0) & (local_max_w >= 205.0) & ((local_max_w - dark_val) >= 85.0)
+        )
+        is_glyph_core = (white_core > 155.0) & ((effective_min < 65.0) | (snow_outline_gate >= 0.45))
+        bg_wt = (~is_outline & ~is_glyph_core).to(torch.float32)
         wt_mean = F.avg_pool2d(
             bg_wt.unsqueeze(0).unsqueeze(0), kernel_size=(13, 27), stride=1, padding=(6, 13), count_include_pad=False
         ).squeeze(0).squeeze(0)
@@ -645,17 +654,23 @@ class _GpuCrnnReader:
             (1.0 - alpha_spread * (1.0 / 0.35)).clamp(0.0, 1.0),
             torch.full_like(alpha_mean, 0.55),
         )
-        text_context = ((local_max_w > 110.0) & (effective_min < 68.0)).to(alpha_mean.dtype)
+        text_context = ((local_max_w > 110.0) & ((effective_min < 68.0) | (snow_outline_gate >= 0.45))).to(alpha_mean.dtype)
         white_alpha = alpha_mean * alpha_agreement * text_context * 255.0
         alpha_local_min = -F.max_pool2d(
             (-white_alpha).unsqueeze(0).unsqueeze(0), kernel_size=5, stride=1, padding=2
         ).squeeze(0).squeeze(0)
         alpha_halo = ((white_alpha - alpha_local_min) * (1.0 / 42.0)).clamp_(0.05, 1.0)
-        alpha_outline_gate = ((76.0 - torch.maximum(alpha_local_min, local_min_dark * 0.72)) * (1.0 / 54.0)).clamp_(0.08, 1.0)
+        alpha_outline_gate = torch.maximum(
+            ((76.0 - torch.maximum(alpha_local_min, local_min_dark * 0.72)) * (1.0 / 54.0)).clamp_(0.08, 1.0),
+            snow_outline_gate,
+        )
         alpha_signal = white_alpha * alpha_halo * alpha_outline_gate
 
         halo_factor = ((white_core - local_min_w) * (1.0 / 42.0)).clamp_(0.05, 1.0)
-        dark_outline_gate = ((76.0 - effective_min) * (1.0 / 54.0)).clamp_(0.08, 1.0)
+        dark_outline_gate = torch.maximum(
+            ((76.0 - effective_min) * (1.0 / 54.0)).clamp_(0.08, 1.0),
+            snow_outline_gate,
+        )
         outline_boost = ((72.0 - effective_min) * (local_max_w * (1.0 / 255.0))).clamp_(0.0, 255.0)
 
         stroke = (white_core - 0.88 * w_bg + 0.65 * outline_boost).clamp_(0.0, 255.0) * (
@@ -665,7 +680,7 @@ class _GpuCrnnReader:
         white_bg_frac = (white_core > 180.0).to(torch.float32).mean()
         is_white_bg = ((white_bg_frac - 0.25) * 6.0).clamp(0.0, 1.0)
         encl = self._enclosed_outline_mask_gpu(
-            (dark_val < 120.0).to(torch.float32).unsqueeze(0).unsqueeze(0),
+            (dark_val < 130.0).to(torch.float32).unsqueeze(0).unsqueeze(0),
             radius=max(5, int(round(int(bgr_f32.shape[0]) * 0.28))),
         )
         bg_gate = 1.0 - is_white_bg * (1.0 - encl)

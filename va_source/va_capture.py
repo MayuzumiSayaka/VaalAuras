@@ -68,6 +68,7 @@ from va_perf_monitor import (
 from va_resources import (
     _calibrate_side_strips,
     _channel_bounds,
+    _clipped_life_maximum,
     _conflicting_resource_rows,
     _easyocr_resource_pair,
     _explicit_resource_pair,
@@ -1355,10 +1356,19 @@ class CaptureWorker:
                             if digits != life_pair:
                                 glyph_boxes.pop("life", None)
                         elif life_pair:
-                            span = _life_digit_span(_resource_glyph_ink(crop), scale)
-                            if _life_read_mismatch(life_pair, span, scale):
-                                glyph_boxes.pop("life", None)
-                                readings["life"] = recover_full_life(crop, span, maximum)
+                            npair, navg, nmin, nmrg, _, _ = _read_native_resource_pair(
+                                crop, scale=scale, prev_max=maximum,
+                            )
+                            if (npair is not None and navg >= 0.76 and nmin >= 0.66 and nmrg >= 0.06
+                                    and not _clipped_life_maximum(*npair)):
+                                readings["life"] = npair
+                                if npair != life_pair:
+                                    glyph_boxes.pop("life", None)
+                            else:
+                                span = _life_digit_span(_resource_glyph_ink(crop), scale)
+                                if _life_read_mismatch(life_pair, span, scale):
+                                    glyph_boxes.pop("life", None)
+                                    readings["life"] = recover_full_life(crop, span, maximum)
                     calibrated_strips.update(strips)
                     verified_number_rows.update(numbered_rows)
                     now_cal = time.monotonic()
@@ -2706,6 +2716,9 @@ class CaptureWorker:
                                     if (navg >= 0.72 and nmin >= 0.60 and nmrg >= 0.05
                                             and not self.stats[name].needs_digit_confirmation(npair)):
                                         native_corroborated.add(name)
+                                        if (name == "life" and navg >= 0.76 and nmin >= 0.66 and nmrg >= 0.06
+                                                and not _clipped_life_maximum(*npair)):
+                                            life_verified = True
                                     elif (name == "life" and prev_max == maximum
                                           and self.stats[name].needs_current_confirmation(npair)
                                           and (npair[0] > maximum) != (self.stats[name].cur > maximum)):

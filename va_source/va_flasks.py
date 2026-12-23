@@ -143,7 +143,7 @@ def _build_template(name, kind, mode, path):
     hardware = alpha & (~liq)
     hw_dilated = cv2.dilate(hardware.astype(np.uint8), _HORIZ_KERNEL).astype(bool)
     interior = liq & (~hw_dilated)
-    clean_src = interior if (mode != "cyan" and interior.sum() >= 150) else liq
+    clean_src = interior if (mode not in ("cyan", "magenta") and interior.sum() >= 150) else liq
 
     row_counts = clean_src.sum(axis=1)
     min_px = 2 if (mode in ("cyan", "silver") or clean_src.sum() < 250) else 3

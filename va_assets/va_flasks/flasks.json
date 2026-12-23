@@ -142,5 +142,11 @@
     "kind": "mana",
     "mode": "cyan",
     "icon": "uhtreds_chalice.webp"
+  },
+  {
+    "name": "Cradle of Blood",
+    "kind": "mana",
+    "mode": "magenta",
+    "icon": "cradle_of_blood.webp"
   }
 ]
