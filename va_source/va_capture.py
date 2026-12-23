@@ -2301,6 +2301,8 @@ class CaptureWorker:
                                 perf_mon.record_worker_cycle(max(0.0, wall_ms - gpu_ms), gpu_ms)
 
                             delay = max(0.0, cached_poll_delay - (time.monotonic() - started))
+                            if camera is None:
+                                delay = max(delay, 0.004)
                             wait_for_next_hud(delay)
                             continue
 
@@ -3203,6 +3205,8 @@ class CaptureWorker:
                                 reclaim_memory(now_ts=now, request_gc=True)
 
                         delay = max(0.0, cached_poll_delay - (time.monotonic() - started))
+                        if camera is None:
+                            delay = max(delay, 0.004)
                         wait_for_next_hud(delay)
         except Exception as error:
             if incidents is not None:

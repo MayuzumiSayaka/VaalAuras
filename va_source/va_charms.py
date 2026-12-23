@@ -14,7 +14,7 @@ from va_config import APP_DIR, CHARM_SLOT_COUNT, DATA_DIR, REFERENCE_SIZE
 from va_debuff_detection import _badge_digit_scores, recognize_badges
 
 
-CHARM_SCAN_INTERVAL = 0.20
+CHARM_SCAN_INTERVAL = 0.05
 CHARM_ART_SIZE = 42
 
 # Native HUD coordinates at 1920x1080. The strip is anchored to the
