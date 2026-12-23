@@ -1003,13 +1003,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._schedule_save()
         self._update_check_inflight = True
         self._sync_update_check_button()
-        lbl = getattr(self, "_update_status_label", None)
-        if manual and lbl is not None:
-            try:
-                if lbl.winfo_exists():
-                    lbl.configure(text="Checking for updates...")
-            except tk.TclError:
-                pass
+        if manual:
+            self._set_update_status("Checking for updates...")
 
         def _worker():
             try:
@@ -1042,24 +1037,16 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             except tk.TclError:
                 pass
 
-        lbl = getattr(self, "_update_status_label", None)
         if failed or release is None:
-            if manual and lbl is not None:
-                try:
-                    if lbl.winfo_exists():
-                        lbl.configure(text="Could not check for updates. Try again." if failed
-                                      else f"Up to date (v{APP_VERSION}).")
-                except tk.TclError:
-                    pass
+            if manual:
+                self._set_update_status(
+                    "Could not check for updates. Try again." if failed
+                    else f"Up to date (v{APP_VERSION})."
+                )
             return
 
         self._available_update = release
-        if lbl is not None:
-            try:
-                if lbl.winfo_exists():
-                    lbl.configure(text=f"Update v{release.version} available!")
-            except tk.TclError:
-                pass
+        self._set_update_status(f"Update v{release.version} available!", highlight=True)
 
         skipped = str(self.settings.get("skipped_update_version") or "").strip()
         if manual or skipped != release.version:

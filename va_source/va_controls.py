@@ -531,6 +531,24 @@ class SettingsControls:
             value = wintypes.DWORD(int.from_bytes(bytes.fromhex(color[1:]), "little"))
             set_attribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
 
+    def _set_update_status(self, text, *, highlight=False):
+        lbl = getattr(self, "_update_status_label", None)
+        if lbl is None:
+            return
+        try:
+            if not lbl.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        theme = self._app_theme()
+        message = text or ""
+        lbl.configure(text=message, fg=theme.accent_hi if highlight else theme.muted)
+        if message:
+            if not lbl.winfo_ismapped():
+                lbl.pack(anchor="w", pady=(2, 4))
+        else:
+            lbl.pack_forget()
+
     def _label(self, parent, text, color=None, size=10, bold=False, **kwargs):
         if color is None:
             color = self._app_theme().text
@@ -1765,12 +1783,12 @@ class SettingsControls:
             compact=True,
         )
         self.check_updates_btn.pack(side="right")
-        avail = getattr(self, "_available_update", None)
-        init_status = f"Update v{avail.version} available!" if avail is not None else "Checks automatically for new releases."
         self._update_status_label = self._label(
-            parent, init_status, theme.accent_hi if avail is not None else theme.muted, 8, wraplength=250, justify="left",
+            parent, "", theme.muted, 8, wraplength=250, justify="left",
         )
-        self._update_status_label.pack(anchor="w", pady=(2, 4))
+        avail = getattr(self, "_available_update", None)
+        if avail is not None:
+            self._set_update_status(f"Update v{avail.version} available!", highlight=True)
         self._sync_update_check_button()
 
     def _build_utility_settings(self, parent):
