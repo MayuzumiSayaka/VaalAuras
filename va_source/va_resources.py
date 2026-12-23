@@ -1664,7 +1664,7 @@ def _recognize_isolated_resources(ocr, crops, *, projection="neutral", gpu_reade
             images[name] = image
     if not images:
         return {}
-    if (gpu_reader is not None and gpu_reader.enabled and gpu_reader.use_cuda
+    if (gpu_reader is not None and gpu_reader.enabled
             and all(image.shape[1] >= image.shape[0] for image in images.values())):
         try:
             reads = gpu_reader.recognize_number_images(tuple(images.values()))

@@ -473,19 +473,20 @@ class _GpuCrnnReader:
         buffer = self._get_batch_buf(n_imgs, width)
         track = self.use_cuda and is_perf_tracking_active()
         t0 = time.perf_counter() if track else 0.0
-        buffer.copy_(host_view, non_blocking=False)
-        buffer.div_(255.0).sub_(0.5).div_(0.5)
-        logits = self.model(buffer, self.text_for_pred[:n_imgs])
-        probabilities, tokens = logits.index_select(2, self.allow_indices).softmax(dim=2).max(dim=2)
-        nonblank = tokens.ne(0)
-        lengths = nonblank.sum(dim=1)
-        log_probabilities = probabilities.clamp_min(1e-30).log().masked_fill(~nonblank, 0)
-        confidence = (log_probabilities.sum(dim=1) * (2 / lengths.clamp_min(1).sqrt())).exp()
-        confidence.masked_fill_(lengths == 0, 0)
+        with torch.inference_mode():
+            buffer.copy_(host_view, non_blocking=False)
+            buffer.div_(255.0).sub_(0.5).div_(0.5)
+            logits = self.model(buffer, self.text_for_pred[:n_imgs])
+            probabilities, tokens = logits.index_select(2, self.allow_indices).softmax(dim=2).max(dim=2)
+            nonblank = tokens.ne(0)
+            lengths = nonblank.sum(dim=1)
+            log_probabilities = probabilities.clamp_min(1e-30).log().masked_fill(~nonblank, 0)
+            confidence = (log_probabilities.sum(dim=1) * (2 / lengths.clamp_min(1).sqrt())).exp()
+            confidence.masked_fill_(lengths == 0, 0)
 
-        # Bring back tokens and one score per row, without moving the full logits to the CPU.
-        decoded = torch.cat((tokens.to(confidence.dtype), confidence[:, None]), dim=1)
-        rows = self._read_output(decoded).tolist()
+            # Bring back tokens and one score per row, without moving the full logits to the CPU.
+            decoded = torch.cat((tokens.to(confidence.dtype), confidence[:, None]), dim=1)
+            rows = self._read_output(decoded).tolist()
         if track:
             add_thread_gpu_ms((time.perf_counter() - t0) * 1000.0)
         return [

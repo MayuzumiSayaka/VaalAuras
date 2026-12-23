@@ -7,6 +7,7 @@ import gc
 import math
 import os
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -67,6 +68,7 @@ from va_perf_monitor import (
     trim_process_working_set,
 )
 from va_resources import (
+    Stat,
     _calibrate_side_strips,
     _channel_bounds,
     _clipped_life_maximum,
@@ -197,6 +199,113 @@ def _install_cuda_ocr_gpu_timer(ocr):
     except Exception:
         pass
     return ocr
+
+
+class _LockedOcrProxy:
+    """Serialize EasyOCR calls when the pure-CPU async fallback thread is active."""
+
+    def __init__(self, ocr, lock):
+        self._ocr = ocr
+        self._lock = lock
+
+    def recognize(self, *args, **kwargs):
+        with self._lock:
+            return self._ocr.recognize(*args, **kwargs)
+
+    def readtext(self, *args, **kwargs):
+        with self._lock:
+            return self._ocr.readtext(*args, **kwargs)
+
+    def detect(self, *args, **kwargs):
+        with self._lock:
+            return self._ocr.detect(*args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._ocr, name)
+
+
+class _AsyncCpuOcrWorker:
+    """Single-slot latest-wins background runner for slow CPU EasyOCR fallbacks."""
+
+    def __init__(self, run_fn, ocr_lock):
+        self._run_fn = run_fn
+        self._ocr_lock = ocr_lock
+        self._cond = threading.Condition()
+        self._generation = 0
+        self._pending = None       # (generation, {name: job})
+        self._result = None        # (generation, {name: result})
+        self._closed = False
+        self.last_error = None
+        self._thread = threading.Thread(target=self._loop, name="va-cpu-ocr", daemon=True)
+        self._thread.start()
+
+    def _loop(self):
+        while True:
+            with self._cond:
+                while self._pending is None and not self._closed:
+                    self._cond.wait()
+                if self._closed:
+                    return
+                gen, jobs = self._pending
+                self._pending = None
+            try:
+                with self._ocr_lock:
+                    out = self._run_fn(gen, jobs)
+            except Exception as error:
+                self.last_error = error
+                out = None
+            if not out:
+                continue
+            with self._cond:
+                if self._closed or gen != self._generation:
+                    continue
+                if self._result is not None and self._result[0] == gen:
+                    merged = dict(self._result[1])
+                    merged.update(out)
+                    self._result = (gen, merged)
+                else:
+                    self._result = (gen, dict(out))
+
+    def submit(self, jobs):
+        """Queue newest fallback strip snapshots, merging unstarted strips by name."""
+        if not jobs:
+            return False
+        with self._cond:
+            if self._closed:
+                return False
+            if self._pending is not None and self._pending[0] == self._generation:
+                merged = dict(self._pending[1])
+                merged.update(jobs)
+                self._pending = (self._generation, merged)
+            else:
+                self._pending = (self._generation, dict(jobs))
+            self._cond.notify()
+            return True
+
+    def take_result(self):
+        with self._cond:
+            item = self._result
+            self._result = None
+            gen = self._generation
+        if item is None or item[0] != gen:
+            return None
+        return item[1]
+
+    def invalidate(self):
+        with self._cond:
+            self._generation += 1
+            self._pending = None
+            self._result = None
+
+    def close(self, timeout=2.0):
+        with self._cond:
+            self._closed = True
+            self._generation += 1
+            self._pending = None
+            self._result = None
+            self._cond.notify_all()
+        if self._thread.is_alive():
+            self._thread.join(timeout=timeout)
 
 
 def _skill_row_is_gray(frame, frame_box, skill_boxes):
@@ -502,6 +611,8 @@ class CaptureWorker:
         charm_detector = None
         flask_detector = None
         game_screens = None
+        async_ocr = None
+        ocr_lock = threading.RLock()
         cpu_frame = upper_frame = full_frame = init_frame = fallback = None
         timer_period_set = False
         if sys.platform == "win32":
@@ -515,6 +626,10 @@ class CaptureWorker:
                 monitor = self._selected_monitor(capture)
                 monitor_idx = int(self.settings.get("monitor", 1))
                 camera = _create_dxcam_for_monitor(monitor, monitor_idx)
+                dxcam_available_at_start = camera is not None
+                dxcam_reattach_after = math.inf
+                dxcam_reattach_backoff = 12.0
+                mss_lower_streak = 0
                 multi_roi = (
                     _DxgiMultiRoiCapture(camera, monitor["width"], monitor["height"])
                     if camera is not None
@@ -584,7 +699,7 @@ class CaptureWorker:
                 parse_fail_counts = {}
                 last_strip_scan = {}
                 last_native_ocr_retry = {}
-                last_native_decode = -math.inf
+                last_native_decode = [-math.inf]
                 native_read_cache = {}
                 native_slash_hints = {}
                 accepted_strips = {}
@@ -616,10 +731,381 @@ class CaptureWorker:
                     "gameplay": gameplay_capture_box(monitor["width"], monitor["height"]),
                 }
                 # Menu, effect and charm probes only need a stream switch when they actually read text.
+                use_async_cpu_ocr = (
+                    not use_gpu and not dml_active and not calibration_only and bool(gpu_crnn.enabled)
+                )
                 probe_ocr = ocr
                 if use_gpu and ocr is not None:
                     probe_ocr = SimpleNamespace(recognize=default_cuda_stream()(ocr.recognize))
+                elif use_async_cpu_ocr and ocr is not None:
+                    probe_ocr = _LockedOcrProxy(ocr, ocr_lock)
                 game_screens = GameScreenDetector(probe_ocr, monitor["height"])
+                async_strip_seq = {}
+                async_worker_gen = [-1]
+                async_worker_native_cache = {}
+                async_worker_last_retry = {}
+                async_worker_last_decode = [-math.inf]
+
+                def invalidate_async_ocr():
+                    async_strip_seq.clear()
+                    if async_ocr is not None:
+                        async_ocr.invalidate()
+
+                def _decode_packed_crnn_strips(
+                    strips_tensor, strip_indices, strip_dims, corridors,
+                    names, raw_crops, stat_map, verified_rows, verified_max_map,
+                    isolated_map, now_ts, native_cache, native_retry, native_decode_box,
+                    craft_ctx_factory,
+                ):
+                    """Run packed CRNN + bright VFX voting + rate-limited CRAFT fallback."""
+                    fallback_inputs = {}
+                    ov_stage1, lum_stage1 = gpu_crnn.recognize_packed(
+                        strips_tensor, strip_indices, strip_dims,
+                        corridors=corridors, chroma_reject=chroma_reject,
+                        corridor_margin=corridor_margin, halo_weight=halo_weight,
+                        fallback_inputs=fallback_inputs,
+                    )
+                    outcomes = []
+                    pending_results = []
+                    fallback_pos = []
+                    fallback_orig = []
+                    for pos, orig_i in enumerate(strip_indices):
+                        name = names[pos]
+                        st = stat_map[name]
+                        prev_max = st.max
+                        ov_text, ov_conf = ov_stage1[pos]
+                        lum_text, lum_conf = lum_stage1[pos]
+
+                        ov_pair = _parse_number_pair(ov_text, prev_max=prev_max)
+                        lum_pair = _parse_number_pair(lum_text, prev_max=prev_max)
+                        if ov_pair is not None and lum_pair is not None and ov_pair == lum_pair:
+                            pair1 = ov_pair
+                            conf1 = max(ov_conf, lum_conf, 0.5 * (ov_conf + lum_conf) + 0.15)
+                        elif ov_pair is not None and ov_conf >= 0.45:
+                            pair1 = ov_pair
+                            conf1 = ov_conf
+                        elif lum_pair is not None:
+                            pair1 = lum_pair
+                            conf1 = lum_conf * 0.85
+                        else:
+                            pair1 = ov_pair
+                            conf1 = ov_conf
+
+                        explicit_overlay = _explicit_resource_pair(ov_text) if ov_conf >= 0.80 else None
+                        explicit_luminance = _explicit_resource_pair(lum_text) if lum_conf >= 0.80 else None
+                        explicit_pairs = (explicit_overlay, explicit_luminance)
+                        isolated_pair = isolated_map.get(name)
+                        if isolated_pair is not None and isolated_pair in explicit_pairs:
+                            if (isolated_pair[1] == prev_max
+                                    or _small_resource_max_change(isolated_pair, prev_max)):
+                                confirmed_chg = isolated_pair[1] != prev_max
+                                outcomes.append((name, isolated_pair, prev_max, True, confirmed_chg, None, confirmed_chg))
+                                continue
+                        if explicit_overlay == explicit_luminance == (0, 0):
+                            outcomes.append((name, (0, 0), prev_max, True, False, None, False))
+                            continue
+                        need_fb = (
+                            pair1 is None
+                            or name in isolated_map
+                            or st.needs_digit_confirmation(pair1)
+                            or conf1 < 0.75
+                            or (prev_max is not None and pair1[1] != prev_max)
+                            or (ov_pair is not None and lum_pair is not None and ov_pair != lum_pair)
+                            # A single parseable image view is not enough when
+                            # coloured effects can imitate bright HUD strokes.
+                            or ((ov_pair is None) != (lum_pair is None))
+                        )
+                        corroborated = (
+                            pair1 is not None and pair1 == ov_pair == lum_pair
+                            and min(ov_conf, lum_conf) >= 0.80 and pair1 in explicit_pairs
+                            and not st.needs_digit_confirmation(pair1)
+                        )
+                        confirmed_chg = False
+                        clear_verified = False
+                        verified = verified_max_map.get(name)
+                        if (verified and pair1 is not None and pair1[1] == verified[0]
+                                and 0 < now_ts - verified[1] <= RESOURCE_MAX_CONFIRM_WINDOW
+                                and pair1 in explicit_pairs):
+                            confirmed_chg = True
+                            clear_verified = True
+                            need_fb = False
+                        elif (name in verified_rows and explicit_overlay == explicit_luminance == pair1
+                              and _small_resource_max_change(pair1, prev_max)):
+                            # Skills can toggle a real maximum and spend the resource on the same frame.
+                            # Agreeing reads can restore a recently seen maximum immediately.
+                            if pair1[1] == st.previous_max:
+                                confirmed_chg = True
+                            need_fb = False
+                        pending_results.append([
+                            name, pair1, prev_max, ov_pair, ov_conf, lum_pair, lum_conf,
+                            corroborated, confirmed_chg, None, clear_verified,
+                        ])
+                        if need_fb:
+                            fallback_pos.append(len(pending_results) - 1)
+                            fallback_orig.append(orig_i)
+
+                    if fallback_orig:
+                        fb_all = gpu_crnn.recognize_bright_fallback_batch(
+                            strips_tensor, fallback_orig, strip_dims,
+                            corridors=corridors, chroma_reject=chroma_reject,
+                            corridor_margin=corridor_margin, fallback_inputs=fallback_inputs,
+                        )
+                        for fb_idx, res_pos in enumerate(fallback_pos):
+                            item = pending_results[res_pos]
+                            name, primary_pair, prev_max, ov_pair, ov_conf, lum_pair, lum_conf = item[:7]
+                            st = stat_map[name]
+                            check_digits = st.needs_digit_confirmation(primary_pair)
+                            isolated_pair = isolated_map.get(name)
+                            votes = {}
+                            vote_sources = {}
+
+                            def add_vote(pair, weight, source):
+                                votes[pair] = votes.get(pair, 0.0) + float(weight)
+                                vote_sources.setdefault(pair, set()).add(source)
+
+                            if ov_pair is not None and ov_conf >= 0.25:
+                                add_vote(ov_pair, ov_conf * 1.10, "overlay")
+                            if lum_pair is not None and lum_conf >= 0.25:
+                                add_vote(lum_pair, lum_conf * 1.15, "luminance")
+                            base = fb_idx * 6
+                            for proj_k, (ctext, cconf) in enumerate(fb_all[base : base + 6]):
+                                cpair = _parse_number_pair(ctext, prev_max=prev_max)
+                                if cpair is not None and cconf >= 0.20:
+                                    w_proj = 1.10 if proj_k <= 3 else 1.05
+                                    add_vote(cpair, cconf * w_proj, f"fallback:{proj_k}")
+
+                            # CRAFT keeps the captured RGB color near bright strokes, which can
+                            # recover text distorted by the other HUD-isolation projections.
+                            native_pair = None
+                            native_conf = 0.0
+                            native_last = native_retry.get(name, 0.0)
+                            small_max_change = _small_resource_max_change(primary_pair, prev_max)
+                            urgent_native = check_digits or small_max_change
+                            native_interval = (0.15 if urgent_native
+                                               else 0.45 if isolated_pair else 0.60)
+                            if now_ts - native_last >= native_interval:
+                                raw_strip = raw_crops[name]
+                                read_key = (raw_strip.shape, prev_max, raw_strip.tobytes())
+                                cached = native_cache.get(name)
+                                if cached is not None and cached[0] == read_key:
+                                    native_retry[name] = now_ts
+                                    native_pair, native_conf = cached[1]
+                                elif time.monotonic() - native_decode_box[0] >= (
+                                    RESOURCE_CRAFT_INTERVAL / 2 if urgent_native else RESOURCE_CRAFT_INTERVAL
+                                ):
+                                    native_retry[name] = now_ts
+                                    native_decode_box[0] = time.monotonic()
+                                    with craft_ctx_factory():
+                                        native_pair, native_conf = _easyocr_resource_pair(
+                                            ocr, raw_strip, prev_max=prev_max
+                                        )
+                                    if native_pair is not None and native_conf >= 0.48:
+                                        native_cache[name] = (read_key, (native_pair, native_conf))
+                                if native_conf >= 0.80 and _small_resource_max_change(native_pair, prev_max):
+                                    # Keep only evidence for the maximum. The next
+                                    # projection supplies the current value.
+                                    item[9] = native_pair[1]
+                                if isolated_pair and native_pair == isolated_pair and native_conf >= 0.62:
+                                    if _small_resource_max_change(native_pair, prev_max):
+                                        item[8] = True
+                                        item[10] = True
+                                    item[1], item[7] = native_pair, True
+                                    continue
+                                if (check_digits and native_pair is not None and native_conf >= 0.80
+                                        and native_pair[1] == prev_max):
+                                    item[1] = native_pair
+                                    item[7] = ((native_pair == ov_pair and ov_conf >= 0.80)
+                                               or (native_pair == lum_pair and lum_conf >= 0.80))
+                                    continue
+                                if native_pair is not None and native_conf >= 0.25:
+                                    add_vote(native_pair, native_conf * 1.55, "easyocr-craft")
+
+                            if votes:
+                                ranked = sorted(
+                                    votes.items(),
+                                    key=lambda kv: kv[1] * (
+                                        1.22 if (prev_max is not None and kv[0][1] == prev_max) else 1.0
+                                    ),
+                                    reverse=True,
+                                )
+                                best_pair, best_raw = ranked[0]
+                                best_rank = best_raw * (
+                                    1.22 if (prev_max is not None and best_pair[1] == prev_max) else 1.0
+                                )
+                                second_rank = 0.0
+                                if len(ranked) > 1:
+                                    second_pair, second_raw = ranked[1]
+                                    second_rank = second_raw * (
+                                        1.22 if (prev_max is not None and second_pair[1] == prev_max) else 1.0
+                                    )
+                                support = len(vote_sources.get(best_pair, ()))
+                                margin = best_rank - second_rank
+                                # Reject a plausible-looking but projection-specific OCR guess.
+                                # It will be retried on a fresh frame by the existing retry path.
+                                craft_veto = (
+                                    native_pair is not None
+                                    and native_conf >= 0.62
+                                    and native_pair != best_pair
+                                )
+                                craft_repair = (
+                                    native_pair == best_pair
+                                    and native_conf >= 0.48
+                                    and (prev_max is None or native_pair[1] == prev_max)
+                                )
+                                needs_native = st.needs_digit_confirmation(best_pair) or (
+                                    prev_max is not None and best_pair[1] != prev_max
+                                )
+                                native_confirms = native_pair == best_pair and native_conf >= 0.62
+                                if not craft_veto and (not needs_native or native_confirms) and (
+                                    (support >= 2 and best_raw >= 0.50 and margin >= 0.08)
+                                    or craft_repair
+                                ):
+                                    item[1] = best_pair
+                                    if native_confirms and _small_resource_max_change(best_pair, prev_max):
+                                        item[8] = True
+                                        item[10] = True
+                                    item[7] = (
+                                        item[7] and best_pair == primary_pair
+                                        or best_pair == native_pair and native_conf >= 0.62 and support >= 2
+                                    )
+                                else:
+                                    item[1] = None
+                            else:
+                                item[1] = None
+                            if (item[1] is None and isolated_pair is not None and isolated_pair[1] == prev_max
+                                    and (native_conf < 0.62 or native_pair == isolated_pair)):
+                                # Keep a readable isolated value eligible for confirmation on the next frame.
+                                item[1], item[7] = isolated_pair, False
+
+                    outcomes.extend(
+                        (item[0], item[1], item[2], item[7], item[8], item[9], item[10])
+                        for item in pending_results
+                    )
+                    return outcomes
+
+                def _run_async_cpu_fallback(gen, jobs):
+                    if gen != async_worker_gen[0]:
+                        async_worker_gen[0] = gen
+                        async_worker_native_cache.clear()
+                        async_worker_last_retry.clear()
+                        async_worker_last_decode[0] = -math.inf
+                    if not jobs:
+                        return {}
+                    now_ts = time.monotonic()
+                    with _torch.inference_mode():
+                        number_crops = {
+                            name: job["crop"]
+                            for name, job in jobs.items()
+                            if job["in_verified_rows"] and job["prev_max"] is not None
+                        }
+                        geometry_cache = {}
+                        isolated = _recognize_isolated_resources(
+                            ocr, number_crops, gpu_reader=gpu_crnn, geometry_cache=geometry_cache
+                        ) if number_crops else {}
+                        stat_views = {}
+                        for name, job in jobs.items():
+                            st = Stat()
+                            st.cur = job["cur"]
+                            st.max = job["prev_max"]
+                            st.previous_max = job["previous_max"]
+                            stat_views[name] = st
+                        lum_targets = {
+                            name: crop for name, crop in number_crops.items()
+                            if name not in isolated or (
+                                isolated[name] == (0, 0) and jobs[name]["prev_max"] != 0
+                            ) or (
+                                isolated[name][1] == jobs[name]["prev_max"]
+                                and stat_views[name].needs_current_confirmation(isolated[name])
+                            )
+                        }
+                        luminance_reads = _recognize_isolated_resources(
+                            ocr, lum_targets, projection="luminance",
+                            gpu_reader=gpu_crnn, geometry_cache=geometry_cache,
+                        ) if lum_targets else {}
+                        matching_views = {
+                            name for name, pair in luminance_reads.items()
+                            if pair == isolated.get(name)
+                        }
+                        for name, pair in luminance_reads.items():
+                            isolated.setdefault(name, pair)
+
+                        out = {}
+                        for name, pair in isolated.items():
+                            job = jobs[name]
+                            prev_max = job["prev_max"]
+                            maximum = pair[1]
+                            if maximum == prev_max:
+                                if name in matching_views or not stat_views[name].needs_current_confirmation(pair):
+                                    out[name] = (
+                                        job["seq"], pair, prev_max, name in matching_views,
+                                        False, None, True, job["crop"], job["ink"],
+                                    )
+                                continue
+                            if pair == (0, 0) and name in matching_views:
+                                out[name] = (
+                                    job["seq"], pair, prev_max, True,
+                                    False, None, False, job["crop"], job["ink"],
+                                )
+                                continue
+                            verified = job["verified_max"]
+                            if (verified and maximum == verified[0]
+                                    and 0 < now_ts - verified[1] <= RESOURCE_MAX_CONFIRM_WINDOW):
+                                out[name] = (
+                                    job["seq"], pair, prev_max, name in matching_views,
+                                    True, None, True, job["crop"], job["ink"],
+                                )
+
+                        bright_targets = {
+                            name: crop for name, crop in number_crops.items()
+                            if name not in out
+                        }
+                        if bright_targets:
+                            bright_reads = _recognize_isolated_resources(
+                                ocr, bright_targets, projection="bright", gpu_reader=gpu_crnn,
+                            )
+                            for name, bright in bright_reads.items():
+                                job = jobs[name]
+                                if bright[1] == job["prev_max"]:
+                                    isolated[name] = bright
+                                    out[name] = (
+                                        job["seq"], bright, job["prev_max"], False,
+                                        False, None, False, job["crop"], job["ink"],
+                                    )
+
+                        remaining_jobs = [job for name, job in jobs.items() if name not in out]
+                        if not remaining_jobs:
+                            return out
+
+                        max_h = max(job["strip_dim"][0] for job in remaining_jobs)
+                        max_w = max(job["strip_dim"][1] for job in remaining_jobs)
+                        packed_strips = _torch.zeros((len(remaining_jobs), max_h, max_w, 3), dtype=_torch.uint8)
+                        packed_dims = []
+                        packed_corridors = []
+                        for idx, job in enumerate(remaining_jobs):
+                            sh, sw = job["strip_dim"]
+                            packed_strips[idx, :sh, :sw, :3].copy_(job["gpu_strip"])
+                            packed_dims.append((sh, sw))
+                            packed_corridors.append(job["corridor"])
+                        outcomes = _decode_packed_crnn_strips(
+                            packed_strips, list(range(len(remaining_jobs))), packed_dims, packed_corridors,
+                            [job["name"] for job in remaining_jobs],
+                            {job["name"]: job["crop"] for job in remaining_jobs},
+                            stat_views,
+                            {job["name"] for job in remaining_jobs if job["in_verified_rows"]},
+                            {job["name"]: job["verified_max"] for job in remaining_jobs if job["verified_max"] is not None},
+                            isolated, now_ts, async_worker_native_cache, async_worker_last_retry,
+                            async_worker_last_decode, contextlib.nullcontext,
+                        )
+                        for name, pair, prev_max, corr, conf_chg, ver_val, clr_ver in outcomes:
+                            job = jobs[name]
+                            out[name] = (
+                                job["seq"], pair, prev_max, corr, conf_chg, ver_val, clr_ver,
+                                job["crop"], job["ink"],
+                            )
+                        return out
+
+                if use_async_cpu_ocr:
+                    async_ocr = _AsyncCpuOcrWorker(_run_async_cpu_fallback, ocr_lock)
                 count_cache = {}
                 last_screen_probe = -math.inf
                 resume_pending = False
@@ -640,6 +1126,7 @@ class CaptureWorker:
 
                 def rebuild_checker(seed_frame=None, *, reset_skills=False):
                     nonlocal checker, checker_stats, active_grab_box, strip_corridors, last_logged_layout
+                    invalidate_async_ocr()
                     with _torch.inference_mode(False):
                         accepted_strips.clear()
                         last_scanned_ink.clear()
@@ -853,7 +1340,7 @@ class CaptureWorker:
                     self._skill_calibration = (key, skill_darkness)
 
                 def grab_hud_cpu(lower_box, upper_box, probe_capture, *, fresh=False,
-                                 want_screen_probe=False, upper_prefer_mss=False):
+                                 want_screen_probe=False, upper_prefer_mss=False, mss_mode="both"):
                     if fresh:
                         # Desktop Duplication can lag the first presented HUD after a focus switch.
                         lower = grab_screen_region(lower_box)
@@ -861,9 +1348,10 @@ class CaptureWorker:
                             upper = grab_screen_region(upper_box) if upper_box is not None else None
                             return lower, upper, "MSS" if upper_box is not None else None, None, None, None
                     if camera is None:
-                        lower = grab_union_cpu(lower_box, use_camera=False)
-                        upper = grab_union_cpu(upper_box, use_camera=False) if upper_box is not None else None
-                        return lower, upper, ("MSS" if upper_box is not None else None), None, None, None
+                        lower = grab_union_cpu(lower_box, use_camera=False) if mss_mode != "upper" else None
+                        want_upper = upper_box is not None and mss_mode != "lower"
+                        upper = grab_union_cpu(upper_box, use_camera=False) if want_upper else None
+                        return lower, upper, ("MSS" if want_upper else None), None, None, None
 
                     # GPU-side multi-ROI D3D11 staging copy: transfers only HUD strips (~25% of screen)
                     # into one persistent staging texture instead of full 8.3 MB / 33 MB VRAM->RAM copies.
@@ -1051,7 +1539,7 @@ class CaptureWorker:
                     if matches and not game_screens.blocked and not is_ctrl_pressed():
                         self.messages.put(("skill_assignments", (stop_event, matches)))
                     keybind_regions = {**self.settings["skills"]["detect_regions"], **regions}
-                    with default_cuda_stream():
+                    with ocr_lock, default_cuda_stream():
                         detected_keys = detect_skill_keybinds(
                             last_frame, keybind_regions, (left, top), (width, height), ocr=ocr
                         )
@@ -1086,7 +1574,7 @@ class CaptureWorker:
                 def read_right_labels(frame):
                     nonlocal last_right_label_check
                     left, top, right, bottom = layout["rel_zones"]["right"]
-                    with default_cuda_stream():
+                    with ocr_lock, default_cuda_stream():
                         result = _read_hud_labels(ocr, frame[top:bottom, left:right, 2::-1])
                     last_right_label_check = time.monotonic()
                     return result
@@ -1142,7 +1630,7 @@ class CaptureWorker:
                     )
                     if pair and pair[1] == maximum and not _life_read_mismatch(pair, span, scale):
                         return pair
-                    with (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
+                    with ocr_lock, (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
                         for projection in ("bright", "neutral"):
                             pair = _recognize_isolated_resources(
                                 ocr, {"life": crop}, projection=projection, gpu_reader=gpu_crnn,
@@ -1154,6 +1642,7 @@ class CaptureWorker:
                 def run_side_calibration(union_frame, side, keep_on_empty=False, force_reset=False,
                                          force_stats=None, hint_pitch=None, required_labels=(), labels=None, left_crop=None):
                     nonlocal last_verified_label_ink
+                    invalidate_async_ocr()
                     ux0, uy0, ux1, uy1 = layout["union_box"]
                     union_size = (max(1, ux1 - ux0), max(1, uy1 - uy0))
                     rx0, ry0, rx1, ry1 = layout["rel_zones"][side]
@@ -1169,7 +1658,7 @@ class CaptureWorker:
                         if side == "right":
                             labels = read_right_labels(union_frame)
                         else:
-                            with default_cuda_stream():
+                            with ocr_lock, default_cuda_stream():
                                 labels = _read_hud_labels(ocr, rgb_np)
                     column = None
                     if side == "left":
@@ -1220,18 +1709,19 @@ class CaptureWorker:
                     readings, strips, glyph_boxes, halo_scores = {}, {}, {}, {}
                     measured_pitch = hint_pitch
                     if gpu_crnn.enabled:
-                        readings, strips, glyph_boxes, halo_scores, measured_pitch = gpu_crnn.calibrate_side_gpu(
-                            bgr_np, side, layout["rel_zones"][side], union_size,
-                            anchor_memory=(self.anchor_memory if use_prior else None),
-                            abs_zone=layout["abs_zones"][side],
-                            scale=layout["scale"],
-                            prev_max_map=prev_max_map,
-                            hint_pitch=hint_pitch,
-                            chroma_reject=chroma_reject,
-                            halo_weight=halo_weight,
-                            use_anchor_prior=use_prior,
-                            visible_stats=visible_stats, labels=labels,
-                        )
+                        with ocr_lock:
+                            readings, strips, glyph_boxes, halo_scores, measured_pitch = gpu_crnn.calibrate_side_gpu(
+                                bgr_np, side, layout["rel_zones"][side], union_size,
+                                anchor_memory=(self.anchor_memory if use_prior else None),
+                                abs_zone=layout["abs_zones"][side],
+                                scale=layout["scale"],
+                                prev_max_map=prev_max_map,
+                                hint_pitch=hint_pitch,
+                                chroma_reject=chroma_reject,
+                                halo_weight=halo_weight,
+                                use_anchor_prior=use_prior,
+                                visible_stats=visible_stats, labels=labels,
+                            )
                     column_right = max((box[2] - rx0 for box in glyph_boxes.values()), default=rx1 - rx0)
                     if column is not None:
                         column_right = round((248 if column[0] else 204) * layout["scale"][1]) - zone[0]
@@ -1244,7 +1734,7 @@ class CaptureWorker:
                         candidate = strips.get(name)
                         if candidate is not None and label.number_box is None:
                             continue
-                        with default_cuda_stream():
+                        with ocr_lock, default_cuda_stream():
                             pair, strip, glyphs = _read_labeled_resource(
                                 ocr, bgr_np, label, labels, column_right, prev_max_map.get(name),
                                 scale=layout["scale"][1],
@@ -1261,7 +1751,7 @@ class CaptureWorker:
                     # The old all-or-nothing fallback left partially detected sides permanently incomplete.
                     missing_visible = visible_stats.difference(strips.keys())
                     if missing_visible:
-                        with default_cuda_stream():
+                        with ocr_lock, default_cuda_stream():
                             craft_readings, craft_strips, craft_boxes, craft_halos = _calibrate_side_strips(
                                 ocr, rgb_np, side, layout["rel_zones"][side], union_size,
                                 anchor_memory=(self.anchor_memory if use_prior else None),
@@ -1288,19 +1778,20 @@ class CaptureWorker:
                             strips.pop("mana", None)
                         else:
                             pair = strip = gbox = None
-                            if use_prior:
-                                anchor = self.anchor_memory.get_zone_anchor("mana", zone, *layout["scale"])
-                                pair, strip = _read_anchored_resource(
-                                    ocr, bgr_np, "mana", anchor, labels,
-                                    scale=layout["scale"][1], prev_max=prev_max_map.get("mana"),
-                                    gpu_reader=gpu_crnn,
-                                )
-                            if pair is None and side == "right":
-                                pair, strip, gbox = _read_extrapolated_mana(
-                                    ocr, bgr_np, strips, glyph_boxes, labels, (rx0, ry0),
-                                    scale=layout["scale"][1], prev_max=prev_max_map.get("mana"),
-                                    hint_pitch=measured_pitch, gpu_reader=gpu_crnn,
-                                )
+                            with ocr_lock:
+                                if use_prior:
+                                    anchor = self.anchor_memory.get_zone_anchor("mana", zone, *layout["scale"])
+                                    pair, strip = _read_anchored_resource(
+                                        ocr, bgr_np, "mana", anchor, labels,
+                                        scale=layout["scale"][1], prev_max=prev_max_map.get("mana"),
+                                        gpu_reader=gpu_crnn,
+                                    )
+                                if pair is None and side == "right":
+                                    pair, strip, gbox = _read_extrapolated_mana(
+                                        ocr, bgr_np, strips, glyph_boxes, labels, (rx0, ry0),
+                                        scale=layout["scale"][1], prev_max=prev_max_map.get("mana"),
+                                        hint_pitch=measured_pitch, gpu_reader=gpu_crnn,
+                                    )
                             if pair is not None and strip is not None:
                                 top, bottom, left, right = strip
                                 strips["mana"] = (top + ry0, bottom + ry0, left + rx0, right + rx0)
@@ -1828,8 +2319,10 @@ class CaptureWorker:
                             exerted_trackers.clear()
                             exerted_cache.clear()
                             native_read_cache.clear()
+                            invalidate_async_ocr()
                             if gpu_crnn is not None and hasattr(gpu_crnn, "_corridor_cache"):
-                                gpu_crnn._corridor_cache.clear()
+                                with ocr_lock:
+                                    gpu_crnn._corridor_cache.clear()
                             self.messages.put(("character_relogged", stop_event))
                         if area_loaded:
                             if ocr_incidents is not None:
@@ -1845,6 +2338,7 @@ class CaptureWorker:
                             native_slash_hints.clear()
                             pending_resource_reads.clear()
                             verified_maximums.clear()
+                            invalidate_async_ocr()
                             missing_row_probes.clear()
                             last_strip_scan.clear()
                             missing_rescue_interval["left"] = 2.0
@@ -2141,12 +2635,46 @@ class CaptureWorker:
                             x0, y0, x1, y1 = zip(lower_box, *extra_boxes)
                             grab_box = min(x0), min(y0), max(x1), max(y1)
                         want_screen_probe = (now - last_screen_probe) >= GAME_SCREEN_POLL_INTERVAL
+                        if (camera is None and dxcam_available_at_start and sys.platform == "win32"
+                                and not (focus_resume_pending or resume_pending)
+                                and now >= dxcam_reattach_after):
+                            new_cam = _create_dxcam_for_monitor(monitor, monitor_idx)
+                            if new_cam is not None:
+                                new_roi = _DxgiMultiRoiCapture(new_cam, monitor_width, monitor_height)
+                                camera = new_cam
+                                multi_roi = new_roi
+                                backend_name = "DXcam ROI-GPU" if new_roi.enabled else "DXcam BGRA"
+                                dxcam_reattach_after = math.inf
+                                dxcam_reattach_backoff = 12.0
+                                mss_lower_streak = 0
+                                watchdog.reset(now)
+                                last_diagnostic = None
+                                if perf_mon is not None:
+                                    perf_mon.record_event("capture", "DXcam reattached",
+                                                          capture_backend=backend_name)
+                            else:
+                                dxcam_reattach_backoff = min(60.0, dxcam_reattach_backoff * 2.0)
+                                dxcam_reattach_after = now + dxcam_reattach_backoff
                         if is_ctrl_pressed():
                             skill_roster.pause_for_modifier(now)
                         upper_prefer_mss = any(scan.prefer_mss for scan in active_scans.values())
+                        mss_mode = "both"
+                        if (camera is None and sys.platform == "win32" and upper_box is not None
+                                and not fresh_hud and not probe_capture and cached_poll_delay < 0.02):
+                            can_stagger_upper = (
+                                not want_screen_probe and not (focus_resume_pending or resume_pending)
+                                and not scan_charms and not scan_flasks
+                            )
+                            if mss_lower_streak >= 2 and can_stagger_upper:
+                                mss_mode = "upper"
+                                mss_lower_streak = 0
+                            else:
+                                mss_mode = "lower"
+                                mss_lower_streak += 1
                         cpu_frame, upper_frame, upper_source, full_frame, present_info, screen_crops = grab_hud_cpu(
                             grab_box, upper_box, probe_capture, fresh=fresh_hud,
                             want_screen_probe=want_screen_probe, upper_prefer_mss=upper_prefer_mss,
+                            mss_mode=mss_mode,
                         )
                         skill_sample_time = time.monotonic()
                         if is_ctrl_pressed():
@@ -2171,7 +2699,7 @@ class CaptureWorker:
                             continue
                         if track_perf and present_info is not None and present_info[0] > 0:
                             perf_mon.record_present_frames(present_info[0], present_info[1])
-                        if cpu_frame is None:
+                        if cpu_frame is None and mss_mode != "upper":
                             no_new_frame += 1
                         resuming_hud = focus_resume_pending or resume_pending
                         if resuming_hud:
@@ -2188,6 +2716,7 @@ class CaptureWorker:
                             last_scanned_ink.clear()
                             native_slash_hints.clear()
                             pending_resource_reads.clear()
+                            invalidate_async_ocr()
                         if focus_resume_pending:
                             skill_roster.pause_for_focus(skill_sample_time)
                             focus_refresh_until = now + _FOCUS_REFRESH_WINDOW
@@ -2265,6 +2794,9 @@ class CaptureWorker:
                                     incidents.record("capture_backend_recovery", target=backend_name,
                                                      active_backend="MSS")
                                 backend_name = "MSS recovery"
+                                if sys.platform == "win32" and dxcam_available_at_start:
+                                    dxcam_reattach_after = now + dxcam_reattach_backoff
+                                mss_lower_streak = 0
                                 cpu_frame = probe_frame
                                 skill_sample_time = time.monotonic()
                                 if upper_box is not None:
@@ -2287,7 +2819,71 @@ class CaptureWorker:
                             )
                         }
                         fallback = grab_union_cpu(upper_box, use_camera=False) if fallback_groups else None
+                        def maybe_recover_sides(now_ts, *, skip_right=False):
+                            recover_sides = []
+                            failing_stats = set()
+                            for side in ("left", "right"):
+                                if side == "right" and skip_right:
+                                    continue
+                                side_names = [n for n in SIDE_ORDER[side] if n in calibrated_strips]
+                                bad_names = [n for n in side_names if parse_fail_counts.get(n, 0) >= 6]
+                                if bad_names and (now_ts - last_recal_attempt[side]) >= 4.0:
+                                    recover_sides.append(side)
+                                    failing_stats.update(bad_names)
+                            if recover_sides:
+                                cal_frame = grab_union_cpu(layout["union_box"], allow_mss=True)
+                                if cal_frame is not None:
+                                    for side in recover_sides:
+                                        last_recal_attempt[side] = now_ts
+                                        other_pitch = hint_pitch_map.get("left" if side == "right" else "right")
+                                        run_side_calibration(
+                                            cal_frame, side,
+                                            keep_on_empty=True,
+                                            force_stats=failing_stats,
+                                            hint_pitch=other_pitch,
+                                        )
+                                    rebuild_checker(seed_frame=cal_frame)
+                                    reclaim_memory(now_ts=time.monotonic(), force_vram=True)
+
+                        def drain_async_ocr(frame_arg, frame_box_arg, now_ts):
+                            if async_ocr is None:
+                                return 0, False, False
+                            completed = async_ocr.take_result()
+                            if not completed:
+                                return 0, False, False
+                            async_readings = []
+                            async_confirmed = set()
+                            async_scan_images = {}
+                            for name, entry in completed.items():
+                                (seq, pair, prev_max, corroborated, confirmed_chg,
+                                 verified_max_val, clear_verified, crop_img, ink_img) = entry
+                                if async_strip_seq.get(name) != seq or name not in calibrated_strips:
+                                    continue
+                                if clear_verified:
+                                    verified_maximums.pop(name, None)
+                                if verified_max_val is not None:
+                                    verified_maximums[name] = (verified_max_val, now_ts)
+                                if confirmed_chg:
+                                    async_confirmed.add(name)
+                                async_scan_images[name] = (crop_img, ink_img)
+                                async_readings.append((name, pair, prev_max, corroborated))
+                            if not async_readings:
+                                return 0, False, False
+                            recal_fr = reconcile_right_stack_shift(async_readings, frame_arg, frame_box_arg, now_ts)
+                            if recal_fr is not None:
+                                async_readings = [it for it in async_readings if it[0] not in right_side_names]
+                            acc = publish_resource_readings(
+                                async_readings, async_confirmed, async_scan_images, now_ts
+                            )
+                            if recal_fr is not None:
+                                rebuild_checker(seed_frame=recal_fr)
+                            publish_resource_alerts()
+                            return acc, recal_fr is not None, True
+
                         if cpu_frame is None:
+                            _, async_rebuilt, async_had = drain_async_ocr(None, lower_box, now)
+                            if async_had and not async_rebuilt:
+                                maybe_recover_sides(now)
                             if upper_frame is not None or fallback is not None or probe_capture:
                                 publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
                                                      fallback_groups, fallback, now)
@@ -2688,6 +3284,10 @@ class CaptureWorker:
                         accepted_count = 0
                         ocr_ran = False
                         changed_indices = None
+                        async_acc, async_rebuilt, async_had = drain_async_ocr(cpu_frame, lower_box, now)
+                        accepted_count += async_acc
+                        if async_rebuilt:
+                            strip_changed_flags = [False] * len(strip_changed_flags)
                         if any(strip_changed_flags):
                             ocr_ran = True
                             strip_names = checker.strip_names
@@ -2740,7 +3340,7 @@ class CaptureWorker:
                                           and self.stats[name].needs_current_confirmation(npair)
                                           and (npair[0] > maximum) != (self.stats[name].cur > maximum)):
                                         # Life can cross back before the next frame. Check the same digits now.
-                                        with (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
+                                        with ocr_lock, (contextlib.nullcontext() if gpu_crnn.enabled else default_cuda_stream()):
                                             check = _recognize_isolated_resources(
                                                 ocr, {name: crop}, gpu_reader=gpu_crnn,
                                             )
@@ -2772,14 +3372,17 @@ class CaptureWorker:
                             right_recal_frame = reconcile_right_stack_shift(native_batch, cpu_frame, lower_box, now)
                             if right_recal_frame is not None:
                                 native_batch = [item for item in native_batch if item[0] not in right_side_names]
-                            accepted_count = publish_resource_readings(
+                            accepted_count += publish_resource_readings(
                                 native_batch, confirmed_changes, scan_images, now, life_verified=life_verified,
                             )
+                            if async_ocr is not None:
+                                for name in native_updates:
+                                    async_strip_seq[name] = async_strip_seq.get(name, 0) + 1
 
                             number_crops = {
                                 name: crop
                                 for name, (crop, ink) in scan_images.items()
-                                if (name not in native_updates and name in verified_number_rows
+                                if (async_ocr is None and name not in native_updates and name in verified_number_rows
                                     and (right_recal_frame is None or name not in right_side_names)
                                     and self.stats[name].max is not None and np.any(ink == 2))
                             }
@@ -2859,232 +3462,59 @@ class CaptureWorker:
                             confirmed_changes.clear()
                             readings = []
                             remaining = []
+                            async_jobs = {}
                             for i in changed_indices:
                                 name = strip_names[i]
                                 if (name in native_updates or name in isolated_updates
                                         or (right_recal_frame is not None and name in right_side_names)):
                                     continue
-                                if np.any(scan_images[name][1] == 2):
-                                    remaining.append(i)
+                                crop, ink = scan_images[name]
+                                if np.any(ink == 2):
+                                    if async_ocr is not None:
+                                        if right_recal_frame is None:
+                                            seq = async_strip_seq.get(name, 0) + 1
+                                            async_strip_seq[name] = seq
+                                            sh, sw = checker.strip_dims[i]
+                                            async_jobs[name] = {
+                                                "seq": seq,
+                                                "name": name,
+                                                "crop": crop.copy(),
+                                                "ink": ink.copy(),
+                                                "in_verified_rows": name in verified_number_rows,
+                                                "prev_max": self.stats[name].max,
+                                                "previous_max": self.stats[name].previous_max,
+                                                "cur": self.stats[name].cur,
+                                                "verified_max": verified_maximums.get(name),
+                                                "gpu_strip": checker.gpu_strips[i, :sh, :sw, :3].clone(),
+                                                "strip_dim": (sh, sw),
+                                                "corridor": strip_corridors[i] if i < len(strip_corridors) else None,
+                                                "submitted_at": now,
+                                            }
+                                    else:
+                                        remaining.append(i)
                                 else:
                                     # Retain the failed-read accounting without decoding a blank strip.
                                     readings.append((name, None, self.stats[name].max, False))
-                            if gpu_crnn.enabled:
-                                fallback_inputs = {}
-                                ov_stage1, lum_stage1 = gpu_crnn.recognize_packed(
-                                    checker.gpu_strips, remaining, checker.strip_dims,
-                                    corridors=strip_corridors, chroma_reject=chroma_reject,
-                                    corridor_margin=corridor_margin, halo_weight=halo_weight,
-                                    fallback_inputs=fallback_inputs,
+                            if async_jobs:
+                                async_ocr.submit(async_jobs)
+                            if remaining and gpu_crnn.enabled:
+                                outcomes = _decode_packed_crnn_strips(
+                                    checker.gpu_strips, remaining, checker.strip_dims, strip_corridors,
+                                    [strip_names[i] for i in remaining],
+                                    {strip_names[i]: scan_images[strip_names[i]][0] for i in remaining},
+                                    self.stats, verified_number_rows, verified_maximums,
+                                    isolated, now, native_read_cache, last_native_ocr_retry,
+                                    last_native_decode, default_cuda_stream,
                                 )
-                                pending_results = []
-                                fallback_pos = []
-                                fallback_orig = []
-                                for pos, orig_i in enumerate(remaining):
-                                    name = strip_names[orig_i]
-                                    prev_max = self.stats[name].max
-                                    ov_text, ov_conf = ov_stage1[pos]
-                                    lum_text, lum_conf = lum_stage1[pos]
-
-                                    ov_pair = _parse_number_pair(ov_text, prev_max=prev_max)
-                                    lum_pair = _parse_number_pair(lum_text, prev_max=prev_max)
-
-                                    if ov_pair is not None and lum_pair is not None and ov_pair == lum_pair:
-                                        pair1 = ov_pair
-                                        conf1 = max(ov_conf, lum_conf, 0.5 * (ov_conf + lum_conf) + 0.15)
-                                    elif ov_pair is not None and ov_conf >= 0.45:
-                                        pair1 = ov_pair
-                                        conf1 = ov_conf
-                                    elif lum_pair is not None:
-                                        pair1 = lum_pair
-                                        conf1 = lum_conf * 0.85
-                                    else:
-                                        pair1 = ov_pair
-                                        conf1 = ov_conf
-
-                                    explicit_overlay = _explicit_resource_pair(ov_text) if ov_conf >= 0.80 else None
-                                    explicit_luminance = _explicit_resource_pair(lum_text) if lum_conf >= 0.80 else None
-                                    explicit_pairs = (explicit_overlay, explicit_luminance)
-                                    isolated_pair = isolated.get(name)
-                                    if isolated_pair is not None and isolated_pair in explicit_pairs:
-                                        if (isolated_pair[1] == prev_max
-                                                or _small_resource_max_change(isolated_pair, prev_max)):
-                                            if isolated_pair[1] != prev_max:
-                                                confirmed_changes.add(name)
-                                                verified_maximums.pop(name, None)
-                                            readings.append((name, isolated_pair, prev_max, True))
-                                            continue
-                                    if explicit_overlay == explicit_luminance == (0, 0):
-                                        readings.append((name, (0, 0), prev_max, True))
-                                        continue
-                                    need_fb = (
-                                        pair1 is None
-                                        or name in isolated
-                                        or self.stats[name].needs_digit_confirmation(pair1)
-                                        or conf1 < 0.75
-                                        or (prev_max is not None and pair1[1] != prev_max)
-                                        or (ov_pair is not None and lum_pair is not None and ov_pair != lum_pair)
-                                        # A single parseable image view is not enough when
-                                        # coloured effects can imitate bright HUD strokes.
-                                        or ((ov_pair is None) != (lum_pair is None))
-                                    )
-                                    corroborated = (
-                                        pair1 is not None and pair1 == ov_pair == lum_pair
-                                        and min(ov_conf, lum_conf) >= 0.80 and pair1 in explicit_pairs
-                                        and not self.stats[name].needs_digit_confirmation(pair1)
-                                    )
-                                    verified = verified_maximums.get(name)
-                                    if (verified and pair1 is not None and pair1[1] == verified[0]
-                                            and 0 < now - verified[1] <= RESOURCE_MAX_CONFIRM_WINDOW
-                                            and pair1 in explicit_pairs):
-                                        confirmed_changes.add(name)
+                                for name, pair, prev_max, corr, conf_chg, ver_val, clr_ver in outcomes:
+                                    if clr_ver:
                                         verified_maximums.pop(name, None)
-                                        need_fb = False
-                                    elif (name in verified_number_rows and explicit_overlay == explicit_luminance == pair1
-                                          and _small_resource_max_change(pair1, prev_max)):
-                                        # Skills can toggle a real maximum and spend the resource on the same frame.
-                                        # Agreeing reads can restore a recently seen maximum immediately.
-                                        if pair1[1] == self.stats[name].previous_max:
-                                            confirmed_changes.add(name)
-                                        need_fb = False
-                                    pending_results.append([name, orig_i, pair1, prev_max, ov_pair, ov_conf,
-                                                            lum_pair, lum_conf, corroborated])
-                                    if need_fb:
-                                        fallback_pos.append(len(pending_results) - 1)
-                                        fallback_orig.append(orig_i)
-
-                                if fallback_orig:
-                                    fb_all = gpu_crnn.recognize_bright_fallback_batch(
-                                        checker.gpu_strips, fallback_orig, checker.strip_dims,
-                                        corridors=strip_corridors, chroma_reject=chroma_reject,
-                                        corridor_margin=corridor_margin, fallback_inputs=fallback_inputs,
-                                    )
-                                    for fb_idx, res_pos in enumerate(fallback_pos):
-                                        item = pending_results[res_pos]
-                                        name, strip_index, primary_pair, prev_max, ov_pair, ov_conf, lum_pair, lum_conf, _ = item
-                                        check_digits = self.stats[name].needs_digit_confirmation(primary_pair)
-                                        isolated_pair = isolated.get(name)
-                                        votes = {}
-                                        vote_sources = {}
-
-                                        def add_vote(pair, weight, source):
-                                            votes[pair] = votes.get(pair, 0.0) + float(weight)
-                                            vote_sources.setdefault(pair, set()).add(source)
-
-                                        if ov_pair is not None and ov_conf >= 0.25:
-                                            add_vote(ov_pair, ov_conf * 1.10, "overlay")
-                                        if lum_pair is not None and lum_conf >= 0.25:
-                                            add_vote(lum_pair, lum_conf * 1.15, "luminance")
-                                        base = fb_idx * 6
-                                        for proj_k, (ctext, cconf) in enumerate(fb_all[base : base + 6]):
-                                            cpair = _parse_number_pair(ctext, prev_max=prev_max)
-                                            if cpair is not None and cconf >= 0.20:
-                                                w_proj = 1.10 if proj_k <= 3 else 1.05
-                                                add_vote(cpair, cconf * w_proj, f"fallback:{proj_k}")
-
-                                        # CRAFT keeps the captured RGB color near bright strokes, which can
-                                        # recover text distorted by the other HUD-isolation projections.
-                                        native_pair = None
-                                        native_conf = 0.0
-                                        native_last = last_native_ocr_retry.get(name, 0.0)
-                                        small_max_change = _small_resource_max_change(primary_pair, prev_max)
-                                        urgent_native = check_digits or small_max_change
-                                        native_interval = (0.15 if urgent_native
-                                                           else 0.45 if isolated_pair else 0.60)
-                                        if now - native_last >= native_interval:
-                                            raw_strip = scan_images[name][0]
-                                            read_key = (raw_strip.shape, prev_max, raw_strip.tobytes())
-                                            cached = native_read_cache.get(name)
-                                            if cached is not None and cached[0] == read_key:
-                                                last_native_ocr_retry[name] = now
-                                                native_pair, native_conf = cached[1]
-                                            elif time.monotonic() - last_native_decode >= (
-                                                RESOURCE_CRAFT_INTERVAL / 2 if urgent_native else RESOURCE_CRAFT_INTERVAL
-                                            ):
-                                                last_native_ocr_retry[name] = now
-                                                last_native_decode = time.monotonic()
-                                                with default_cuda_stream():
-                                                    native_pair, native_conf = _easyocr_resource_pair(ocr, raw_strip, prev_max=prev_max)
-                                                if native_pair is not None and native_conf >= 0.48:
-                                                    native_read_cache[name] = (read_key, (native_pair, native_conf))
-                                            if native_conf >= 0.80 and _small_resource_max_change(native_pair, prev_max):
-                                                # Keep only evidence for the maximum. The next
-                                                # projection supplies the current value.
-                                                verified_maximums[name] = (native_pair[1], now)
-                                            if isolated_pair and native_pair == isolated_pair and native_conf >= 0.62:
-                                                if _small_resource_max_change(native_pair, prev_max):
-                                                    confirmed_changes.add(name)
-                                                    verified_maximums.pop(name, None)
-                                                item[2], item[-1] = native_pair, True
-                                                continue
-                                            if (check_digits and native_pair is not None and native_conf >= 0.80
-                                                    and native_pair[1] == prev_max):
-                                                item[2] = native_pair
-                                                item[-1] = ((native_pair == ov_pair and ov_conf >= 0.80)
-                                                            or (native_pair == lum_pair and lum_conf >= 0.80))
-                                                continue
-                                            if native_pair is not None and native_conf >= 0.25:
-                                                add_vote(native_pair, native_conf * 1.55, "easyocr-craft")
-
-                                        if votes:
-                                            ranked = sorted(
-                                                votes.items(),
-                                                key=lambda kv: kv[1] * (
-                                                    1.22 if (prev_max is not None and kv[0][1] == prev_max) else 1.0
-                                                ),
-                                                reverse=True,
-                                            )
-                                            best_pair, best_raw = ranked[0]
-                                            best_rank = best_raw * (
-                                                1.22 if (prev_max is not None and best_pair[1] == prev_max) else 1.0
-                                            )
-                                            second_rank = 0.0
-                                            if len(ranked) > 1:
-                                                second_pair, second_raw = ranked[1]
-                                                second_rank = second_raw * (
-                                                    1.22 if (prev_max is not None and second_pair[1] == prev_max) else 1.0
-                                                )
-                                            support = len(vote_sources.get(best_pair, ()))
-                                            margin = best_rank - second_rank
-                                            # Reject a plausible-looking but projection-specific OCR guess.
-                                            # It will be retried on a fresh frame by the existing retry path.
-                                            craft_veto = (
-                                                native_pair is not None
-                                                and native_conf >= 0.62
-                                                and native_pair != best_pair
-                                            )
-                                            craft_repair = (
-                                                native_pair == best_pair
-                                                and native_conf >= 0.48
-                                                and (prev_max is None or native_pair[1] == prev_max)
-                                            )
-                                            needs_native = self.stats[name].needs_digit_confirmation(best_pair) or (
-                                                prev_max is not None and best_pair[1] != prev_max
-                                            )
-                                            native_confirms = native_pair == best_pair and native_conf >= 0.62
-                                            if not craft_veto and (not needs_native or native_confirms) and (
-                                                (support >= 2 and best_raw >= 0.50 and margin >= 0.08)
-                                                or craft_repair
-                                            ):
-                                                item[2] = best_pair
-                                                if native_confirms and _small_resource_max_change(best_pair, prev_max):
-                                                    confirmed_changes.add(name)
-                                                    verified_maximums.pop(name, None)
-                                                item[-1] = (
-                                                    item[-1] and best_pair == primary_pair
-                                                    or best_pair == native_pair and native_conf >= 0.62 and support >= 2
-                                                )
-                                            else:
-                                                item[2] = None
-                                        else:
-                                            item[2] = None
-                                        if (item[2] is None and isolated_pair is not None and isolated_pair[1] == prev_max
-                                                and (native_conf < 0.62 or native_pair == isolated_pair)):
-                                            # Keep a readable isolated value eligible for confirmation on the next frame.
-                                            item[2], item[-1] = isolated_pair, False
-
-                                readings.extend((item[0], item[2], item[3], item[-1]) for item in pending_results)
-                            else:
+                                    if ver_val is not None:
+                                        verified_maximums[name] = (ver_val, now)
+                                    if conf_chg:
+                                        confirmed_changes.add(name)
+                                    readings.append((name, pair, prev_max, corr))
+                            elif remaining:
                                 for orig_i in remaining:
                                     name = strip_names[orig_i]
                                     prev_max = self.stats[name].max
@@ -3108,34 +3538,14 @@ class CaptureWorker:
                             if right_recal_frame is not None:
                                 rebuild_checker(seed_frame=right_recal_frame)
 
-                            recover_sides = []
-                            failing_stats = set()
-                            for side in ("left", "right"):
-                                if side == "right" and right_recal_frame is not None:
-                                    continue
-                                side_names = [n for n in SIDE_ORDER[side] if n in calibrated_strips]
-                                bad_names = [n for n in side_names if parse_fail_counts.get(n, 0) >= 6]
-                                if bad_names and (now - last_recal_attempt[side]) >= 4.0:
-                                    recover_sides.append(side)
-                                    failing_stats.update(bad_names)
-                            if recover_sides:
-                                cal_frame = grab_union_cpu(layout["union_box"], allow_mss=True)
-                                if cal_frame is not None:
-                                    for side in recover_sides:
-                                        last_recal_attempt[side] = now
-                                        other_pitch = hint_pitch_map.get("left" if side == "right" else "right")
-                                        run_side_calibration(
-                                            cal_frame, side,
-                                            keep_on_empty=True,
-                                            force_stats=failing_stats,
-                                            hint_pitch=other_pitch,
-                                        )
-                                    rebuild_checker(seed_frame=cal_frame)
-                                    reclaim_memory(now_ts=time.monotonic(), force_vram=True)
-                        elif (now - last_touch_time) >= 0.45:
-                            last_touch_time = now
-                            for st in checker_stats:
-                                st.touch(now)
+                            maybe_recover_sides(now, skip_right=right_recal_frame is not None)
+                        else:
+                            if async_had and not async_rebuilt:
+                                maybe_recover_sides(now)
+                            if (now - last_touch_time) >= 0.45:
+                                last_touch_time = now
+                                for st in checker_stats:
+                                    st.touch(now)
 
                         if resuming_hud:
                             if not layout["skills_enabled"]:
@@ -3147,8 +3557,9 @@ class CaptureWorker:
 
                         publish_resource_alerts()
                         t_after_res = time.perf_counter() if track_perf else 0.0
-                        publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
-                                             fallback_groups, fallback, now)
+                        if upper_frame is not None or fallback is not None or probe_capture:
+                            publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
+                                                 fallback_groups, fallback, now)
                         if charm_frame is not None:
                             views = charm_detector.detect(charm_frame)
                             if views != charm_views:
@@ -3229,6 +3640,12 @@ class CaptureWorker:
                     gc.set_threshold(*prev_gc_threshold)
                 except Exception:
                     pass
+            if async_ocr is not None:
+                try:
+                    async_ocr.close()
+                except Exception:
+                    pass
+                async_ocr = None
             if checker is not None:
                 checker.release(cuda_stream)
                 checker = None
