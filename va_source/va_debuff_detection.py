@@ -10,6 +10,8 @@ import cv2
 import numpy as np
 from PIL import Image
 
+cv2.setNumThreads(1)
+
 from va_assets import asset_join, clear_asset_cache, is_asset_uri, open_asset_image, read_asset_text
 from va_buff_badges import BUFF_BADGE_TYPES
 from va_debuff_tracking import CAPTURED_ICON_SIZE, DebuffObservation
@@ -100,8 +102,7 @@ def _art_signature(image, box):
     return np.frombuffer(artwork.tobytes(), dtype=np.uint8)
 
 
-def _rim_border_mask(rgb, rim_channel, *, strict=False, loose=False):
-    channels = cv2.split(rgb)
+def _rim_border_mask_channels(channels, rim_channel, *, strict=False, loose=False):
     if rim_channel == "gold":
         red, green, blue = channels[:3]
         min_rg = cv2.min(red, green)
@@ -125,27 +126,44 @@ def _rim_border_mask(rgb, rim_channel, *, strict=False, loose=False):
     return (rim >= 65) & (diff >= 28)
 
 
-def _has_debuff_frame(patch, rim_channel, threshold, *, strict=False):
-    inset = _FRAME_EDGE_INSET
+def _rim_border_mask(rgb, rim_channel, *, strict=False, loose=False):
+    return _rim_border_mask_channels(cv2.split(rgb), rim_channel, strict=strict, loose=loose)
 
-    def has_edge(pair):
-        mask = _rim_border_mask(pair, rim_channel, strict=strict)
-        if not mask.any():
-            return False
-        strips = mask.reshape(2, 11, -1)
-        coverage = strips.sum(axis=2) * (1.0 / strips.shape[2])
-        # The bottom rim of the freeze meter can sit four pixels from the sample edge.
-        baseline = (coverage[:, :7] + coverage[:, 1:8] + coverage[:, 2:9]) * (1.0 / 3.0)
-        return bool(np.any(coverage[:, 4:11] - baseline >= threshold))
 
-    horiz = np.concatenate((patch[:11, inset:-inset], patch[:-12:-1, inset:-inset]), axis=0)
-    if not has_edge(horiz):
+def _strip_has_frame_edge(channels, rim_channel, threshold, *, strict=False):
+    mask = _rim_border_mask_channels(channels, rim_channel, strict=strict)
+    if not mask.any():
         return False
-    vert = np.concatenate((
-        patch[inset:-inset, :11].transpose(1, 0, 2),
-        patch[inset:-inset, :-12:-1].transpose(1, 0, 2),
-    ), axis=0)
-    return has_edge(vert)
+    width = mask.shape[1]
+    counts = mask.reshape(2, 11, width).sum(axis=2)
+    if counts[:, 4:11].max() < threshold * width:
+        return False
+    # The bottom rim of the freeze meter can sit four pixels from the sample edge.
+    baseline_x3 = counts[:, :7] + counts[:, 1:8] + counts[:, 2:9]
+    return bool(np.any(counts[:, 4:11] * 3 - baseline_x3 >= threshold * 3 * width))
+
+
+def _first_debuff_frame_channel(patch, rim_channels, threshold, *, strict=False):
+    inset = _FRAME_EDGE_INSET
+    horiz = np.concatenate((patch[:11, inset:-inset], patch[:-12:-1, inset:-inset]), axis=0)
+    horiz_ch = cv2.split(horiz)
+    vert_ch = None
+    for channel in rim_channels:
+        if not _strip_has_frame_edge(horiz_ch, channel, threshold, strict=strict):
+            continue
+        if vert_ch is None:
+            vert = np.concatenate((
+                patch[inset:-inset, :11].transpose(1, 0, 2),
+                patch[inset:-inset, :-12:-1].transpose(1, 0, 2),
+            ), axis=0)
+            vert_ch = cv2.split(vert)
+        if _strip_has_frame_edge(vert_ch, channel, threshold, strict=strict):
+            return channel
+    return None
+
+
+def _has_debuff_frame(patch, rim_channel, threshold, *, strict=False):
+    return _first_debuff_frame_channel(patch, (rim_channel,), threshold, strict=strict) is not None
 
 
 def _possible_frame_rims(channels, center_y, scale, *, rim_channel=0):
@@ -733,8 +751,7 @@ class DebuffDetector:
                 return None
             size = (_FRAME_SAMPLE_SIZE, _FRAME_SAMPLE_SIZE)
             patch = np.asarray(image.resize(size, Image.Resampling.BILINEAR, box=box))
-        return next((channel for channel in self.rim_channels
-                     if _has_debuff_frame(patch, channel, threshold, strict=strict)), None)
+        return _first_debuff_frame_channel(patch, self.rim_channels, threshold, strict=strict)
 
     def _rim_columns(self, band_rgb, active_channels=None):
         hits = np.zeros(band_rgb.shape[1], dtype=bool)
@@ -834,15 +851,19 @@ class DebuffDetector:
         scores = [framed_slots(first) for first in packed_grids]
         best = max(scores)
         candidates = [matches]
+        has_buildup = (
+            best == 0 and not matches
+            and self._frame_color(lead_rgb, (_FIRST_CENTER - 4.0) * scale, y + 3 * scale, scale) is not None
+        )
         for first, score in zip(packed_grids, scores):
-            if score == best and (best > 0 or first == _FIRST_CENTER - 7.5):
+            if score == best and (best > 0 or (has_buildup and first == _FIRST_CENTER - 7.5)):
                 candidates.append(self._match_icons(frame, scale, row_top, first * scale, lead_rgb))
         best_matches = max(candidates, key=lambda items: (
             sum(bool(match[3]) for match in items), len(items),
         ))
         return best_matches, row_top
 
-    def _match_icons(self, frame, scale, row_top, first_center, image=None, *, report_rims=False):
+    def _match_icons(self, frame, scale, row_top, first_center, image=None, *, report_rims=False, _max_slots=4):
         height, width = frame.shape[:2]
         # Every accepted icon needs a colored horizontal rim. Scan slot-by-slot
         # from the left so empty rows stop early without touching the full width.
@@ -857,17 +878,29 @@ class DebuffDetector:
         active_right = 0
         empty_run = 0
         slot = 0
+        # Limit the initial prefix scan to slots 0..3; if nothing matches in slots 0..1
+        # or 0..2, later slots cannot match either because of the leading gap rule.
+        if _max_slots is not None:
+            last_slot = _max_slots - 1
+            last_drift = 2 * round((last_slot * 0.32 + 2) / 2)
+            scan_limit = min(
+                width,
+                int(np.ceil(first_center + (last_slot * _SLOT_PITCH + 35 + max(8, last_drift)) * scale)) + 2,
+            )
+        else:
+            scan_limit = width
         # Compute per-channel rim column hits incrementally in non-overlapping chunks so
         # adjacent slots never re-scan overlapping columns or repeat uint8->int16 casts.
         scanned_x = 0
-        ch_hits = {ch: np.zeros(width, dtype=bool) for ch in self.rim_channels}
-        any_hits = np.zeros(width, dtype=bool)
+        ch_hits = {ch: np.zeros(scan_limit, dtype=bool) for ch in self.rim_channels}
+        any_hits = np.zeros(scan_limit, dtype=bool)
 
         def ensure_scanned(target_right):
             nonlocal scanned_x
+            target_right = min(scan_limit, target_right)
             if target_right <= scanned_x:
                 return
-            stop_x = min(width, max(target_right, scanned_x + 256))
+            stop_x = min(scan_limit, max(target_right, scanned_x + 256))
             chunk_any = np.zeros(stop_x - scanned_x, dtype=bool)
             if top_y1 > top_y0:
                 t_map = self._rim_channel_columns_bgr(frame[top_y0:top_y1, scanned_x:stop_x])
@@ -883,6 +916,8 @@ class DebuffDetector:
             scanned_x = stop_x
 
         while True:
+            if _max_slots is not None and slot >= _max_slots:
+                break
             center = first_center + slot * _SLOT_PITCH * scale
             if center + 21 * scale > width:
                 break
@@ -891,7 +926,7 @@ class DebuffDetector:
             max_shift = max(8, drift)
             radius = (22 + max_shift) * scale + 2
             left = max(0, int(center - radius))
-            right = min(width, int(np.ceil(center + radius)))
+            right = min(scan_limit, int(np.ceil(center + radius)))
             ensure_scanned(right)
             if right <= left or int(any_hits[left:right].sum()) < min_hits:
                 empty_run += 1
@@ -997,6 +1032,27 @@ class DebuffDetector:
                 ))
             )
 
+        def slot_has_frame(slot_idx, center, drift):
+            # Every accepted icon (catalog or unknown) needs a crisp colored frame edge.
+            # Probing the slot's shift range first rejects noisy 3D scenery before running
+            # 25 warpAffine + BLAS artwork matmuls.
+            if self._frame_color(active_rgb, center, y, scale) is not None:
+                return True
+            if self._frame_color(active_rgb, center - 6 * scale, y, scale) is not None:
+                return True
+            if self._frame_color(active_rgb, center + 4 * scale, y, scale) is not None:
+                return True
+            for dx in range(12, max(8, drift) + 1, 6):
+                if self._frame_color(active_rgb, center - dx * scale, y, scale) is not None:
+                    return True
+            for dx in range(10, drift + 1, 6):
+                if self._frame_color(active_rgb, center + dx * scale, y, scale) is not None:
+                    return True
+            if slot_idx == 0 and self.rim_channels == (0,):
+                if self._frame_color(active_rgb, (_FIRST_CENTER - 4.0) * scale, y + 3 * scale, scale) is not None:
+                    return True
+            return False
+
         # Compare each icon at its best alignment within the frame.
         matches = []
         last_matched_slot = -1
@@ -1017,6 +1073,8 @@ class DebuffDetector:
                             matches.append(c_res)
                             last_matched_slot = slot
                             continue
+            if not slot_has_frame(slot, center, drift):
+                continue
             cache_key = None
             if cache is not None:
                 pad = (35 + max(8, drift)) * scale
@@ -1126,6 +1184,15 @@ class DebuffDetector:
                         last_matched_slot = slot
                         break
             store_cache(cache_key, result)
+        if (
+            _max_slots is not None
+            and last_matched_slot >= _max_slots - 2
+            and first_center + _max_slots * _SLOT_PITCH * scale + 21 * scale <= width
+        ):
+            return self._match_icons(
+                frame, scale, row_top, first_center,
+                image=image, report_rims=report_rims, _max_slots=None,
+            )
         return (matches, True) if report_rims else matches
 
     def _badge_lines(self, frame, center, scale, row_top, *, can_show_count=False):
@@ -1357,10 +1424,33 @@ class DebuffDetector:
             if not np.array_equal(frame[iy0:iy1, ix0:ix1, :3], arr):
                 return None
         min_hits = ss["min_hits"]
+        rim_triggered = False
         for ry0, ry1, rx0, rx1 in ss["rim_watch_boxes"]:
             if ry1 > ry0 and rx1 > rx0:
                 cols = self._rim_channel_columns_bgr(frame[ry0:ry1, rx0:rx1])
                 if any(int(c.sum()) >= min_hits for c in cols.values()):
+                    rim_triggered = True
+                    break
+        if rim_triggered:
+            # Verify whether a crisp colored frame actually entered the watched empty slot(s)
+            # instead of bailing out on moving lava/grass/spell scenery behind the top-left HUD.
+            scale = ss["scale"]
+            y_c = self.art_y * scale - ss["row_top"]
+            fh, fw = frame.shape[:2]
+            half_p = int(np.ceil((_FRAME_SAMPLE_SIZE / 2 + 8) * scale))
+            for watch_cx in ss.get("rim_watch_centers", ()):
+                px0 = max(0, int(np.floor(watch_cx - half_p)))
+                px1 = min(fw, int(np.ceil(watch_cx + half_p)))
+                py0 = max(0, int(np.floor(y_c - half_p)))
+                py1 = min(fh, int(np.ceil(y_c + half_p)))
+                if px1 <= px0 or py1 <= py0:
+                    continue
+                sub = frame[py0:py1, px0:px1]
+                sub_rgb = cv2.cvtColor(sub, cv2.COLOR_BGR2RGB) if sub.shape[2] in (3, 4) else np.ascontiguousarray(sub[:, :, 2::-1])
+                rel_x, rel_y = watch_cx - px0, y_c - py0
+                if (self._frame_color(sub_rgb, rel_x, rel_y, scale) is not None
+                        or self._frame_color(sub_rgb, rel_x - 6 * scale, rel_y, scale) is not None
+                        or self._frame_color(sub_rgb, rel_x + 4 * scale, rel_y, scale) is not None):
                     return None
         # All active icons are still in place and no new icon entered beside them.
         # Check whether any badge crop changed (or an unread badge's retry cooldown elapsed).
@@ -1487,11 +1577,14 @@ class DebuffDetector:
         tail_x0 = min(w, int(np.ceil(last_cx + 36 * scale)))
         tail_x1 = min(w, int(np.ceil(last_cx + (2 * _SLOT_PITCH + 36) * scale)))
         rim_watch = []
+        rim_watch_centers = []
         if tail_x1 > tail_x0:
             if top_y1 > top_y0:
                 rim_watch.append((top_y0, top_y1, tail_x0, tail_x1))
             if bot_y1 > bot_y0:
                 rim_watch.append((bot_y0, bot_y1, tail_x0, tail_x1))
+            rim_watch_centers.append(last_cx + _SLOT_PITCH * scale)
+            rim_watch_centers.append(last_cx + 2 * _SLOT_PITCH * scale)
         first_cx = regular[0][0][1]
         has_leading = any(m[0] == -1 for m in matches)
         if not has_leading and first_cx > (_FIRST_CENTER + 12) * scale:
@@ -1501,6 +1594,7 @@ class DebuffDetector:
                     rim_watch.append((top_y0, top_y1, 0, left_x1))
                 if bot_y1 > bot_y0:
                     rim_watch.append((bot_y0, bot_y1, 0, left_x1))
+                rim_watch_centers.append(_FIRST_CENTER * scale)
         return {
             "detect_key": detect_key,
             "row_top": row_top,
@@ -1508,6 +1602,7 @@ class DebuffDetector:
             "inner_checks": tuple(inner_checks),
             "badge_entries": badge_entries,
             "rim_watch_boxes": tuple(rim_watch),
+            "rim_watch_centers": tuple(rim_watch_centers),
             "min_hits": max(1, int(6 * scale)),
             "has_unread": any_unread,
         }

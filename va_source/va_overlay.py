@@ -1799,6 +1799,7 @@ class OverlayRenderer:
         self._destroy_overlay()
         self.overlay, self.overlay_canvas = self._create_overlay_surface()
         self._overlay_surfaces = [(self.overlay, self.overlay_canvas)]
+        self._overlay_shown = False
         self._apply_overlay_geometry()
         self.overlay.update_idletasks()
         if sys.platform != "win32":
@@ -1811,6 +1812,7 @@ class OverlayRenderer:
             window.destroy()
         while len(surfaces) < len(plan):
             surfaces.append(self._create_overlay_surface())
+            self._overlay_shown = False
         canvases = {}
         for (window, canvas), (alpha, modules) in zip(surfaces, plan):
             window.attributes("-alpha", alpha / 100)
@@ -1818,6 +1820,8 @@ class OverlayRenderer:
         return canvases
 
     def _show_overlay(self):
+        if getattr(self, "_overlay_shown", False):
+            return
         shapes = self._overlay_cache.get("linux_shapes", {})
         raised = False
         for window, canvas in self._overlay_surfaces:
@@ -1834,6 +1838,7 @@ class OverlayRenderer:
                 configure_linux_overlay(window)
                 if canvas in shapes:
                     set_linux_overlay_shape(window, shapes[canvas])
+        self._overlay_shown = True
         if raised and (notice := getattr(self, "_hotkey_notice", None)) is not None:
             notice[0].lift()
 
@@ -1909,14 +1914,20 @@ class OverlayRenderer:
             "last_stats_ver": -1,
         }
         self._last_overlay_ver = None
+        self._overlay_shown = False
+        self._last_overlay_glow_phase = None
 
     def _hide_overlay(self):
         self._dismiss_cooldown_modifier_input()
+        self._last_overlay_glow_phase = None
+        if not getattr(self, "_overlay_shown", True):
+            return
         for window, canvas in getattr(self, "_overlay_surfaces", ()):
             if window.winfo_viewable():
                 for hwnd, _, _ in getattr(canvas, "_globe_rims", ()):
                     ctypes.windll.user32.ShowWindow(hwnd, 0)
                 window.withdraw()
+        self._overlay_shown = False
 
     def _render_effect_glows(self, phase):
         cache = self._overlay_cache

@@ -147,6 +147,9 @@ class _GpuFrameChecker:
             self.cpu_flags_out = (
                 torch.empty_like(self.gpu_flags_out, device="cpu") if self.use_cuda else self.gpu_flags_out
             )
+        self._prev_strip_valid = np.zeros(self.n_strips, dtype=bool)
+        self._prev_skill_valid = np.zeros(self.n_slots, dtype=bool)
+        self._prev_skill_raw_vec = np.zeros(self.n_slots, dtype=np.float32)
         self.graph = None
         self._sync_event = None
 
@@ -158,6 +161,8 @@ class _GpuFrameChecker:
             dst[:] = union_frame[y0:y1, x0:x1]
         if self.use_cuda:
             self.gpu_packed.copy_(self.cpu_packed, non_blocking=False)
+        else:
+            self._prev_strip_valid[:] = True
         self.gpu_prev_whiteness.copy_(self._strip_whiteness())
 
     def _strip_whiteness(self):
@@ -228,26 +233,108 @@ class _GpuFrameChecker:
         self.ema_init.zero_()
         self.prev_cd_vec.zero_()
 
+    def _check_frame_cpu(self, frame):
+        strip_flags = []
+        if self.n_strips > 0:
+            prev_w = self.gpu_prev_whiteness.numpy()
+            strip_mask = self.gpu_strip_mask.numpy()
+            for i in range(self.n_strips):
+                dst, y0, y1, x0, x1 = self.copy_ops[i]
+                src = frame[y0:y1, x0:x1]
+                if self._prev_strip_valid[i] and np.array_equal(dst, src):
+                    strip_flags.append(False)
+                    continue
+                dst[:] = src
+                sh, sw = self.strip_dims[i]
+                b, g, r, _ = cv2.split(dst)
+                high = cv2.max(cv2.max(b, g), r)
+                low = cv2.min(cv2.min(b, g), r)
+                curr_w = np.clip(
+                    low.astype(np.float32) - np.float32(1.15) * (high - low).astype(np.float32),
+                    np.float32(0.0), np.float32(255.0),
+                )
+                prev_slice = prev_w[i, :sh, :sw]
+                hits = (np.abs(curr_w - prev_slice) > 18.0) & strip_mask[i, :sh, :sw]
+                changed = bool(np.count_nonzero(hits) > 5)
+                if changed:
+                    prev_slice[:] = curr_w
+                self._prev_strip_valid[i] = True
+                strip_flags.append(changed)
+
+        skill_flags = []
+        if self.n_slots > 0:
+            raw_vec = self._prev_skill_raw_vec
+            cap_val = int(CD_BRIGHTNESS_CAP)
+            cap_is_int = (CD_BRIGHTNESS_CAP == cap_val) and 0 <= cap_val <= 255
+            for j in range(self.n_slots):
+                dst, y0, y1, x0, x1 = self.copy_ops[self.n_strips + j]
+                src = frame[y0:y1, x0:x1]
+                if self._prev_skill_valid[j] and np.array_equal(dst, src):
+                    continue
+                dst[:] = src
+                b, g, r, _ = cv2.split(dst)
+                brightest = cv2.max(cv2.max(b, g), r)
+                if cap_is_int:
+                    raw_vec[j] = np.float32(cv2.min(brightest, cap_val).mean())
+                else:
+                    raw_vec[j] = np.float32(
+                        np.minimum(brightest.astype(np.float32), np.float32(CD_BRIGHTNESS_CAP)).mean()
+                    )
+                self._prev_skill_valid[j] = True
+
+            ema = self.ema_vec.numpy()
+            ema_init = self.ema_init.numpy()
+            prev_cd = self.prev_cd_vec.numpy()
+            base = self.baseline_vec.numpy()
+            thresh = self.threshold_vec.numpy()
+            rel = self.release_vec.numpy()
+
+            ema[:] = np.where(ema_init, np.float32(0.20) * ema + np.float32(0.80) * raw_vec, raw_vec)
+            ema_init[:] = True
+
+            enter_cd = ema < (base * thresh)
+            stay_cd = prev_cd & (ema < (base * rel))
+            visual_cd = (base > CD_MIN_READY_BRIGHTNESS) & (enter_cd | stay_cd)
+            prev_cd[:] = visual_cd
+
+            uninit_base = base <= CD_MIN_READY_BRIGHTNESS
+            ready_rise = (~visual_cd) & (ema > base)
+            base[:] = np.where(
+                uninit_base,
+                ema,
+                np.where(
+                    ready_rise,
+                    np.float32(0.70) * base + np.float32(0.30) * ema,
+                    np.where(
+                        ~visual_cd,
+                        np.maximum(ema, base * np.float32(0.998)),
+                        base,
+                    ),
+                ),
+            )
+            skill_flags = visual_cd.tolist()
+
+        return strip_flags, skill_flags
+
     def check_frame(self, frame):
         """Packs ROIs into staging buffer, replays CUDA graph, and returns (strip_changed_flags, visual_cd_flags)."""
         if self.total_flags == 0:
             return [], []
+        if not self.use_cuda:
+            return self._check_frame_cpu(frame)
         for dst, y0, y1, x0, x1 in self.copy_ops:
             dst[:] = frame[y0:y1, x0:x1]
 
-        if self.use_cuda:
-            track = is_perf_tracking_active()
-            t0 = time.perf_counter() if track else 0.0
-            self.gpu_packed.copy_(self.cpu_packed, non_blocking=False)
-            if self.graph is not None:
-                self.graph.replay()
-            else:
-                self._run_ops()
-            self.cpu_flags_out.copy_(self.gpu_flags_out, non_blocking=False)
-            if track:
-                add_thread_gpu_ms((time.perf_counter() - t0) * 1000.0)
+        track = is_perf_tracking_active()
+        t0 = time.perf_counter() if track else 0.0
+        self.gpu_packed.copy_(self.cpu_packed, non_blocking=False)
+        if self.graph is not None:
+            self.graph.replay()
         else:
             self._run_ops()
+        self.cpu_flags_out.copy_(self.gpu_flags_out, non_blocking=False)
+        if track:
+            add_thread_gpu_ms((time.perf_counter() - t0) * 1000.0)
         flags = self.cpu_flags_out.tolist()
         return flags[: self.n_strips], flags[self.n_strips :]
 
@@ -293,3 +380,6 @@ class _GpuFrameChecker:
         self.cpu_packed = None
         self.gpu_flags_out = None
         self.cpu_flags_out = None
+        self._prev_strip_valid = None
+        self._prev_skill_valid = None
+        self._prev_skill_raw_vec = None

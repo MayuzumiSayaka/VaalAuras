@@ -2648,6 +2648,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 collect_ui_cycles(young_only=cooldown_active)
             effect_views = self._effect_views()
             poe_in_fg = is_poe2_in_foreground()
+            app_focused = False if poe_in_fg else self._shortcuts_focused()
             preview_visible = self.preview.winfo_viewable()
             cfg = self.settings["skills"]
             show_demo = cfg["enabled"] and (
@@ -2661,10 +2662,16 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 preview_glow = False
             elif poe_in_fg and self.status in ("running", "warning") and not self.overlay_test_mode:
                 # Throttle the background/side-monitor settings preview while PoE 2 has focus so 100 Hz ticks stay light.
-                if now_tick - getattr(self, "_last_preview_refresh", 0.0) >= 0.065:
+                if now_tick - getattr(self, "_last_preview_refresh", 0.0) >= 0.25:
                     self._last_preview_refresh = now_tick
                     self._last_preview_glow = bool(self._refresh_preview(effect_views, phase))
-                preview_glow = bool(getattr(self, "_last_preview_glow", False))
+                preview_glow = False
+            elif not poe_in_fg and not app_focused and not self.overlay_test_mode:
+                # Neither PoE 2 nor VaalAuras is focused: keep any visible background preview light at 2 Hz.
+                if now_tick - getattr(self, "_last_preview_refresh", 0.0) >= 0.50:
+                    self._last_preview_refresh = now_tick
+                    self._last_preview_glow = bool(self._refresh_preview(effect_views, phase))
+                preview_glow = False
             else:
                 self._last_preview_refresh = now_tick
                 preview_glow = bool(self._refresh_preview(effect_views, phase))
@@ -2705,8 +2712,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         incidents.observe_overlay(0, ())
                     hidden_delay = 80 if self._game_screen_open else 250
                     if not poe_in_fg and self.status in ("running", "warning"):
-                        hidden_delay = round(1000 * FOREGROUND_POLL_INTERVAL)
-                    if show_demo:
+                        hidden_delay = 80
+                    if show_demo and (app_focused or self.overlay_test_mode):
                         hidden_delay = min(hidden_delay, glow_tick_ms)
                     if preview_glow:
                         hidden_delay = min(hidden_delay, effect_glow_tick_ms)
@@ -2729,6 +2736,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     self._charm_views, self._flask_views,
                     self._sample_glow_frame(time.monotonic()) if self.overlay_test_mode and show_demo else 0,
                 )
+                overlay_redrawn = False
                 if cur_overlay_ver != self._last_overlay_ver:
                     monitor = self._current_monitor()
                     if monitor:
@@ -2740,6 +2748,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             self._overlay_cache["layout_sig"] = None
                             raise
                         self._last_overlay_ver = cur_overlay_ver
+                        overlay_redrawn = True
                         if perf_mon is not None:
                             slots = tuple(self._overlay_cache.get("skills", ()))
                             shown_bars = tuple(self._overlay_cache.get("bars", ()))
@@ -2751,9 +2760,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     else:
                         overlay_render_pending = True
                 self._show_overlay()
-                effect_glow = self._render_effect_glows(phase)
-                resource_animated = self._render_resource_bar_effects(phase)
-                overlay_glow = effect_glow or resource_animated
+                if overlay_redrawn or phase != getattr(self, "_last_overlay_glow_phase", None):
+                    self._last_overlay_glow_phase = phase
+                    effect_glow = self._render_effect_glows(phase)
+                    resource_animated = self._render_resource_bar_effects(phase)
+                    self._last_overlay_glow_active = effect_glow or resource_animated
+                overlay_glow = bool(getattr(self, "_last_overlay_glow_active", False))
             if incidents is not None:
                 if (live_gameplay and requested and self.layout_editor is None
                         and not self.overlay_test_mode and not self._calibration_only):

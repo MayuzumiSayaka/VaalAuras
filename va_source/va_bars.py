@@ -6,6 +6,8 @@ import faulthandler
 import importlib.util
 import multiprocessing
 import os
+for _blas_var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_blas_var, "1")
 from pathlib import Path
 import sys
 import threading

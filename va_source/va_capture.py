@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
+cv2.setNumThreads(1)
+
 from va_capture_backend import (
     _box_contains,
     _clamp_box,
@@ -2045,6 +2047,8 @@ class CaptureWorker:
                 if catalog_obj is not None and hasattr(catalog_obj, "set_device"):
                     catalog_obj.set_device(device if use_gpu else None)
                 last_gray_probe = -math.inf
+                last_left_col_probe = -math.inf
+                last_union_cache = (None, None, -math.inf)
                 gray_candidate = gray_skill_bar = False
                 refresh_until = now + 2.0
                 watchdog = HudWatchdog(now)
@@ -2063,6 +2067,8 @@ class CaptureWorker:
                         detector_type=detector_type, box=(x, y, x + w, y + h),
                         detector=None, failed=False, visible=False, prefer_mss=False,
                         mss_wins=0, last_scan=-math.inf, last_probe=-math.inf,
+                        last_sent_obs=None, last_sent_msg=None, last_sent_at=-math.inf,
+                        same_obs_count=0, empty_since=None,
                     )
                 charm_box = _clamp_box(charm_capture_box(monitor_height), monitor_width, monitor_height)
                 charm_detector = CharmDetector(probe_ocr)
@@ -2105,15 +2111,44 @@ class CaptureWorker:
                                     observations, frame, source = alternate, backup, "MSS"
                                 else:
                                     observations = fill_unread_debuff_badges(observations, alternate)
-                            else:
-                                scan.prefer_mss = source == "MSS" and bool(observations)
+                            elif scan.prefer_mss and (source != "MSS" or not observations):
+                                scan.prefer_mss = False
+                                scan.mss_wins = 0
                             if frame is None:
                                 message = f"{source} did not return a {group[:-1]} capture."
                                 observations = None
                             else:
                                 names = ", ".join(observation.name for observation in observations)
                                 message = f"{source} · {names or f'No {group} recognized'}"
+                            if observations == ():
+                                if scan.empty_since is None:
+                                    scan.empty_since = now
+                            else:
+                                scan.empty_since = None
+                            same_payload = (
+                                scan.visible
+                                and observations == scan.last_sent_obs
+                                and message == scan.last_sent_msg
+                            )
+                            if same_payload:
+                                scan.same_obs_count += 1
+                                if scan.same_obs_count >= 2:
+                                    if observations == ():
+                                        if scan.empty_since is not None and (now - scan.empty_since) >= 1.0:
+                                            continue
+                                        if (now - scan.last_sent_at) < 0.08:
+                                            continue
+                                    elif observations is None:
+                                        if (now - scan.last_sent_at) < 0.25:
+                                            continue
+                                    elif (now - scan.last_sent_at) < 0.08:
+                                        continue
+                            else:
+                                scan.same_obs_count = 1
                             self.messages.put((group, (stop_event, now, observations, message, None)))
+                            scan.last_sent_obs = observations
+                            scan.last_sent_msg = message
+                            scan.last_sent_at = now
                             scan.visible = True
 
                 def reconcile_right_stack_shift(candidates, frame, frame_box, now):
@@ -2274,6 +2309,12 @@ class CaptureWorker:
                                     if scan.visible:
                                         self.messages.put((group, (stop_event, started, (), None, None)))
                                         scan.visible = False
+                                    scan.last_sent_obs = None
+                                    scan.last_sent_msg = None
+                                    scan.last_sent_at = -math.inf
+                                    scan.same_obs_count = 0
+                                    scan.empty_since = None
+                                last_union_cache = (None, None, -math.inf)
                                 if charm_views:
                                     charm_detector.clear()
                                     charm_views = ()
@@ -2285,7 +2326,7 @@ class CaptureWorker:
                                 last_diagnostic = "Overlay paused. Return to Path of Exile 2 to resume."
                                 self.messages.put(("diagnostic", last_diagnostic))
                                 reclaim_memory(now_ts=started)
-                            stop_event.wait(FOREGROUND_POLL_INTERVAL)
+                            stop_event.wait(0.08)
                             continue
 
                         if focus_resume_pending:
@@ -2479,10 +2520,18 @@ class CaptureWorker:
                         if (recal_sides or check_right_labels) and (not fresh_hud or force_recal or area_loaded):
                             if check_right_labels:
                                 last_right_label_check = now
-                            # Avoid reallocating DXcam's staging texture / consuming a live DXGI frame
-                            # during routine background right-side probes; use camera only on forced/area recals.
-                            cal_frame = grab_union_cpu(layout["union_box"], allow_mss=True,
-                                                       use_camera=bool(force_recal or area_loaded))
+                            # Reuse a recent DXGI frame that already covers union_box before falling
+                            # back to synchronous MSS grabs; use camera only on forced/area recals.
+                            cal_frame = None
+                            if (not (force_recal or area_loaded or resume_pending)
+                                    and last_union_cache[0] is not None
+                                    and (now - last_union_cache[2]) <= 0.25):
+                                cal_frame = slice_frame_box(
+                                    last_union_cache[0], last_union_cache[1], layout["union_box"]
+                                )
+                            if cal_frame is None:
+                                cal_frame = grab_union_cpu(layout["union_box"], allow_mss=True,
+                                                           use_camera=bool(force_recal or area_loaded))
                             if cal_frame is not None and not probe_game_screens():
                                 right_labels = None
                                 if check_right_labels:
@@ -2738,7 +2787,6 @@ class CaptureWorker:
                         if resume_pending:
                             refresh_until = max(refresh_until, now + 2.0)
                             missing_row_probes.clear()
-                            last_verified_label_ink = None
                             last_right_label_check = now
                             last_missing_rescue["right"] = now
                             missing_rescue_interval["left"] = 2.0
@@ -2751,6 +2799,10 @@ class CaptureWorker:
                             last_sent_skills = None
                             last_sent_exerted = None
                             watchdog.reset(time.monotonic())
+                        if full_frame is not None:
+                            last_union_cache = (full_frame, full_screen_box, now)
+                        elif cpu_frame is not None:
+                            last_union_cache = (cpu_frame, grab_box, now)
                         charm_frame = flask_frame = None
                         if (scan_charms or scan_flasks or grab_box != lower_box) and cpu_frame is not None:
                             gx, gy = grab_box[:2]
@@ -2822,10 +2874,14 @@ class CaptureWorker:
                         def maybe_recover_sides(now_ts, *, skip_right=False):
                             recover_sides = []
                             failing_stats = set()
+                            vis_now = self.settings.get("bar_visibility", {})
                             for side in ("left", "right"):
                                 if side == "right" and skip_right:
                                     continue
-                                side_names = [n for n in SIDE_ORDER[side] if n in calibrated_strips]
+                                side_names = [
+                                    n for n in SIDE_ORDER[side]
+                                    if n in calibrated_strips and self._tracks_resource(n, vis_now)
+                                ]
                                 bad_names = [n for n in side_names if parse_fail_counts.get(n, 0) >= 6]
                                 if bad_names and (now_ts - last_recal_attempt[side]) >= 4.0:
                                     recover_sides.append(side)
@@ -2916,18 +2972,20 @@ class CaptureWorker:
                             gray_candidate = gray
 
                         t_after_cap = time.perf_counter() if track_perf else 0.0
-                        lx, ly, lr, lb = layout["abs_zones"]["left"]
-                        gx, gy = lower_box[:2]
-                        left_crop = cpu_frame[ly - gy:lb - gy, lx - gx:lr - gx, :3]
-                        has_blood = "corrupted blood" in side_labels.get("left", ())
-                        column = _left_hud_column(left_crop, lx, layout["scale"][1], check_normal=has_blood)
-                        if column is not None and column[0] != has_blood:
-                            # Rebind before the old crops can publish truncated numbers from this frame.
-                            result = run_side_calibration(None, "left", force_reset=True, left_crop=left_crop)
-                            last_recal_attempt["left"] = now
-                            if result is not False:
-                                rebuild_checker()
-                                continue
+                        if resuming_hud or now - last_left_col_probe >= 0.10:
+                            last_left_col_probe = now
+                            lx, ly, lr, lb = layout["abs_zones"]["left"]
+                            gx, gy = lower_box[:2]
+                            left_crop = cpu_frame[ly - gy:lb - gy, lx - gx:lr - gx, :3]
+                            has_blood = "corrupted blood" in side_labels.get("left", ())
+                            column = _left_hud_column(left_crop, lx, layout["scale"][1], check_normal=has_blood)
+                            if column is not None and column[0] != has_blood:
+                                # Rebind before the old crops can publish truncated numbers from this frame.
+                                result = run_side_calibration(None, "left", force_reset=True, left_crop=left_crop)
+                                last_recal_attempt["left"] = now
+                                if result is not False:
+                                    rebuild_checker()
+                                    continue
                         strip_changed_flags, visual_cds = checker.check_frame(cpu_frame)
                         t_after_chk = time.perf_counter() if track_perf else 0.0
                         # Publish cooldowns before OCR and catalog scans delay the capture timestamp.
