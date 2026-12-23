@@ -154,8 +154,20 @@ def _possible_frame_rims(channels, center_y, scale, *, rim_channel=0):
     # the band for the alignment offsets, filter support, and pixel rounding.
     support = max(1.0, scale)
     inset_span = _FRAME_SAMPLE_SIZE / 2 - _FRAME_EDGE_INSET
+    pad = int(np.ceil(support))
+    h_total, w_total = channels[0].shape
+    # Only compute the rim mask over rows actually inspected by vertical/horizontal edge checks.
+    v_radius = (inset_span + 2) * scale + support + 1
+    h_radius = 7 * scale + 1
+    y_lo = max(0, min(int(center_y - v_radius), int(center_y - 25 * scale - h_radius) - pad))
+    y_hi = min(h_total, max(int(np.ceil(center_y + v_radius)) + 1, int(np.ceil(center_y + 25 * scale + h_radius)) + 1 + pad))
+    if y_hi <= y_lo:
+        empty = np.zeros(w_total, dtype=bool)
+        return empty, empty
     # frame is BGR(A): blue=0, green=1, red=2.
-    blue, green, red = channels
+    blue = channels[0][y_lo:y_hi]
+    green = channels[1][y_lo:y_hi]
+    red = channels[2][y_lo:y_hi]
     if rim_channel == "gold":
         min_rg = cv2.min(red, green)
         mask = (
@@ -170,32 +182,29 @@ def _possible_frame_rims(channels, center_y, scale, *, rim_channel=0):
     else:
         # rim_channel 0 -> red (ch 2 in BGR), rim_channel 1 -> green (ch 1 in BGR)
         bgr_idx = 2 - rim_channel
-        rim16 = channels[bgr_idx].astype(np.int16)
-        oa = channels[(bgr_idx + 1) % 3]
-        ob = channels[(bgr_idx + 2) % 3]
+        rim16 = channels[bgr_idx][y_lo:y_hi].astype(np.int16)
+        oa = channels[(bgr_idx + 1) % 3][y_lo:y_hi]
+        ob = channels[(bgr_idx + 2) % 3][y_lo:y_hi]
         mask = (2 * rim16 - oa - ob >= 52).astype(np.uint8)
     required = int(np.ceil((_FRAME_SAMPLE_SIZE - 2 * _FRAME_EDGE_INSET) * _FRAME_EDGE_THRESHOLD))
     samples_per_pixel = int(np.ceil(2 * support / scale))
     minimum = (required + samples_per_pixel - 1) // samples_per_pixel
-    spread = np.ones((1, 2 * int(np.ceil(support)) + 1), np.uint8)
+    spread = np.ones((1, 2 * pad + 1), np.uint8)
 
-    radius = (inset_span + 2) * scale + support + 1
-    band = mask[max(0, int(center_y - radius)):int(np.ceil(center_y + radius)) + 1]
+    band = mask[max(0, int(center_y - v_radius) - y_lo):min(len(mask), int(np.ceil(center_y + v_radius)) + 1 - y_lo)]
     vertical = cv2.reduce(cv2.dilate(band, spread), 0, cv2.REDUCE_SUM, dtype=cv2.CV_32S)[0] >= minimum
-    horizontal = np.zeros(mask.shape[1], dtype=bool)
+    horizontal = np.zeros(w_total, dtype=bool)
     if vertical.any():
         # Test each possible edge row individually. Red scenery spread across
         # adjacent rows cannot form a horizontal frame edge after resizing.
         span = 2 * int(np.ceil(inset_span * scale + support + 1)) + 1
-        radius = 7 * scale + 1
         for edge in (center_y - 25 * scale, center_y + 25 * scale):
-            top = max(0, int(edge - radius))
-            bottom = min(len(mask), int(np.ceil(edge + radius)) + 1)
+            top = max(0, int(edge - h_radius) - y_lo)
+            bottom = min(len(mask), int(np.ceil(edge + h_radius)) + 1 - y_lo)
             if top >= bottom:
                 continue
-            pad = spread.size // 2
             start = max(0, top - pad)
-            band = cv2.dilate(mask[start:bottom + pad], spread.T)
+            band = cv2.dilate(mask[start:min(len(mask), bottom + pad)], spread.T)
             counts = cv2.boxFilter(band[top - start:bottom - start], cv2.CV_16U, (span, 1),
                                    normalize=False, borderType=cv2.BORDER_CONSTANT)
             horizontal |= (counts >= minimum).any(axis=0)
@@ -325,21 +334,30 @@ def _badge_digit_views(glyphs):
         max(76, round(peak * fraction)) for fraction in (0.42, 0.56, 0.58, 0.72, 0.83, 0.89)
     )
     score_cache = {}
+    view_cache = {}
     for threshold in thresholds:
         columns = np.flatnonzero((glyphs >= threshold).any(axis=0))
         if not columns.size:
             continue
         gaps = np.flatnonzero(np.diff(columns) > 1)
         cuts = []
+        cut_sig = []
         for gap in gaps:
-            low, high = columns[gap] + 1, columns[gap + 1]
+            low, high = int(columns[gap]) + 1, int(columns[gap + 1])
             middle = (low + high) // 2
-            cuts.append(range(max(low, middle - 1), min(high, middle + 1) + 1))
-        digits = _best_badge_digit_cuts(
-            glyphs, (*cuts, (width,)), max(76, round(threshold * 0.70)), height, score_cache,
-        )
-        if digits:
-            yield np.stack(digits)
+            c_lo, c_hi = max(low, middle - 1), min(high, middle + 1) + 1
+            cuts.append(range(c_lo, c_hi))
+            cut_sig.append((c_lo, c_hi))
+        cutoff = max(76, round(threshold * 0.70))
+        vkey = (tuple(cut_sig), cutoff)
+        if vkey in view_cache:
+            stacked = view_cache[vkey]
+        else:
+            digits = _best_badge_digit_cuts(glyphs, (*cuts, (width,)), cutoff, height, score_cache)
+            stacked = np.stack(digits) if digits else None
+            view_cache[vkey] = stacked
+        if stacked is not None:
+            yield stacked
 
 
 def _best_badge_digit_cuts(glyphs, cuts, cutoff, height, score_cache=None):
@@ -656,6 +674,7 @@ class DebuffDetector:
         self._slot_match_cache = OrderedDict()
         self._inner_match_cache = OrderedDict()
         self._badge_crop_cache = {}
+        self._steady_state = None
         self._last_grid = None
         self._last_detect_key = None
         self._last_detect_frame = None
@@ -1329,6 +1348,170 @@ class DebuffDetector:
                 first_kind = "count" if has_second else "count_or_timer"
         return first_kind, "timer"
 
+    def _try_steady_detect(self, frame, detect_key, now_badge):
+        """Fast path when all active icons' inner artwork stayed identical and no new rims entered."""
+        ss = getattr(self, "_steady_state", None)
+        if ss is None or self._last_detect_frame is None or ss["detect_key"] != detect_key:
+            return None
+        for iy0, iy1, ix0, ix1, arr in ss["inner_checks"]:
+            if not np.array_equal(frame[iy0:iy1, ix0:ix1, :3], arr):
+                return None
+        min_hits = ss["min_hits"]
+        for ry0, ry1, rx0, rx1 in ss["rim_watch_boxes"]:
+            if ry1 > ry0 and rx1 > rx0:
+                cols = self._rim_channel_columns_bgr(frame[ry0:ry1, rx0:rx1])
+                if any(int(c.sum()) >= min_hits for c in cols.values()):
+                    return None
+        # All active icons are still in place and no new icon entered beside them.
+        # Check whether any badge crop changed (or an unread badge's retry cooldown elapsed).
+        badge_entries = ss["badge_entries"]
+        changed_indices = []
+        for pos, entry in enumerate(badge_entries):
+            if entry[1] is None:
+                continue
+            by0, by1, bx0, bx1, raw_arr, expires = entry[1]
+            if now_badge >= expires or not np.array_equal(frame[by0:by1, bx0:bx1, :3], raw_arr):
+                changed_indices.append(pos)
+        if not changed_indices:
+            return self._last_detect_obs
+
+        # Re-read ONLY the changed badge(s) without re-running icon matching!
+        scale = ss["scale"]
+        row_top = ss["row_top"]
+        badges = {}
+        keys_by_pos = {}
+        for pos in changed_indices:
+            obs, box_info, center, can_show_count = badge_entries[pos]
+            by0, by1, bx0, bx1, _, _ = box_info
+            raw_badge = frame[by0:by1, bx0:bx1, :3]
+            first, second = self._badge_lines(frame, center, scale, row_top, can_show_count=can_show_count)
+            keys = []
+            for kind, badge in zip(self._badge_kinds(obs.name, second is not None), (first, second)):
+                if badge is not None:
+                    key = (obs.name, kind, scale, badge.shape, badge.tobytes())
+                    badges[key] = badge
+                    keys.append(key)
+            keys_by_pos[pos] = (keys, raw_badge)
+        readings = self._read_badges(badges, scale) if badges else {}
+        new_obs = list(self._last_detect_obs)
+        any_unread = ss["has_unread"]
+        for pos in changed_indices:
+            old_obs, box_info, center, can_show_count = badge_entries[pos]
+            by0, by1, bx0, bx1, _, _ = box_info
+            keys, raw_badge = keys_by_pos[pos]
+            seconds, percentage, flat = None, None, None
+            for key in keys:
+                duration, magnitude, count = readings[key]
+                if duration is not None:
+                    seconds = duration
+                if magnitude is not None:
+                    percentage = magnitude
+                if count is not None:
+                    flat = count
+            unread_timer = (bool(keys) and keys[-1][1] not in _VALUE_KINDS and readings[keys[-1]] == _NO_BADGE
+                            and _timer_parts(badges[keys[-1]], scale) is not None)
+            unread_value = (bool(keys) and keys[0][1] not in _TIMER_KINDS and readings[keys[0]] == _NO_BADGE
+                            and (len(keys) > 1 or not unread_timer))
+            is_unread = unread_timer or unread_value
+            timer_vis = seconds is not None or unread_timer
+            mag_vis = percentage is not None or flat is not None or unread_value
+            updated_obs = DebuffObservation(
+                name=old_obs.name, source_slot=old_obs.source_slot, icon_path=old_obs.icon_path,
+                duration_seconds=seconds, magnitude_percent=percentage, magnitude_flat=flat,
+                timer_visible=timer_vis, magnitude_visible=mag_vis, icon_rgb=old_obs.icon_rgb,
+            )
+            expires = now_badge + 0.5 if is_unread else float("inf")
+            badge_entries[pos] = (updated_obs, (by0, by1, bx0, bx1, raw_badge.copy(), expires), center, can_show_count)
+            new_obs[pos] = updated_obs
+        any_unread = any(e[1] is not None and e[1][5] < float("inf") for e in badge_entries)
+        result = tuple(new_obs)
+        ss["has_unread"] = any_unread
+        watch_w = getattr(self, "_last_detect_watch_w", 0)
+        if watch_w > 0:
+            self._last_detect_frame = frame[:, :watch_w].copy()
+        self._last_detect_obs = result
+        self._last_detect_has_unread = any_unread
+        return result
+
+    def _build_steady_state(self, frame, detect_key, matches, result, scale, row_top, by0, by1, now_badge, any_unread):
+        if not result or not all(obs.icon_path for obs in result):
+            return None
+        regular = [(m, obs) for m, obs in zip(matches, result) if m[0] >= 0]
+        if not regular:
+            return None
+        # Only engage steady-state slot tracking on contiguous slot indices 0..k-1.
+        if [m[0] for m, _ in regular] != list(range(len(regular))):
+            return None
+        h, w = frame.shape[:2]
+        y = self.art_y * scale - row_top
+        half_in = _ART_EDGE * (0.5 - _ART_INSET) * scale
+        inner_checks = []
+        badge_entries = []
+        for (index, center, name, _, _), obs in zip(matches, result):
+            if index == -1:
+                # Leading meter buff: watch both its artwork and red meter bar below it.
+                ax0, ay0 = max(0, int(np.floor(17 * scale))), max(0, int(np.floor(11 * scale)))
+                ax1, ay1 = min(w, int(np.ceil(64 * scale))), min(h, int(np.ceil(58 * scale)))
+                mx0, my0 = max(0, int(np.floor(21 * scale))), max(0, int(np.floor(69 * scale)))
+                mx1, my1 = min(w, int(np.ceil(61 * scale))), min(h, int(np.ceil(84 * scale)))
+                if ax1 <= ax0 or ay1 <= ay0 or mx1 <= mx0 or my1 <= my0:
+                    return None
+                inner_checks.append((ay0, ay1, ax0, ax1, frame[ay0:ay1, ax0:ax1, :3].copy()))
+                inner_checks.append((my0, my1, mx0, mx1, frame[my0:my1, mx0:mx1, :3].copy()))
+                badge_entries.append((obs, None, None, False))
+                continue
+            if center is None:
+                return None
+            ix0, iy0 = max(0, int(np.floor(center - half_in))), max(0, int(np.floor(y - half_in)))
+            ix1, iy1 = min(w, int(np.ceil(center + half_in))), min(h, int(np.ceil(y + half_in)))
+            if ix1 - ix0 < 8 or iy1 - iy0 < 8:
+                return None
+            inner_checks.append((iy0, iy1, ix0, ix1, frame[iy0:iy1, ix0:ix1, :3].copy()))
+            can_show_count = self.default_count_badges or name in self._flat_badges
+            bx0 = max(0, round(center - _BADGE_HALF_WIDTH * scale))
+            bx1 = min(w, round(center + _BADGE_HALF_WIDTH * scale))
+            is_unread = (obs.timer_visible and obs.duration_seconds is None) or (
+                obs.magnitude_visible and obs.magnitude_percent is None and obs.magnitude_flat is None
+            )
+            expires = now_badge + 0.5 if is_unread else float("inf")
+            badge_entries.append((
+                obs, (by0, by1, bx0, bx1, frame[by0:by1, bx0:bx1, :3].copy(), expires), center, can_show_count,
+            ))
+
+        # Watch trailing 2 empty slots (and left margin if slot 0 is shifted right) for newly appearing rims.
+        top_y0 = max(0, int(np.floor(y - 34 * scale)) - 1)
+        top_y1 = min(h, int(np.ceil(y - 16 * scale)) + 1)
+        bot_y0 = max(0, int(np.floor(y + 16 * scale)) - 1)
+        bot_y1 = min(h, int(np.ceil(y + 34 * scale)) + 1)
+        last_cx = regular[-1][0][1]
+        tail_x0 = min(w, int(np.ceil(last_cx + 36 * scale)))
+        tail_x1 = min(w, int(np.ceil(last_cx + (2 * _SLOT_PITCH + 36) * scale)))
+        rim_watch = []
+        if tail_x1 > tail_x0:
+            if top_y1 > top_y0:
+                rim_watch.append((top_y0, top_y1, tail_x0, tail_x1))
+            if bot_y1 > bot_y0:
+                rim_watch.append((bot_y0, bot_y1, tail_x0, tail_x1))
+        first_cx = regular[0][0][1]
+        has_leading = any(m[0] == -1 for m in matches)
+        if not has_leading and first_cx > (_FIRST_CENTER + 12) * scale:
+            left_x1 = max(0, int(np.floor(first_cx - 36 * scale)))
+            if left_x1 > 0:
+                if top_y1 > top_y0:
+                    rim_watch.append((top_y0, top_y1, 0, left_x1))
+                if bot_y1 > bot_y0:
+                    rim_watch.append((bot_y0, bot_y1, 0, left_x1))
+        return {
+            "detect_key": detect_key,
+            "row_top": row_top,
+            "scale": scale,
+            "inner_checks": tuple(inner_checks),
+            "badge_entries": badge_entries,
+            "rim_watch_boxes": tuple(rim_watch),
+            "min_hits": max(1, int(6 * scale)),
+            "has_unread": any_unread,
+        }
+
     def detect(self, frame, monitor_width, monitor_height):
         """Return source-ordered observations from the image cropped to capture_box()."""
         if frame is None or frame.ndim != 3 or frame.shape[2] < 3 or not frame.size:
@@ -1341,6 +1524,10 @@ class DebuffDetector:
                 and watch_w > 0
                 and np.array_equal(frame[:, :watch_w], self._last_detect_frame)):
             return self._last_detect_obs
+        now_badge = time.monotonic()
+        steady = self._try_steady_detect(frame, detect_key, now_badge)
+        if steady is not None:
+            return steady
         _, row_top, _, _ = self.capture_box(monitor_width, monitor_height)
         scale = monitor_height / _HUD_HEIGHT
         if scale <= 0:
@@ -1351,7 +1538,6 @@ class DebuffDetector:
         reused_by_slot = {}
         crop_cache = getattr(self, "_badge_crop_cache", None)
         next_crop_cache = {}
-        now_badge = time.monotonic()
         by0 = max(0, round(self.badge_top * scale) - row_top)
         by1 = min(frame.shape[0], round(self.badge_bottom * scale) - row_top)
         for index, center, name, _, _ in matches:
@@ -1437,6 +1623,9 @@ class DebuffDetector:
         self._last_detect_frame = frame[:, :watch_w].copy()
         self._last_detect_obs = result
         self._last_detect_has_unread = any_unread
+        self._steady_state = self._build_steady_state(
+            frame, detect_key, matches, result, scale, row_top, by0, by1, now_badge, any_unread,
+        )
         return result
 
 

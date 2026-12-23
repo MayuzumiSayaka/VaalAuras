@@ -9,7 +9,7 @@ import time
 from typing import Iterable
 
 CAPTURED_ICON_SIZE = 64
-DEBUFF_MISS_GRACE = 0.4
+DEBUFF_MISS_GRACE = 0.20
 TEMPORAL_CHAINS = "Temporal Chains"
 
 
@@ -203,7 +203,7 @@ class DebuffTracker:
                 grace = DEBUFF_MISS_GRACE
                 if state.countdown_rate < 1.0 and state.deadline is not None and state.deadline > now:
                     # Preserve a running swipe through brief gaps in slowed HUD reads.
-                    grace *= 2
+                    grace = max(0.8, grace * 2)
                 if state.observation.source_slot not in occupied and now - state.last_seen < grace:
                     states.append(state)
         self._states = states
