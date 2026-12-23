@@ -1719,7 +1719,7 @@ class SettingsControls:
             parent, "", theme.accent, 8, wraplength=250, justify="left"
         )
         self._sync_gpu_controls()
-        self._slider(parent, "Reading interval", "poll_delay", 0.02, 2.00, 0.01, " s")
+        self._slider(parent, "Reading interval", "poll_delay", 0.01, 2.00, 0.01, " s")
         self._button(parent, "Debug dump", self.debug_dump_zones, compact=True).pack(anchor="w", pady=(8, 0))
 
         self._section_label(parent, "Performance & Session")

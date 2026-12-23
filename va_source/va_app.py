@@ -802,6 +802,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if merged_anchors != stored_anchors:
             self._settings_migrated = True
         settings["remembered_locations"] = merged_anchors
+        if loaded_version < 22:
+            # Upgrade users on the previous 0.02 s factory default to 0.01 s (100 Hz); keep custom intervals.
+            try:
+                if abs(float(settings.get("poll_delay", DEFAULT_POLL_DELAY)) - 0.02) <= 1e-6:
+                    settings["poll_delay"] = DEFAULT_POLL_DELAY
+            except (TypeError, ValueError):
+                settings["poll_delay"] = DEFAULT_POLL_DELAY
         settings["config_version"] = DEFAULT_SETTINGS["config_version"]
         for key, (low, high) in (*TIMER_TEXT_RANGES.items(), *KEY_TEXT_RANGES.items()):
             try:
@@ -813,7 +820,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if settings["skills"].get("key_text_anchor") not in KEY_TEXT_ANCHORS:
             settings["skills"]["key_text_anchor"] = DEFAULT_KEY_TEXT["key_text_anchor"]
 
-        settings["poll_delay"] = max(0.02, min(5.0, float(settings.get("poll_delay", DEFAULT_POLL_DELAY))))
+        settings["poll_delay"] = max(0.01, min(5.0, float(settings.get("poll_delay", DEFAULT_POLL_DELAY))))
         return settings
 
     def _save_settings(self):
@@ -2629,8 +2636,20 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             ) and self._sample_glow_slot() is not None
             glow_tick_ms = round(CD_GLOW_FRAME_SECONDS * 1000)
             effect_glow_tick_ms = round(1000 / EFFECT_GLOW_FPS)
-            phase = effect_glow_frame(time.monotonic())
-            preview_glow = self._refresh_preview(effect_views, phase) if preview_visible else False
+            now_tick = time.monotonic()
+            phase = effect_glow_frame(now_tick)
+            if not preview_visible:
+                preview_glow = False
+            elif poe_in_fg and self.status in ("running", "warning") and not self.overlay_test_mode:
+                # Throttle the background/side-monitor settings preview while PoE 2 has focus so 100 Hz ticks stay light.
+                if now_tick - getattr(self, "_last_preview_refresh", 0.0) >= 0.065:
+                    self._last_preview_refresh = now_tick
+                    self._last_preview_glow = bool(self._refresh_preview(effect_views, phase))
+                preview_glow = bool(getattr(self, "_last_preview_glow", False))
+            else:
+                self._last_preview_refresh = now_tick
+                preview_glow = bool(self._refresh_preview(effect_views, phase))
+                self._last_preview_glow = preview_glow
             overlay_glow = False
 
             overlay_visible_now = False
@@ -2723,7 +2742,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 else:
                     incidents.observe_overlay(0, ())
             if self.status == "running" and poe_in_fg:
-                tick_ms = max(20, min(120, int(float(self.settings.get("poll_delay", DEFAULT_POLL_DELAY)) * 500)))
+                tick_ms = max(10, min(120, int(round(float(self.settings.get("poll_delay", DEFAULT_POLL_DELAY)) * 1000))))
                 if cd_anim or any(view.swipe for _, view in effect_views):
                     tick_ms = min(tick_ms, 50)
             if show_demo or any(view[-1] for view in cd_anim):

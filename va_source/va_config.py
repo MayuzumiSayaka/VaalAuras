@@ -291,7 +291,7 @@ DEBUFF_LAYOUT_RANGES = {
     "slot_count": (1, len(DEBUFF_SLOTS)), "icons_per_row": (1, len(DEBUFF_SLOTS)),
     "slot_size": (24, 96), "column_gap": (0, 32), "row_gap": (0, 32),
 }
-EFFECT_SCAN_INTERVAL = 0.016
+EFFECT_SCAN_INTERVAL = 0.008
 EFFECT_CAPTURE_PROBE_INTERVAL = 4.0
 RESOURCE_MAX_CONFIRM_WINDOW = 0.45
 RESOURCE_MAX_RECHECK_INTERVAL = 0.08
@@ -335,7 +335,7 @@ DEFAULT_OVERLAY_THEME = "Vaal"
 APP_VERSION = "1.0.15"
 DEFAULT_APP_THEME = "Vaal"
 
-DEFAULT_POLL_DELAY = 0.02
+DEFAULT_POLL_DELAY = 0.01
 FOREGROUND_POLL_INTERVAL = 0.025
 DETECTION_SYSTEM_CUDA = "CUDA NVIDIA"
 DETECTION_SYSTEM_ROCM = "ROCm AMD"
@@ -367,7 +367,7 @@ def available_detection_systems(platform: str | None = None, gpus=None) -> tuple
 
 
 DEFAULT_SETTINGS = {
-    "config_version": 21,
+    "config_version": 22,
     "hotkeys": DEFAULT_HOTKEYS.copy(),
     "detection_system": "",
     "gpu_device": "",

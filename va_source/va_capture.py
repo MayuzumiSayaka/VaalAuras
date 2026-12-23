@@ -2,6 +2,7 @@
 
 import contextlib
 import copy
+import ctypes
 import gc
 import math
 import os
@@ -502,6 +503,12 @@ class CaptureWorker:
         flask_detector = None
         game_screens = None
         cpu_frame = upper_frame = full_frame = init_frame = fallback = None
+        timer_period_set = False
+        if sys.platform == "win32":
+            try:
+                timer_period_set = ctypes.windll.winmm.timeBeginPeriod(1) == 0
+            except Exception:
+                timer_period_set = False
         try:
             with contextlib.ExitStack() as capture_stack:
                 capture = capture_stack.enter_context(_open_mss())
@@ -845,7 +852,8 @@ class CaptureWorker:
                         swipe_trackers[sid] = tracker
                     self._skill_calibration = (key, skill_darkness)
 
-                def grab_hud_cpu(lower_box, upper_box, probe_capture, *, fresh=False, want_screen_probe=False):
+                def grab_hud_cpu(lower_box, upper_box, probe_capture, *, fresh=False,
+                                 want_screen_probe=False, upper_prefer_mss=False):
                     if fresh:
                         # Desktop Duplication can lag the first presented HUD after a focus switch.
                         lower = grab_screen_region(lower_box)
@@ -880,9 +888,12 @@ class CaptureWorker:
                                     present_info,
                                     roi_frames,
                                 )
+                            # DXGI reported no newly presented frame; skip synchronous MSS BitBlts unless
+                            # due for a stall probe or an effect row is explicitly pinned to MSS.
                             lower = grab_union_cpu(lower_box, use_camera=False) if probe_capture else None
-                            upper = grab_union_cpu(upper_box, use_camera=False) if upper_box is not None else None
-                            return lower, upper, ("MSS" if upper_box is not None else None), None, None, None
+                            grab_upper = upper_box is not None and (probe_capture or upper_prefer_mss)
+                            upper = grab_union_cpu(upper_box, use_camera=False) if grab_upper else None
+                            return lower, upper, ("MSS" if grab_upper else None), None, None, None
 
                     # Fallback: grab a single constant full-monitor DXcam frame so dxcam never reallocates
                     # its D3D11 staging surface between cycles.
@@ -902,8 +913,9 @@ class CaptureWorker:
                         return lower, upper, ("DXcam" if upper_box is not None else None), frame, present_info, None
 
                     lower = grab_union_cpu(lower_box, use_camera=False) if probe_capture else None
-                    upper = grab_union_cpu(upper_box, use_camera=False) if upper_box is not None else None
-                    return lower, upper, ("MSS" if upper_box is not None else None), None, None, None
+                    grab_upper = upper_box is not None and (probe_capture or upper_prefer_mss)
+                    upper = grab_union_cpu(upper_box, use_camera=False) if grab_upper else None
+                    return lower, upper, ("MSS" if grab_upper else None), None, None, None
 
                 def auto_calibrate_skills():
                     width, height = monitor["width"], monitor["height"]
@@ -2131,8 +2143,10 @@ class CaptureWorker:
                         want_screen_probe = (now - last_screen_probe) >= GAME_SCREEN_POLL_INTERVAL
                         if is_ctrl_pressed():
                             skill_roster.pause_for_modifier(now)
+                        upper_prefer_mss = any(scan.prefer_mss for scan in active_scans.values())
                         cpu_frame, upper_frame, upper_source, full_frame, present_info, screen_crops = grab_hud_cpu(
-                            grab_box, upper_box, probe_capture, fresh=fresh_hud, want_screen_probe=want_screen_probe,
+                            grab_box, upper_box, probe_capture, fresh=fresh_hud,
+                            want_screen_probe=want_screen_probe, upper_prefer_mss=upper_prefer_mss,
                         )
                         skill_sample_time = time.monotonic()
                         if is_ctrl_pressed():
@@ -2274,8 +2288,9 @@ class CaptureWorker:
                         }
                         fallback = grab_union_cpu(upper_box, use_camera=False) if fallback_groups else None
                         if cpu_frame is None:
-                            publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
-                                                 fallback_groups, fallback, now)
+                            if upper_frame is not None or fallback is not None or probe_capture:
+                                publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
+                                                     fallback_groups, fallback, now)
                             if (now - last_touch_time) >= 0.45:
                                 last_touch_time = now
                                 for st in all_stats_tuple:
@@ -3256,6 +3271,11 @@ class CaptureWorker:
                 try:
                     _torch.cuda.synchronize(device)
                     _torch.cuda.empty_cache()
+                except Exception:
+                    pass
+            if timer_period_set:
+                try:
+                    ctypes.windll.winmm.timeEndPeriod(1)
                 except Exception:
                     pass
             trim_process_working_set()

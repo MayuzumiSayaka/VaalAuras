@@ -20,7 +20,7 @@ from va_config import APP_DIR, DATA_DIR, FLASK_SLOT_COUNT, REFERENCE_SIZE
 from va_resources import _channel_bounds
 
 
-FLASK_SCAN_INTERVAL = 0.10
+FLASK_SCAN_INTERVAL = 0.05
 FLASK_SLOT_KINDS = ("life", "mana")
 
 # Native HUD coordinates at 1920x1080. The flask alcove is anchored to the
