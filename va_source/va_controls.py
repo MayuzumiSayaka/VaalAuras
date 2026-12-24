@@ -2950,12 +2950,17 @@ class SettingsControls:
         def close():
             if getattr(self, "_cd_reset_prompt", None) is win:
                 self._cd_reset_prompt = None
-            if win.winfo_exists():
-                win.destroy()
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass
 
         def reset_and_close():
-            self._reset_skill_cooldowns([entry[0] for entry in changed])
-            close()
+            try:
+                self._reset_skill_cooldowns([entry[0] for entry in changed])
+            finally:
+                close()
 
         win.protocol("WM_DELETE_WINDOW", close)
         build_ornament_rail(win, theme, height=7).pack(fill="x")

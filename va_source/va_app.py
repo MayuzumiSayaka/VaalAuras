@@ -1560,16 +1560,23 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _dismiss_skill_switch_prompt(self):
         prompt = getattr(self, "_skill_switch_prompt", None)
         self._skill_switch_prompt = None
-        if prompt is not None and prompt.winfo_exists():
-            prompt.destroy()
+        if prompt is not None:
+            try:
+                if prompt.winfo_exists():
+                    prompt.destroy()
+            except tk.TclError:
+                pass
 
     def _clear_skill_switch(self):
         self._dismiss_skill_switch_prompt()
         cooldown_prompt = getattr(self, "_cd_reset_prompt", None)
         if cooldown_prompt is not None:
             self._cd_reset_prompt = None
-            if cooldown_prompt.winfo_exists():
-                cooldown_prompt.destroy()
+            try:
+                if cooldown_prompt.winfo_exists():
+                    cooldown_prompt.destroy()
+            except tk.TclError:
+                pass
         self._skill_switch_signature = frozenset()
         self._dismissed_skill_switches = set()
         self._skill_rescan_request = None
@@ -1619,6 +1626,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             return
         if getattr(self, "_in_safe_area", None) is True or getattr(self, "_skill_bar_gray", False):
             return
+        try:
+            # Never float a topmost skill popup while another dialog holds a modal grab.
+            if self.root.grab_current() is not None:
+                return
+        except tk.TclError:
+            pass
         signature = frozenset((slot, _skill_name_key(assigned), _skill_name_key(detected))
                               for slot, _, assigned, detected in changed)
         if signature <= previous:
@@ -1644,8 +1657,19 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         except tk.TclError:
             pass
 
+        def close_win():
+            if getattr(self, "_skill_switch_prompt", None) is win:
+                self._skill_switch_prompt = None
+            try:
+                if win.winfo_exists():
+                    if win.grab_current() is win:
+                        win.grab_release()
+                    win.destroy()
+            except tk.TclError:
+                pass
+
         def rescan():
-            self._dismiss_skill_switch_prompt()
+            close_win()
             if (stop_event is not self.stop_event or assignment != self._skill_assignment_signature()
                     or not self.settings["skills"]["auto_identify"]):
                 return
@@ -1662,7 +1686,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     set_foreground_window(game_window)
 
         def reset_empty():
-            self._dismiss_skill_switch_prompt()
+            close_win()
             if (stop_event is not self.stop_event or assignment != self._skill_assignment_signature()
                     or not self.settings["skills"]["auto_identify"]):
                 return
@@ -1683,6 +1707,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         def switch_layout():
             slot = labels.get(selected.get())
             layout = self.settings["layout_presets"].get(slot)
+            close_win()
             if layout is not None and stop_event is self.stop_event:
                 self._apply_saved_layout(layout)
                 if game_window:
@@ -1696,7 +1721,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 (slot, _skill_name_key(assigned), _skill_name_key(detected))
                 for slot, _, assigned, detected in changes
             )
-            self._dismiss_skill_switch_prompt()
+            close_win()
             if game_window:
                 set_foreground_window(game_window)
 
@@ -2386,9 +2411,23 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         return saved
 
     def _request_close(self):
-        if getattr(self, "_quit_prompt", None) is not None:
-            self._quit_prompt.lift()
-            return
+        existing = getattr(self, "_quit_prompt", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.lift()
+                    return
+            except tk.TclError:
+                pass
+            self._quit_prompt = None
+        # Dismiss topmost skill popups before opening the modal quit dialog so its
+        # grab cannot leave an unresponsive topmost popup floating over the game.
+        self._clear_skill_switch()
+        try:
+            if self.root.state() == "iconic":
+                self.root.deiconify()
+        except tk.TclError:
+            pass
         theme = self._app_theme()
         win = self._quit_prompt = tk.Toplevel(self.root, bg=theme.panel)
         win.withdraw()
