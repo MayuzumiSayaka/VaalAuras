@@ -1274,6 +1274,7 @@ class PerfSessionRecorder:
                 "overlay_graphics": settings.get("overlay_graphics"),
                 "overlay_themes": settings.get("overlay_themes"),
                 "show_overlay_in_hideouts": settings.get("show_overlay_in_hideouts"),
+                "show_skill_change_alerts": settings.get("show_skill_change_alerts"),
                 "show_charms": settings.get("show_charms"),
                 "show_flasks": settings.get("show_flasks"),
                 "bar_visibility": settings.get("bar_visibility"),

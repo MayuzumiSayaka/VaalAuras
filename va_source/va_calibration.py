@@ -32,6 +32,7 @@ class CalibrationControls:
         if self.stop_event is None or self.stop_event.is_set():
             self.start(calibration_only=True)
             return
+        self._clear_skill_switch()
         self._calibration_notice_until = 0.0
         self.status = "calibrating"
         self._hide_overlay()

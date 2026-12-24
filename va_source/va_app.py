@@ -1508,6 +1508,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._dismiss_skill_switch_prompt()
             self._skill_switch_signature = frozenset()
         if not self.settings["show_skill_change_alerts"]:
+            if getattr(self, "_in_safe_area", None) is True or getattr(self, "_skill_bar_gray", False):
+                return
+            self._apply_detected_skills(matches, clear_empty=True)
             return
         changed, matching = [], set()
         for slot in self.settings["skills"]["slots"]:

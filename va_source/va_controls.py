@@ -2845,30 +2845,46 @@ class SettingsControls:
         if self._settings_page == "Sounds":
             self._refresh_sound_settings()
 
-    def _apply_detected_skills(self, matches, *, only_unassigned=False):
+    def _apply_detected_skills(self, matches, *, only_unassigned=False, clear_empty=False):
         if not self.settings["skills"]["auto_identify"]:
             return False
         applied = False
         changed_with_cd = []
+        cleared_ids = []
         for idx, slot in enumerate(self.settings["skills"]["slots"]):
             if not slot.get("enabled", True):
                 continue
             old_name = slot.get("name", "").strip()
             if only_unassigned and old_name:
                 continue
-            name = matches.get(slot.get("detect_id") or slot["key"])
-            if name and _skill_name_key(name) != _skill_name_key(slot["name"]):
+            key = slot.get("detect_id") or slot["key"]
+            if key not in matches:
+                continue
+            name = matches[key]
+            if not name:
+                if not clear_empty or not old_name:
+                    continue
+                applied = True
+                cleared_ids.append(slot["id"])
+            elif _skill_name_key(name) == _skill_name_key(slot["name"]):
+                continue
+            else:
                 applied = True
                 old_cd = float(slot.get("cooldown", 0.0) or 0.0)
                 if old_name and old_cd > 0:
                     tag = slot.get("key") or slot.get("detect_id") or slot["id"]
                     changed_with_cd.append((slot["id"], tag, old_name, name, old_cd))
-                if slot["id"] in self._skill_name_vars:
-                    self._skill_name_vars[slot["id"]].set(name)
-                else:
-                    self._on_skill_name_changed(idx, name)
+            if slot["id"] in self._skill_name_vars:
+                self._skill_name_vars[slot["id"]].set(name)
+            else:
+                self._on_skill_name_changed(idx, name)
+        if cleared_ids:
+            self._reset_skill_cooldowns(cleared_ids)
         if changed_with_cd:
-            self._prompt_reset_changed_cooldowns(changed_with_cd)
+            if self.settings.get("show_skill_change_alerts", True):
+                self._prompt_reset_changed_cooldowns(changed_with_cd)
+            else:
+                self._reset_skill_cooldowns([entry[0] for entry in changed_with_cd])
         return applied
 
     def _reset_skill_cooldowns(self, slot_ids):
