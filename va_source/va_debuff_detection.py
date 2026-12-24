@@ -37,6 +37,11 @@ _BADGE_TOP = 140
 _BADGE_SPLIT = 164
 _BADGE_BOTTOM = 187
 _BADGE_HALF_WIDTH = 22
+_MINION_FIRST_CENTER = 39.25
+_MINION_PITCH = 74.25
+_MINION_ART_Y = 35.5
+_MINION_ART_EDGE = 44
+_MINION_BADGE_HALF_WIDTH = 12
 _ART_CORRECTIONS = (
     (0, 0, 0), (-2, 0, 0), (2, 0, 0), (0, -2, 0), (0, 2, 0),
     (-2, -2, 0), (-2, 2, 0), (2, -2, 0), (2, 2, 0),
@@ -699,6 +704,7 @@ class DebuffDetector:
         self._last_detect_watch_w = 0
         self._last_detect_obs = ()
         self._last_detect_has_unread = False
+        self._minion_slots = frozenset()
         entries, aliases = self.load_icons(icons_dir, list_path)
         self._percent_badges = {aliases[name] for name in self.magnitude_badges if name in aliases}
         self._flat_badges = {aliases[name] for name in self.flat_badges if name in aliases}
@@ -1195,9 +1201,9 @@ class DebuffDetector:
             )
         return (matches, True) if report_rims else matches
 
-    def _badge_lines(self, frame, center, scale, row_top, *, can_show_count=False):
-        x0 = max(0, round(center - _BADGE_HALF_WIDTH * scale))
-        x1 = min(frame.shape[1], round(center + _BADGE_HALF_WIDTH * scale))
+    def _badge_lines(self, frame, center, scale, row_top, *, can_show_count=False, half_width=_BADGE_HALF_WIDTH):
+        x0 = max(0, round(center - half_width * scale))
+        x1 = min(frame.shape[1], round(center + half_width * scale))
         y0 = max(0, round(self.badge_top * scale) - row_top)
         y1 = min(frame.shape[0], round(self.badge_bottom * scale) - row_top)
         badge = frame[y0:y1, x0:x1, :3]
@@ -1450,7 +1456,11 @@ class DebuffDetector:
                 rel_x, rel_y = watch_cx - px0, y_c - py0
                 if (self._frame_color(sub_rgb, rel_x, rel_y, scale) is not None
                         or self._frame_color(sub_rgb, rel_x - 6 * scale, rel_y, scale) is not None
-                        or self._frame_color(sub_rgb, rel_x + 4 * scale, rel_y, scale) is not None):
+                        or self._frame_color(sub_rgb, rel_x + 4 * scale, rel_y, scale) is not None
+                        or (self.default_count_badges
+                            and self._minion_frame_center(
+                                sub_rgb, rel_x, _MINION_ART_Y * scale - ss["row_top"] - py0, scale,
+                            ) is not None)):
                     return None
         # All active icons are still in place and no new icon entered beside them.
         # Check whether any badge crop changed (or an unread badge's retry cooldown elapsed).
@@ -1471,10 +1481,12 @@ class DebuffDetector:
         badges = {}
         keys_by_pos = {}
         for pos in changed_indices:
-            obs, box_info, center, can_show_count = badge_entries[pos]
+            obs, box_info, center, can_show_count, half_w = badge_entries[pos]
             by0, by1, bx0, bx1, _, _ = box_info
             raw_badge = frame[by0:by1, bx0:bx1, :3]
-            first, second = self._badge_lines(frame, center, scale, row_top, can_show_count=can_show_count)
+            first, second = self._badge_lines(
+                frame, center, scale, row_top, can_show_count=can_show_count, half_width=half_w,
+            )
             keys = []
             for kind, badge in zip(self._badge_kinds(obs.name, second is not None), (first, second)):
                 if badge is not None:
@@ -1486,7 +1498,7 @@ class DebuffDetector:
         new_obs = list(self._last_detect_obs)
         any_unread = ss["has_unread"]
         for pos in changed_indices:
-            old_obs, box_info, center, can_show_count = badge_entries[pos]
+            old_obs, box_info, center, can_show_count, half_w = badge_entries[pos]
             by0, by1, bx0, bx1, _, _ = box_info
             keys, raw_badge = keys_by_pos[pos]
             seconds, percentage, flat = None, None, None
@@ -1511,7 +1523,9 @@ class DebuffDetector:
                 timer_visible=timer_vis, magnitude_visible=mag_vis, icon_rgb=old_obs.icon_rgb,
             )
             expires = now_badge + 0.5 if is_unread else float("inf")
-            badge_entries[pos] = (updated_obs, (by0, by1, bx0, bx1, raw_badge.copy(), expires), center, can_show_count)
+            badge_entries[pos] = (
+                updated_obs, (by0, by1, bx0, bx1, raw_badge.copy(), expires), center, can_show_count, half_w,
+            )
             new_obs[pos] = updated_obs
         any_unread = any(e[1] is not None and e[1][5] < float("inf") for e in badge_entries)
         result = tuple(new_obs)
@@ -1534,7 +1548,9 @@ class DebuffDetector:
             return None
         h, w = frame.shape[:2]
         y = self.art_y * scale - row_top
+        minion_slots = getattr(self, "_minion_slots", frozenset())
         half_in = _ART_EDGE * (0.5 - _ART_INSET) * scale
+        minion_half_in = _MINION_ART_EDGE * (0.5 - _ART_INSET) * scale
         inner_checks = []
         badge_entries = []
         for (index, center, name, _, _), obs in zip(matches, result):
@@ -1548,24 +1564,28 @@ class DebuffDetector:
                     return None
                 inner_checks.append((ay0, ay1, ax0, ax1, frame[ay0:ay1, ax0:ax1, :3].copy()))
                 inner_checks.append((my0, my1, mx0, mx1, frame[my0:my1, mx0:mx1, :3].copy()))
-                badge_entries.append((obs, None, None, False))
+                badge_entries.append((obs, None, None, False, _BADGE_HALF_WIDTH))
                 continue
             if center is None:
                 return None
-            ix0, iy0 = max(0, int(np.floor(center - half_in))), max(0, int(np.floor(y - half_in)))
-            ix1, iy1 = min(w, int(np.ceil(center + half_in))), min(h, int(np.ceil(y + half_in)))
+            is_minion = index in minion_slots
+            slot_y = _MINION_ART_Y * scale - row_top if is_minion else y
+            slot_half = minion_half_in if is_minion else half_in
+            ix0, iy0 = max(0, int(np.floor(center - slot_half))), max(0, int(np.floor(slot_y - slot_half)))
+            ix1, iy1 = min(w, int(np.ceil(center + slot_half))), min(h, int(np.ceil(slot_y + slot_half)))
             if ix1 - ix0 < 8 or iy1 - iy0 < 8:
                 return None
             inner_checks.append((iy0, iy1, ix0, ix1, frame[iy0:iy1, ix0:ix1, :3].copy()))
             can_show_count = self.default_count_badges or name in self._flat_badges
-            bx0 = max(0, round(center - _BADGE_HALF_WIDTH * scale))
-            bx1 = min(w, round(center + _BADGE_HALF_WIDTH * scale))
+            half_w = _MINION_BADGE_HALF_WIDTH if is_minion else _BADGE_HALF_WIDTH
+            bx0 = max(0, round(center - half_w * scale))
+            bx1 = min(w, round(center + half_w * scale))
             is_unread = (obs.timer_visible and obs.duration_seconds is None) or (
                 obs.magnitude_visible and obs.magnitude_percent is None and obs.magnitude_flat is None
             )
             expires = now_badge + 0.5 if is_unread else float("inf")
             badge_entries.append((
-                obs, (by0, by1, bx0, bx1, frame[by0:by1, bx0:bx1, :3].copy(), expires), center, can_show_count,
+                obs, (by0, by1, bx0, bx1, frame[by0:by1, bx0:bx1, :3].copy(), expires), center, can_show_count, half_w,
             ))
 
         # Watch trailing 2 empty slots (and left margin if slot 0 is shifted right) for newly appearing rims.
@@ -1574,8 +1594,9 @@ class DebuffDetector:
         bot_y0 = max(0, int(np.floor(y + 16 * scale)) - 1)
         bot_y1 = min(h, int(np.ceil(y + 34 * scale)) + 1)
         last_cx = regular[-1][0][1]
+        tail_pitch = _MINION_PITCH if regular[-1][0][0] in minion_slots else _SLOT_PITCH
         tail_x0 = min(w, int(np.ceil(last_cx + 36 * scale)))
-        tail_x1 = min(w, int(np.ceil(last_cx + (2 * _SLOT_PITCH + 36) * scale)))
+        tail_x1 = min(w, int(np.ceil(last_cx + (2 * tail_pitch + 36) * scale)))
         rim_watch = []
         rim_watch_centers = []
         if tail_x1 > tail_x0:
@@ -1583,8 +1604,10 @@ class DebuffDetector:
                 rim_watch.append((top_y0, top_y1, tail_x0, tail_x1))
             if bot_y1 > bot_y0:
                 rim_watch.append((bot_y0, bot_y1, tail_x0, tail_x1))
-            rim_watch_centers.append(last_cx + _SLOT_PITCH * scale)
-            rim_watch_centers.append(last_cx + 2 * _SLOT_PITCH * scale)
+            rim_watch_centers.append(last_cx + tail_pitch * scale)
+            if regular[-1][0][0] in minion_slots:
+                rim_watch_centers.append(last_cx + (tail_pitch + 23.0) * scale)
+            rim_watch_centers.append(last_cx + 2 * tail_pitch * scale)
         first_cx = regular[0][0][1]
         has_leading = any(m[0] == -1 for m in matches)
         if not has_leading and first_cx > (_FIRST_CENTER + 12) * scale:
@@ -1628,6 +1651,7 @@ class DebuffDetector:
         if scale <= 0:
             return ()
         matches, row_top = self._scan_icons(frame, scale, row_top)
+        minion_slots = getattr(self, "_minion_slots", frozenset())
         badges = {}
         keys_by_slot = {}
         reused_by_slot = {}
@@ -1640,8 +1664,9 @@ class DebuffDetector:
                 keys_by_slot[index] = ()
                 continue
             can_show_count = self.default_count_badges or name in self._flat_badges
-            bx0 = max(0, round(center - _BADGE_HALF_WIDTH * scale))
-            bx1 = min(frame.shape[1], round(center + _BADGE_HALF_WIDTH * scale))
+            half_w = _MINION_BADGE_HALF_WIDTH if index in minion_slots else _BADGE_HALF_WIDTH
+            bx0 = max(0, round(center - half_w * scale))
+            bx1 = min(frame.shape[1], round(center + half_w * scale))
             raw_badge = frame[by0:by1, bx0:bx1, :3]
             ckey = (index, name, bx0, bx1, by0, by1, round(scale, 4), can_show_count)
             cached_slot = crop_cache.get(ckey) if crop_cache is not None else None
@@ -1650,7 +1675,9 @@ class DebuffDetector:
                 next_crop_cache[ckey] = cached_slot
                 keys_by_slot[index] = ()
                 continue
-            first, second = self._badge_lines(frame, center, scale, row_top, can_show_count=can_show_count)
+            first, second = self._badge_lines(
+                frame, center, scale, row_top, can_show_count=can_show_count, half_width=half_w,
+            )
             keys = []
             for kind, badge in zip(self._badge_kinds(name, second is not None), (first, second)):
                 if badge is not None:
@@ -1712,7 +1739,15 @@ class DebuffDetector:
         base_left = 136.5 if self.default_count_badges else _FIRST_CENTER
         max_slot = max((obs.source_slot for obs in result if obs.source_slot >= 0), default=-1)
         watch_slots = max(4, max_slot + 4)
-        watch_w = min(frame.shape[1], max(1, int(np.ceil((base_left + watch_slots * _SLOT_PITCH + 52) * scale))))
+        max_cx = max((m[1] for m in matches if m[1] is not None), default=0.0)
+        watch_w = min(
+            frame.shape[1],
+            max(
+                1,
+                int(np.ceil((base_left + watch_slots * _SLOT_PITCH + 52) * scale)),
+                int(np.ceil(max_cx + (3 * _MINION_PITCH + 52) * scale)) if minion_slots else 1,
+            ),
+        )
         self._last_detect_key = detect_key
         self._last_detect_watch_w = watch_w
         self._last_detect_frame = frame[:, :watch_w].copy()
@@ -1757,6 +1792,127 @@ class BuffDetector(DebuffDetector):
             return "buff_timer", "buff_timer"
         return ("buff_value" if profile == "value" else "buff_badge"), "buff_badge"
 
+    @staticmethod
+    def _minion_frame_center(rgb, cx, cy, scale):
+        """Return the refined (cx, cy) of a 64x64 double-bevel bronze minion frame, or None."""
+        h, w = rgb.shape[:2]
+        half = 34.0 * scale
+        if cx - half < -2 * scale or cy - half < -2 * scale or cx + half > w + 2 * scale or cy + half > h + 2 * scale:
+            return None
+        x0, y0, x1, y1 = cx - half, cy - half, cx + half, cy + half
+        sx = (x1 - x0) / 68.0
+        sy = (y1 - y0) / 68.0
+        matrix = np.array(((sx, 0.0, x0 + 0.5 * sx - 0.5), (0.0, sy, y0 + 0.5 * sy - 0.5)), dtype=np.float32)
+        patch = cv2.warpAffine(
+            rgb, matrix, (68, 68), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REPLICATE,
+        )
+        red = patch[:, :, 0].astype(np.int16)
+        green = patch[:, :, 1].astype(np.int16)
+        blue = patch[:, :, 2].astype(np.int16)
+        min_rg = np.minimum(red, green)
+        rg_diff = np.abs(red - green)
+        rg_over_b = min_rg - blue
+        bronze = (red >= 52) & (green >= 46) & (rg_over_b >= 10) & (rg_diff <= 28)
+        dark = (red <= 58) & (green <= 52) & (blue <= 38)
+        bevel = (red >= 82) & (green >= 76) & (rg_over_b >= 4) & (rg_diff <= 26)
+
+        def edge_index(strip_b, strip_d, strip_v):
+            bm = strip_b.mean(axis=1)
+            b_idx = int(bm[:6].argmax())
+            if bm[b_idx] < 0.65:
+                return None
+            if strip_d[b_idx + 1:min(12, b_idx + 6)].mean(axis=1).max() < 0.55:
+                return None
+            if strip_v[b_idx + 4:min(15, b_idx + 12)].mean(axis=1).max() < 0.45:
+                return None
+            return b_idx
+
+        top_i = edge_index(bronze[:15, 14:54], dark[:15, 14:54], bevel[:15, 14:54])
+        if top_i is None:
+            return None
+        bot_i = edge_index(bronze[:-16:-1, 14:54], dark[:-16:-1, 14:54], bevel[:-16:-1, 14:54])
+        if bot_i is None:
+            return None
+        lft_i = edge_index(bronze[14:54, :15].T, dark[14:54, :15].T, bevel[14:54, :15].T)
+        if lft_i is None:
+            return None
+        rgt_i = edge_index(bronze[14:54, :-16:-1].T, dark[14:54, :-16:-1].T, bevel[14:54, :-16:-1].T)
+        if rgt_i is None:
+            return None
+        return cx + (lft_i - rgt_i) * 0.5 * scale, cy + (top_i - bot_i) * 0.5 * scale
+
+    def _scan_minion_prefix(self, frame, scale, row_top):
+        """Match contiguous 64x64 bronze-framed minion icons starting at the left of the buff row."""
+        h, w = frame.shape[:2]
+        cy0 = _MINION_ART_Y * scale - row_top
+        cx0 = _MINION_FIRST_CENTER * scale
+        if cx0 + 34 * scale > w or cy0 + 34 * scale > h:
+            return ()
+        probe_w = min(w, int(np.ceil(cx0 + 38 * scale)))
+        probe_slice = frame[:, :probe_w]
+        probe_rgb = (
+            cv2.cvtColor(probe_slice, cv2.COLOR_BGR2RGB)
+            if probe_slice.shape[2] in (3, 4)
+            else np.ascontiguousarray(probe_slice[:, :, 2::-1])
+        )
+        first_center = self._minion_frame_center(probe_rgb, cx0, cy0, scale)
+        if first_center is None:
+            return ()
+        # Distinguish a leading red-meter effect (solid red bar centered at y=70..82) from a minion count plaque.
+        my0 = max(0, int(np.floor(70 * scale)) - row_top)
+        my1 = min(h, int(np.ceil(82 * scale)) - row_top)
+        mx0 = max(0, int(np.floor(first_center[0] - 10 * scale)))
+        mx1 = min(probe_rgb.shape[1], int(np.ceil(first_center[0] + 10 * scale)))
+        if my1 > my0 and mx1 > mx0:
+            mr, mg, mb = cv2.split(probe_rgb[my0:my1, mx0:mx1])
+            meter_red = (mr >= 58) & (cv2.subtract(mr, cv2.max(mg, mb)) >= 26)
+            if float(meter_red.mean()) >= 0.40:
+                return ()
+
+        rgb_full = (
+            cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            if frame.shape[2] in (3, 4)
+            else np.ascontiguousarray(frame[:, :, 2::-1])
+        )
+        centers = [first_center]
+        slot = 1
+        while True:
+            cx = (_MINION_FIRST_CENTER + slot * _MINION_PITCH) * scale
+            if cx + 32 * scale > w:
+                break
+            found = self._minion_frame_center(rgb_full, cx, cy0, scale)
+            if found is None:
+                break
+            centers.append(found)
+            slot += 1
+
+        matches = []
+        pil_img = None
+        half_edge = (_MINION_ART_EDGE / 2.0) * scale
+        offsets = ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1))
+        for idx, (acx, acy) in enumerate(centers):
+            boxes = [
+                (acx + dx * scale - half_edge, acy + dy * scale - half_edge,
+                 acx + dx * scale + half_edge, acy + dy * scale + half_edge)
+                for dx, dy in offsets
+            ]
+            scores = self._artwork_scores([_art_signature(rgb_full, box) for box in boxes]).max(axis=0)
+            icon = int(scores.argmax())
+            score = float(scores[icon])
+            other = float(np.partition(scores, -2)[-2]) if len(scores) > 1 else -1.0
+            if ((score >= 0.82 and (score >= 0.94 or score - other >= 0.025))
+                    or (score >= _CLEAR_ARTWORK_MIN_SCORE and score - other >= _CLEAR_ARTWORK_MIN_LEAD)):
+                name, path = self._icons[icon]
+                matches.append((idx, acx, name, path, b""))
+            else:
+                if pil_img is None:
+                    pil_img = Image.fromarray(rgb_full)
+                artwork = pil_img.resize(
+                    (CAPTURED_ICON_SIZE, CAPTURED_ICON_SIZE), Image.Resampling.LANCZOS, box=boxes[0],
+                ).tobytes()
+                matches.append((idx, acx, self.unknown_name, "", artwork))
+        return tuple(matches)
+
     def _scan_icons(self, frame, scale, row_top):
         h, w = frame.shape[:2]
         last_grid = getattr(self, "_last_grid", None)
@@ -1768,7 +1924,44 @@ class BuffDetector(DebuffDetector):
                 corner_hits = self._rim_channel_columns_bgr(frame[:probe_h, :probe_w])
                 min_hits = max(1, int(6 * scale))
                 if not any(int(col.sum()) >= min_hits for col in corner_hits.values()):
-                    return (), row_top
+                    minions = self._scan_minion_prefix(frame, scale, row_top)
+                    if not minions:
+                        self._minion_slots = frozenset()
+                        return (), row_top
+                else:
+                    minions = self._scan_minion_prefix(frame, scale, row_top)
+            else:
+                minions = ()
+        else:
+            minions = self._scan_minion_prefix(frame, scale, row_top)
+
+        if minions:
+            self._minion_slots = frozenset(range(len(minions)))
+            self._last_grid = None
+            last_cx = minions[-1][1]
+            tail_x0 = min(w, int(np.ceil(last_cx + 34 * scale)))
+            tail_x1 = min(w, int(np.ceil(last_cx + (34 + 3 * _SLOT_PITCH) * scale)))
+            if tail_x1 > tail_x0:
+                tail_hits = self._rim_channel_columns_bgr(frame[:, tail_x0:tail_x1])
+                if any(int(col.sum()) >= max(1, int(6 * scale)) for col in tail_hits.values()):
+                    next_ref = last_cx / scale + _MINION_PITCH
+                    trailing_candidates = [
+                        self._match_icons(frame, scale, row_top, first * scale)
+                        for first in (next_ref - 2.0, next_ref + 23.0)
+                    ]
+                    trailing = max(trailing_candidates, key=lambda items: (
+                        sum(bool(match[3]) for match in items), len(items),
+                    ))
+                    min_cx = last_cx + 36 * scale
+                    offset = len(minions)
+                    shifted = tuple(
+                        (offset + i, m[1], m[2], m[3], m[4])
+                        for i, m in enumerate(m for m in trailing if m[1] is None or m[1] >= min_cx)
+                    )
+                    if shifted:
+                        return (*minions, *shifted), row_top
+            return minions, row_top
+        self._minion_slots = frozenset()
 
         lead_panel_w = min(w, max(1, int(np.ceil(76 * scale)) + 1))
         lead_panel_h = min(h, max(1, int(np.ceil(87 * scale)) + 1))
@@ -1886,7 +2079,11 @@ class BuffDetector(DebuffDetector):
                 or gold[12:58, 63:74].mean(axis=0).max() < 0.55):
             return None
         meter = (red >= 58) & (cv2.subtract(red, cv2.max(green, blue)) >= 26)
-        if np.count_nonzero(meter[69:84, 21:61].mean(axis=1) >= 0.16) < 3:
+        meter_band = meter[69:84, 21:61]
+        if np.count_nonzero(meter_band.mean(axis=1) >= 0.16) < 3:
+            return None
+        # Red scenery flanking a dark minion count plaque leaves the center band empty.
+        if meter[69:84, 29:51].mean() < 0.05 and meter[69:84, 52:61].mean() >= 0.20:
             return None
         boxes = [(17 + dx, 11 + dy, 64 + dx, 58 + dy)
                  for dx, dy in ((0, 0), (-2, 0), (2, 0), (0, -2), (0, 2))]
