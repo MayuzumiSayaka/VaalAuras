@@ -323,7 +323,7 @@ KEY_TEXT_ANCHORS = ("Bottom", "Top", "Top-left", "Top-right", "Bottom-left", "Bo
 KEY_TEXT_RANGES = {"key_text_size": (0, 32), "key_text_x": (-48, 48), "key_text_y": (-48, 48)}
 DEFAULT_KEY_TEXT = {"show_key_text": True, "key_text_anchor": "Bottom", **dict.fromkeys(KEY_TEXT_RANGES, 0)}
 BADGE_OPACITY_RANGE = (0, 100)
-DEFAULT_BADGE_OPACITY = 100
+DEFAULT_BADGE_OPACITY = 0
 EFFECT_DISPLAY_CHOICES = {"Automatic": "", **{f"Slot {slot}": slot for slot in DEBUFF_SLOTS}, "Hidden": "hidden"}
 OVERLAY_GRAPHICS = ("Vaal", "Divinity", "Abyssal", "Kalguuran", "Modern")
 OVERLAY_ALPHA_MODULES = ("bars", "skills", "buffs", "debuffs", "utility")
@@ -367,7 +367,7 @@ def available_detection_systems(platform: str | None = None, gpus=None) -> tuple
 
 
 DEFAULT_SETTINGS = {
-    "config_version": 22,
+    "config_version": 23,
     "hotkeys": DEFAULT_HOTKEYS.copy(),
     "detection_system": "",
     "gpu_device": "",

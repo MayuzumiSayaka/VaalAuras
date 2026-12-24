@@ -48,6 +48,7 @@ from va_config import (
     CD_GLOW_FRAME_SECONDS,
     CHARM_LAYOUT_RANGES,
     DEBUFF_LAYOUT_RANGES,
+    DEFAULT_BADGE_OPACITY,
     DEFAULT_KEY_TEXT,
     DEFAULT_RESOURCE_ANCHORS,
     DEFAULT_SETTINGS,
@@ -813,6 +814,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     settings["poll_delay"] = DEFAULT_POLL_DELAY
             except (TypeError, ValueError):
                 settings["poll_delay"] = DEFAULT_POLL_DELAY
+        if loaded_version < 23:
+            # Upgrade users on the previous 100% factory default to 0% (transparent); keep custom opacities.
+            for group in (*EFFECT_GROUPS, *CUSTOM_EFFECT_BARS):
+                raw_group = loaded.get(group) if isinstance(loaded, dict) else None
+                if (isinstance(raw_group, dict) and raw_group.get("badge_opacity") == 100
+                        and settings[group].get("badge_opacity") == 100):
+                    settings[group]["badge_opacity"] = DEFAULT_BADGE_OPACITY
         settings["config_version"] = DEFAULT_SETTINGS["config_version"]
         for key, (low, high) in (*TIMER_TEXT_RANGES.items(), *KEY_TEXT_RANGES.items()):
             try:
