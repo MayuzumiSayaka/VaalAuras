@@ -107,8 +107,10 @@ from va_gpu_backend import (
     directml_setup_issue,
     enumerate_gpus,
     format_gpu_labels,
+    is_backend_torch_installed,
     rocm_setup_issue,
     select_gpu_adapter,
+    system_supports_rocm,
 )
 from va_hotkeys import activate_main_window, create_global_hotkeys, normalize_hotkeys, windows_hotkey_pressed
 from va_hud_layout import (
@@ -962,9 +964,15 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self.stop()
             self.root.after(150, self.start)
 
-    def _restart_command(self):
+    def _restart_command(self, extra_args=()):
+        passthrough = [
+            arg for arg in sys.argv[1:]
+            if not arg.startswith(("--install-backend=", "--wait-pid="))
+            and arg not in ("--install-backend", "--wait-pid")
+        ]
+        args = [*passthrough, *extra_args]
         if getattr(sys, "frozen", False):
-            return [sys.executable, *sys.argv[1:]]
+            return [sys.executable, *args]
         module_dir = Path(__file__).resolve().parent
         app_dir = Path(APP_DIR)
         archive = app_dir / "vaalauras.pyz"
@@ -974,8 +982,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             candidates = (archive, app_dir / "va_bars.py")
         for entry in candidates:
             if entry.is_file():
-                return [sys.executable, str(entry), *sys.argv[1:]]
-        return [sys.executable, "-c", "import va_bars; va_bars.main()", *sys.argv[1:]]
+                return [sys.executable, str(entry), *args]
+        return [sys.executable, "-c", "import va_bars; va_bars.main()", *args]
 
     def _manual_update_check_remaining(self):
         last_check = self.settings.get("last_manual_update_check", 0.0)
@@ -1063,9 +1071,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if manual or skipped != release.version:
             self._prompt_update_available(release)
 
-    def _restart_application(self):
+    def _restart_application(self, *, extra_args=()):
         self._save_settings()
-        cmd = self._restart_command()
+        cmd = self._restart_command(extra_args=extra_args)
         try:
             subprocess.Popen(cmd, cwd=APP_DIR)
         except OSError as error:
@@ -1075,6 +1083,27 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             return False
         self._close()
         return True
+
+    def _apply_installed_detection_system(self, target_system, *, was_running=False):
+        self.settings["detection_system"] = target_system
+        if self.gpu_options:
+            target = select_gpu_adapter(self.gpu_options, "", target_system)
+            if target is not None:
+                self.settings["gpu_device"] = target.key
+        self._sync_gpu_controls()
+        self._settings_changed()
+        self._save_settings()
+        if was_running:
+            self._restart_worker_if_running()
+
+    def _start_pending_backend_install(self, backend_key, wait_pid=0):
+        target_system = DETECTION_SYSTEM_CUDA if backend_key == "cuda" else DETECTION_SYSTEM_ROCM
+        self._prompt_install_gpu_backend(
+            target_system,
+            previous_sys=self.settings.get("detection_system", ""),
+            auto_start=True,
+            wait_pid=wait_pid,
+        )
 
     def _handle_detection_system_transition(self, previous_sys, new_sys):
         was_running = self.stop_event is not None and not self.stop_event.is_set()
@@ -1091,7 +1120,40 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _detection_system_changed(self, _event=None):
         previous_sys = self.settings.get("detection_system")
         system = self.detection_system_combo.get()
-        if system not in available_detection_systems(gpus=self.gpu_options) or system == previous_sys:
+        allowed = available_detection_systems(gpus=self.gpu_options)
+        if system not in allowed:
+            return
+        root = getattr(self, "root", None)
+        has_ui = root is not None and hasattr(root, "winfo_exists") and root.winfo_exists()
+        was_running = self.stop_event is not None and not self.stop_event.is_set()
+
+        if has_ui and system == DETECTION_SYSTEM_ROCM and not is_backend_torch_installed(DETECTION_SYSTEM_ROCM):
+            supported, reason = system_supports_rocm(self.gpu_options)
+            if not supported:
+                fallback = DETECTION_SYSTEM_DIRECTML if DETECTION_SYSTEM_DIRECTML in allowed else previous_sys
+                self.settings["detection_system"] = fallback
+                self._sync_gpu_controls()
+                self._settings_changed()
+                if previous_sys != fallback:
+                    self._handle_detection_system_transition(previous_sys, fallback)
+                self._prompt_rocm_unsupported(reason)
+                return
+            self._sync_gpu_controls()
+            self._prompt_install_gpu_backend(
+                DETECTION_SYSTEM_ROCM, previous_sys=previous_sys, was_running=was_running,
+            )
+            return
+
+        if has_ui and system == DETECTION_SYSTEM_CUDA and not is_backend_torch_installed(DETECTION_SYSTEM_CUDA):
+            has_nvidia = any(g.vendor == "NVIDIA" or g.supports_cuda for g in self.gpu_options)
+            if has_nvidia:
+                self._sync_gpu_controls()
+                self._prompt_install_gpu_backend(
+                    DETECTION_SYSTEM_CUDA, previous_sys=previous_sys, was_running=was_running,
+                )
+                return
+
+        if system == previous_sys:
             return
         self.settings["detection_system"] = system
         if self.gpu_options:

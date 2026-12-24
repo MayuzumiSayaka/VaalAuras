@@ -45,6 +45,9 @@ from va_config import (
     CHARM_LAYOUT_RANGES,
     DATA_DIR,
     DEBUFF_LAYOUT_RANGES,
+    DETECTION_SYSTEM_CUDA,
+    DETECTION_SYSTEM_DIRECTML,
+    DETECTION_SYSTEM_ROCM,
     available_detection_systems,
     EFFECT_CATALOGS,
     EFFECT_DISPLAY_CHOICES,
@@ -3310,6 +3313,286 @@ class SettingsControls:
         self._style_windows_title_bar(win)
         win.deiconify()
         win.lift()
+        return win
+
+    def _prompt_rocm_unsupported(self, reason: str):
+        existing = getattr(self, "_rocm_unsupported_prompt", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.destroy()
+            except tk.TclError:
+                pass
+            self._rocm_unsupported_prompt = None
+
+        theme = self._app_theme()
+        win = tk.Toplevel(self.root, bg=theme.bg)
+        self._rocm_unsupported_prompt = win
+        win.withdraw()
+        win.title("ROCm AMD Not Supported")
+        win.resizable(False, False)
+        try:
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        def close():
+            if getattr(self, "_rocm_unsupported_prompt", None) is win:
+                self._rocm_unsupported_prompt = None
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        build_ornament_rail(win, theme, height=7).pack(fill="x")
+        body = tk.Frame(win, bg=theme.panel, padx=18, pady=14)
+        body.pack(fill="both", expand=True)
+        self._label(body, "AMD ROCm is not supported on this PC", theme.accent_hi, 11, True).pack(anchor="w")
+        tk.Frame(body, bg=theme.line, height=1).pack(fill="x", pady=(8, 10))
+        detail = (
+            f"{reason}\n\n"
+            "Supported GPUs for AMD ROCm on Windows (Windows 11 + Adrenalin 26.2.2+):\n"
+            "• Radeon RX 9000 series (RX 9060 / 9070)\n"
+            "• Radeon RX 7000 series (RX 7600 – 7900)\n"
+            "• Radeon AI PRO R9700 & Radeon PRO W7000 series\n"
+            "• Ryzen AI 300 / 400 APUs (Radeon 880M / 890M / 8040S – 8060S)\n\n"
+            "VaalAuras has automatically switched you to DirectML."
+        )
+        self._label(body, detail, theme.text, 9, wraplength=400, justify="left").pack(anchor="w", pady=(0, 14))
+
+        actions = tk.Frame(body, bg=theme.panel)
+        actions.pack(fill="x")
+        ok_btn = self._button(actions, "OK", close, primary=True, compact=True)
+        ok_btn.pack(side="right")
+        win._ok_btn = ok_btn
+
+        win.bind("<Return>", lambda _e: close())
+        win.bind("<Escape>", lambda _e: close())
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        try:
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            px = max(0, min(sw - w, rx + (rw - w) // 2)) if rw > 40 else (sw - w) // 2
+            py = max(0, min(sh - h, ry + (rh - h) // 2)) if rh > 40 else (sh - h) // 2
+            win.geometry(f"+{px}+{py}")
+        except tk.TclError:
+            pass
+        self._style_windows_title_bar(win)
+        win.deiconify()
+        win.lift()
+        return win
+
+    def _prompt_install_gpu_backend(
+        self,
+        target_system: str,
+        *,
+        previous_sys: str = "",
+        was_running: bool = False,
+        auto_start: bool = False,
+        wait_pid: int = 0,
+    ):
+        import queue
+        import threading
+        from va_updater import install_gpu_backend, wait_for_pid_exit
+
+        existing = getattr(self, "_backend_install_prompt", None)
+        if existing is not None:
+            try:
+                if existing.winfo_exists():
+                    existing.destroy()
+            except tk.TclError:
+                pass
+            self._backend_install_prompt = None
+
+        is_cuda = target_system == DETECTION_SYSTEM_CUDA
+        backend_key = "cuda" if is_cuda else "rocm"
+        short_label = "CUDA" if is_cuda else "ROCm"
+        full_label = "NVIDIA CUDA" if is_cuda else "AMD ROCm"
+        size_hint = "~2.5 GB" if is_cuda else ("~2.0 GB" if sys.platform == "win32" else "~2.5 GB")
+        needs_restart_unlock = (sys.platform == "win32") and ("torch" in sys.modules) and (not auto_start)
+
+        theme = self._app_theme()
+        win = tk.Toplevel(self.root, bg=theme.bg)
+        self._backend_install_prompt = win
+        win.withdraw()
+        win.title(f"Install {full_label}")
+        win.resizable(False, False)
+        try:
+            win.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+
+        cancel_event = threading.Event()
+        events = queue.SimpleQueue()
+        state = {"busy": False, "done": False, "poll_job": None}
+
+        def close():
+            cancel_event.set()
+            progress_bar.stop()
+            poll_job = state.get("poll_job")
+            if poll_job is not None:
+                state["poll_job"] = None
+                try:
+                    win.after_cancel(poll_job)
+                except tk.TclError:
+                    pass
+            if getattr(self, "_backend_install_prompt", None) is win:
+                self._backend_install_prompt = None
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        build_ornament_rail(win, theme, height=7).pack(fill="x")
+        body = tk.Frame(win, bg=theme.panel, padx=18, pady=14)
+        body.pack(fill="both", expand=True)
+        self._label(body, f"Install {full_label} engine?", theme.accent_hi, 11, True).pack(anchor="w")
+        tk.Frame(body, bg=theme.line, height=1).pack(fill="x", pady=(8, 10))
+
+        lines = [
+            f"Your GPU supports {full_label}, but the {short_label} engine isn't installed yet.",
+            f"Download size: {size_hint}. Your settings, layouts, and OCR models will be kept.",
+        ]
+        if not is_cuda and sys.platform == "win32":
+            lines.append("Requires AMD Adrenalin 26.2.2 or newer (falls back to DirectML if unavailable).")
+        if needs_restart_unlock:
+            lines.append("VaalAuras will briefly restart to unlock the active runtime and begin installing.")
+        self._label(
+            body, "\n\n".join(lines), theme.text, 9, wraplength=380, justify="left",
+        ).pack(anchor="w", pady=(0, 10))
+
+        status_lbl = self._label(body, "", theme.accent, 8, True, wraplength=380, justify="left")
+        progress_bar = _BloodProgressBar(body, width=380, bg=theme.panel)
+        actions = tk.Frame(body, bg=theme.panel)
+        actions.pack(fill="x", pady=(4, 0))
+
+        def start_install():
+            if state["busy"] or state["done"]:
+                return
+            if needs_restart_unlock:
+                if self.stop_event is not None and not self.stop_event.is_set():
+                    self.stop()
+                close()
+                self._restart_application(
+                    extra_args=(f"--install-backend={backend_key}", f"--wait-pid={os.getpid()}"),
+                )
+                return
+
+            if self.stop_event is not None and not self.stop_event.is_set():
+                self.stop()
+            state["busy"] = True
+            cancel_event.clear()
+            status_lbl.configure(fg=theme.accent, text=f"Preparing {full_label} download...")
+            if not status_lbl.winfo_manager():
+                status_lbl.pack(anchor="w", pady=(0, 6), before=actions)
+            if not progress_bar.winfo_manager():
+                progress_bar.pack(fill="x", pady=(0, 10), before=actions)
+            progress_bar.set(2.0)
+            progress_bar.start()
+            install_btn.configure(state="disabled", text="Installing...")
+            cancel_btn.configure(text="Cancel")
+
+            def _on_status(text, pct):
+                events.put(("status", (text, pct)))
+
+            def _worker():
+                try:
+                    if wait_pid:
+                        _on_status("Waiting for previous VaalAuras window to close...", 2.0)
+                        wait_for_pid_exit(wait_pid, cancel_event=cancel_event)
+                    version = install_gpu_backend(
+                        backend_key, on_status=_on_status, cancel_event=cancel_event,
+                    )
+                    events.put(("done", version))
+                except InterruptedError:
+                    events.put(("cancelled", None))
+                except Exception as err:
+                    events.put(("error", str(err)))
+
+            threading.Thread(target=_worker, name=f"VaalAurasInstall_{backend_key}", daemon=True).start()
+            if state["poll_job"] is None:
+                state["poll_job"] = win.after(50, _drain_events)
+
+        def _drain_events():
+            state["poll_job"] = None
+            try:
+                if not win.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            try:
+                while True:
+                    kind, payload = events.get_nowait()
+                    if kind == "status":
+                        text, pct = payload
+                        status_lbl.configure(text=text)
+                        progress_bar.set(pct)
+                    elif kind == "done":
+                        state["busy"] = False
+                        state["done"] = True
+                        progress_bar.set(100.0)
+                        progress_bar.stop()
+                        ver_suffix = f" ({payload})" if payload else ""
+                        status_lbl.configure(fg=theme.accent_hi, text=f"{full_label}{ver_suffix} installed and ready!")
+                        install_btn.configure(state="normal", text="Done", command=close)
+                        cancel_btn.pack_forget()
+                        self._apply_installed_detection_system(target_system, was_running=was_running)
+                        return
+                    elif kind == "cancelled":
+                        state["busy"] = False
+                        progress_bar.stop()
+                        status_lbl.configure(fg=theme.muted, text="Installation cancelled.")
+                        install_btn.configure(state="normal", text=f"Install {short_label}")
+                        cancel_btn.configure(text="Close")
+                        return
+                    elif kind == "error":
+                        state["busy"] = False
+                        progress_bar.stop()
+                        status_lbl.configure(fg=theme.red, text=f"Install failed: {payload}")
+                        install_btn.configure(state="normal", text="Retry")
+                        cancel_btn.configure(text="Close")
+                        return
+            except queue.Empty:
+                pass
+            if state["busy"]:
+                try:
+                    if win.winfo_exists():
+                        state["poll_job"] = win.after(50, _drain_events)
+                except tk.TclError:
+                    pass
+
+        install_btn = self._button(actions, f"Install {short_label}", start_install, primary=True, compact=True)
+        install_btn.pack(side="right")
+        cancel_btn = self._button(actions, "Cancel", close, compact=True)
+        cancel_btn.pack(side="right", padx=(0, 8))
+        win._install_btn = install_btn
+        win._cancel_btn = cancel_btn
+        win._status_lbl = status_lbl
+        win._progress_bar = progress_bar
+
+        win.bind("<Escape>", lambda _e: close())
+        win.update_idletasks()
+        w, h = win.winfo_reqwidth(), win.winfo_reqheight()
+        try:
+            sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+            rx, ry = self.root.winfo_rootx(), self.root.winfo_rooty()
+            rw, rh = self.root.winfo_width(), self.root.winfo_height()
+            px = max(0, min(sw - w, rx + (rw - w) // 2)) if rw > 40 else (sw - w) // 2
+            py = max(0, min(sh - h, ry + (rh - h) // 2)) if rh > 40 else (sh - h) // 2
+            win.geometry(f"+{px}+{py}")
+        except tk.TclError:
+            pass
+        self._style_windows_title_bar(win)
+        win.deiconify()
+        win.lift()
+        if auto_start:
+            win.after(100, start_install)
         return win
 
     def _set_skill_dynamic_cd(self, slot, enabled):

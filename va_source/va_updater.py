@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from dataclasses import dataclass
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -14,10 +15,12 @@ import subprocess
 import sys
 import tarfile
 import threading
+import time
 from typing import Callable
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 
 from va_assets import PAK_FILENAME
 from va_config import APP_DIR, APP_VERSION
@@ -32,6 +35,20 @@ _PRERELEASE_RANK = {"alpha": 0, "beta": 1, "rc": 2}
 
 # Fingerprint of the Python runtime dependency stack (bumped only when pip packages change).
 DEPS_FINGERPRINT = "py312-torch-easyocr-cv-dml-audio-v4"
+
+PYTORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu128"
+PYTORCH_ROCM_WIN_FIND_LINKS = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/"
+PYTORCH_ROCM_WIN_SPECS = ("torch==2.9.1+rocm7.2.1", "torchvision==0.24.1+rocm7.2.1")
+PYTORCH_ROCM_LINUX_INDEX = "https://download.pytorch.org/whl/rocm6.2.4"
+UV_WIN_ZIP_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip"
+UV_LINUX_TAR_URL = "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-unknown-linux-gnu.tar.gz"
+
+_UV_GET_RE = re.compile(r"Sending fresh GET request for:\s+(https?://\S+)", re.IGNORECASE)
+_UV_DL_RE = re.compile(r"^Downloading\s+(.+?)(?:\s+\(([^()]+)\))?\s*$", re.IGNORECASE)
+_UV_RESOLVED_RE = re.compile(r"^Resolved\s+(\d+)\s+package", re.IGNORECASE)
+_UV_PREPARED_RE = re.compile(r"^Prepared\s+(\d+)\s+package", re.IGNORECASE)
+_UV_INSTALLED_PKG_RE = re.compile(r"^\+\s+([A-Za-z0-9_.-]+)==([^\s]+)")
+_UV_INSTALLED_SUM_RE = re.compile(r"^Installed\s+(\d+)\s+package", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -634,3 +651,322 @@ def launch_staged_update_and_relaunch(
     else:
         kwargs["start_new_session"] = True
     subprocess.Popen(cmd, **kwargs)
+
+
+def wait_for_pid_exit(
+    pid: int,
+    *,
+    timeout: float = 15.0,
+    cancel_event: threading.Event | None = None,
+) -> bool:
+    """Wait until `pid` exits (used after a Windows restart to release locked torch DLLs)."""
+    if pid <= 0 or pid == os.getpid():
+        return True
+    deadline = time.monotonic() + max(0.5, float(timeout))
+    if sys.platform == "win32":
+        import ctypes
+        SYNCHRONIZE = 0x00100000
+        handle = ctypes.windll.kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+        if not handle:
+            return True
+        try:
+            while time.monotonic() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Installation cancelled.")
+                res = ctypes.windll.kernel32.WaitForSingleObject(handle, 150)
+                if res != 0x00000102:  # WAIT_TIMEOUT
+                    time.sleep(0.2)
+                    return True
+            return False
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    while time.monotonic() < deadline:
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("Installation cancelled.")
+        try:
+            os.kill(int(pid), 0)
+        except OSError:
+            return True
+        time.sleep(0.15)
+    return False
+
+
+def _format_package_label_from_url(url: str) -> str:
+    parsed = urllib.parse.urlparse(url)
+    name = urllib.parse.unquote(Path(parsed.path).name)
+    if not name or name.lower().endswith(".metadata"):
+        return ""
+    for suffix in (".whl", ".tar.gz", ".zip"):
+        if name.lower().endswith(suffix):
+            stem = name[:-len(suffix)]
+            parts = [p for p in stem.split("-") if p]
+            if len(parts) >= 2:
+                return f"{parts[0].replace('_', '-')} {parts[1]}"
+            return stem.replace("_", "-")
+    return ""
+
+
+def _ensure_uv_binary(
+    install_root: Path | None,
+    *,
+    on_status: Callable[[str, float], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> Path | None:
+    exe_name = "uv.exe" if sys.platform == "win32" else "uv"
+    if install_root is not None:
+        local_uv = install_root / "tools" / exe_name
+        if local_uv.is_file():
+            return local_uv
+    which_uv = shutil.which("uv")
+    if which_uv:
+        return Path(which_uv)
+    if install_root is None:
+        return None
+    tools_dir = install_root / "tools"
+    tools_dir.mkdir(parents=True, exist_ok=True)
+    url = UV_WIN_ZIP_URL if sys.platform == "win32" else UV_LINUX_TAR_URL
+    archive = tools_dir / ("uv.tmp.zip" if sys.platform == "win32" else "uv.tmp.tar.gz")
+    dest = tools_dir / exe_name
+    try:
+        if on_status:
+            on_status("Downloading uv package manager...", 3.0)
+        req = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
+        with urllib.request.urlopen(req, timeout=60.0) as resp, open(archive, "wb") as out:
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise InterruptedError("Installation cancelled.")
+                chunk = resp.read(262_144)
+                if not chunk:
+                    break
+                out.write(chunk)
+        if sys.platform == "win32":
+            with zipfile.ZipFile(archive, "r") as zf:
+                member = next((m for m in zf.namelist() if Path(m).name.lower() == "uv.exe"), None)
+                if member is None:
+                    raise RuntimeError("Downloaded uv archive did not contain uv.exe.")
+                with zf.open(member) as src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+        else:
+            with tarfile.open(archive, "r:gz") as tf:
+                member = next((m for m in tf.getmembers() if m.isfile() and Path(m.name).name == "uv"), None)
+                if member is None:
+                    raise RuntimeError("Downloaded uv archive did not contain uv.")
+                src = tf.extractfile(member)
+                if src is None:
+                    raise RuntimeError("Could not extract uv binary.")
+                with src, open(dest, "wb") as out:
+                    shutil.copyfileobj(src, out)
+            os.chmod(dest, 0o755)
+        return dest
+    finally:
+        archive.unlink(missing_ok=True)
+
+
+def build_gpu_backend_install_command(
+    backend: str,
+    target_python: str | Path,
+    *,
+    uv_bin: str | Path | None = None,
+    platform_name: str | None = None,
+) -> list[str]:
+    """Build the uv (or pip fallback) command to install PyTorch CUDA or ROCm."""
+    mode = (backend or "").strip().lower()
+    if mode not in ("cuda", "rocm"):
+        raise ValueError(f"Unsupported GPU backend: {backend!r}")
+    is_win = (platform_name or sys.platform).lower().startswith("win")
+    py_str = str(target_python)
+
+    if uv_bin is not None:
+        base = [str(uv_bin), "pip", "install", "-v", "--python", py_str]
+        reinstall = ["--reinstall-package", "torch", "--reinstall-package", "torchvision"]
+    else:
+        base = [py_str, "-m", "pip", "install", "--no-cache-dir"]
+        reinstall = ["--force-reinstall", "--no-deps"]
+
+    if mode == "cuda":
+        return [*base, "--index-url", PYTORCH_CUDA_INDEX, *reinstall, "torch", "torchvision"]
+    if is_win:
+        # On Windows, torch+rocm pulls rocm[libraries]==7.2.1; pip fallback must keep deps enabled.
+        win_reinstall = reinstall if uv_bin is not None else ["--force-reinstall"]
+        return [*base, "--find-links", PYTORCH_ROCM_WIN_FIND_LINKS, *win_reinstall, *PYTORCH_ROCM_WIN_SPECS]
+    return [*base, "--index-url", PYTORCH_ROCM_LINUX_INDEX, *reinstall, "torch", "torchvision"]
+
+
+def install_gpu_backend(
+    backend: str,
+    *,
+    app_dir: str | Path = APP_DIR,
+    on_status: Callable[[str, float], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> str:
+    """Install PyTorch CUDA or ROCm into the VaalAuras runtime and verify the installed build."""
+    mode = (backend or "").strip().lower()
+    if mode not in ("cuda", "rocm"):
+        raise ValueError(f"Unsupported GPU backend: {backend!r}")
+    if getattr(sys, "frozen", False):
+        raise RuntimeError("In-app GPU backend installation is not supported in standalone builds. Use VaalAurasSetup.exe.")
+
+    install_root = resolve_install_root(app_dir)
+    if install_root is not None:
+        target_py = (
+            install_root / "venv" / "Scripts" / "python.exe"
+            if sys.platform == "win32"
+            else install_root / "venv" / "bin" / "python"
+        )
+        if not target_py.is_file():
+            target_py = Path(sys.executable)
+    else:
+        target_py = Path(sys.executable)
+
+    uv_bin = _ensure_uv_binary(install_root, on_status=on_status, cancel_event=cancel_event)
+    cmd = build_gpu_backend_install_command(mode, target_py, uv_bin=uv_bin)
+    label = "NVIDIA CUDA" if mode == "cuda" else "AMD ROCm"
+    size_hint = "~2.5 GB" if mode == "cuda" else ("~2.0 GB" if sys.platform == "win32" else "~2.5 GB")
+    if on_status:
+        on_status(f"Resolving {label} packages ({size_hint})...", 6.0)
+
+    env = os.environ.copy()
+    env["UV_NO_PROGRESS"] = "1"
+    cache_dir = (install_root / ".uv-cache") if install_root is not None else None
+    if cache_dir is not None:
+        env["UV_CACHE_DIR"] = str(cache_dir)
+
+    popen_kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": env,
+        "cwd": str(install_root or Path(app_dir)),
+    }
+    if sys.platform == "win32":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+    proc = subprocess.Popen(cmd, **popen_kwargs)
+    stop_watch = threading.Event()
+
+    def _watch_cancel():
+        while not stop_watch.is_set():
+            if cancel_event is not None and cancel_event.is_set():
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+                return
+            stop_watch.wait(0.1)
+
+    watcher = threading.Thread(target=_watch_cancel, name="VaalAurasBackendInstallCancel", daemon=True)
+    watcher.start()
+
+    tail: list[str] = []
+    pct = 6.0
+    resolved_total = 0
+    downloaded = 0
+    installed_count = 0
+    try:
+        assert proc.stdout is not None
+        for raw in proc.stdout:
+            line = raw.strip()
+            if not line:
+                continue
+            if not line.upper().startswith(("DEBUG ", "TRACE ")):
+                tail.append(line)
+                if len(tail) > 12:
+                    del tail[:-12]
+
+            if on_status is None:
+                continue
+            m_get = _UV_GET_RE.search(line)
+            if m_get:
+                pkg = _format_package_label_from_url(m_get.group(1))
+                if pkg:
+                    downloaded += 1
+                    frac = min(1.0, downloaded / max(1, resolved_total)) if resolved_total else 0.25
+                    pct = max(pct, 12.0 + 60.0 * frac)
+                    on_status(f"Downloading {pkg}...", pct)
+                continue
+            m_dl = _UV_DL_RE.match(line)
+            if m_dl:
+                pkg = m_dl.group(1).strip()
+                sz = f" ({m_dl.group(2).strip()})" if m_dl.group(2) else ""
+                pct = min(74.0, max(pct, pct + 3.0))
+                on_status(f"Downloading {pkg}{sz}...", pct)
+                continue
+            m_res = _UV_RESOLVED_RE.match(line)
+            if m_res:
+                resolved_total = max(1, int(m_res.group(1)))
+                pct = max(pct, 10.0)
+                on_status(f"Resolved {resolved_total} packages, downloading...", pct)
+                continue
+            m_prep = _UV_PREPARED_RE.match(line)
+            if m_prep:
+                pct = max(pct, 78.0)
+                on_status(f"Unpacking {m_prep.group(1)} packages...", pct)
+                continue
+            m_plus = _UV_INSTALLED_PKG_RE.match(line)
+            if m_plus:
+                installed_count += 1
+                frac = min(1.0, installed_count / max(1, resolved_total)) if resolved_total else 0.85
+                pct = max(pct, 80.0 + 13.0 * frac)
+                on_status(f"Installed {m_plus.group(1)} {m_plus.group(2)}", pct)
+                continue
+            m_sum = _UV_INSTALLED_SUM_RE.match(line)
+            if m_sum:
+                pct = max(pct, 94.0)
+                on_status(line, pct)
+        rc = proc.wait()
+    finally:
+        stop_watch.set()
+        if cache_dir is not None and cache_dir.exists():
+            shutil.rmtree(cache_dir, ignore_errors=True)
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise InterruptedError("Installation cancelled.")
+    if rc != 0:
+        detail = tail[-1] if tail else f"exit code {rc}"
+        raise RuntimeError(f"Failed to install {label}: {detail}")
+
+    if on_status:
+        on_status(f"Verifying {label} runtime...", 96.0)
+    verify_code = (
+        "import torch, torchvision; "
+        + (
+            "assert getattr(torch.version, 'cuda', None) and not getattr(torch.version, 'hip', None), "
+            "f'Expected CUDA PyTorch build, got {torch.__version__}'; "
+            if mode == "cuda"
+            else "assert getattr(torch.version, 'hip', None), "
+                 "f'Expected ROCm/HIP PyTorch build, got {torch.__version__}'; "
+        )
+        + "print(torch.__version__)"
+    )
+    verify_kwargs: dict = {"capture_output": True, "text": True, "timeout": 120}
+    if sys.platform == "win32":
+        verify_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    vproc = subprocess.run([str(target_py), "-c", verify_code], **verify_kwargs)
+    if vproc.returncode != 0:
+        err = (vproc.stderr or vproc.stdout or "").strip().splitlines()
+        raise RuntimeError(f"{label} verification failed: {err[-1] if err else 'unknown error'}")
+    installed_ver = (vproc.stdout or "").strip().splitlines()[-1] if (vproc.stdout or "").strip() else ""
+
+    if install_root is not None:
+        manifest_path = install_root / "install_manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(manifest, dict):
+                    manifest["backend"] = "Cuda" if mode == "cuda" else "Rocm"
+                    tmp = manifest_path.with_suffix(".json.tmp")
+                    tmp.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+                    os.replace(tmp, manifest_path)
+            except (OSError, json.JSONDecodeError):
+                pass
+
+    importlib.invalidate_caches()
+    if on_status:
+        on_status(f"{label} ({installed_ver or 'ready'}) installed!", 100.0)
+    return installed_ver

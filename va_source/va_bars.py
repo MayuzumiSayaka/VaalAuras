@@ -329,6 +329,9 @@ def main():
             pass
         try: ctypes.windll.shcore.SetProcessDpiAwareness(2)
         except Exception: pass
+    install_backend = None
+    wait_pid = 0
+    cleaned_argv = [sys.argv[0]]
     for arg in sys.argv[1:]:
         if arg == "--smoke-test":
             _run_smoke_test("-")
@@ -336,6 +339,19 @@ def main():
         if arg.startswith("--smoke-test="):
             _run_smoke_test(arg.split("=", 1)[1])
             return
+        if arg.startswith("--install-backend="):
+            val = arg.split("=", 1)[1].strip().lower()
+            if val in ("cuda", "rocm"):
+                install_backend = val
+            continue
+        if arg.startswith("--wait-pid="):
+            try:
+                wait_pid = int(arg.split("=", 1)[1].strip())
+            except ValueError:
+                wait_pid = 0
+            continue
+        cleaned_argv.append(arg)
+    sys.argv[:] = cleaned_argv
     crash_log_path = _install_crash_handlers()
     root = create_ui_root()
     orig_tk_exc = root.report_callback_exception
@@ -350,6 +366,8 @@ def main():
     app._crash_log_path = crash_log_path
     app._incident_log = _INCIDENT_LOG
     root.deiconify()
+    if install_backend:
+        root.after(150, lambda: app._start_pending_backend_install(install_backend, wait_pid))
     root.mainloop()
 
 

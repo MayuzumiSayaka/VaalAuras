@@ -421,6 +421,44 @@ def _enum_dxgi_adapters() -> list[dict]:
         return []
 
 
+_WINDOWS_ROCM_GPU_RE = re.compile(
+    r"\b(?:RX\s*[79]\d{3}[A-Z]?|(?:AI\s+)?PRO\s+[WR][79]\d{3}|8[89]0M|80[456]0S)\b",
+    re.IGNORECASE,
+)
+
+
+def is_windows_11_or_later() -> bool:
+    """Return True when running on Windows 11 (build 22000) or later."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return sys.getwindowsversion().build >= 22000
+    except Exception:
+        return False
+
+
+def gpu_supports_windows_rocm(gpu: GpuAdapter | None) -> bool:
+    """Return True if an AMD GPU matches architectures built into AMD's Windows ROCm wheels."""
+    if gpu is None or gpu.vendor != "AMD":
+        return False
+    return bool(_WINDOWS_ROCM_GPU_RE.search(gpu.name or ""))
+
+
+def system_supports_rocm(gpus: list[GpuAdapter]) -> tuple[bool, str]:
+    """Return (supported, reason) for AMD ROCm on this OS and detected GPU hardware."""
+    amd_gpus = [g for g in gpus if g.vendor == "AMD" or g.supports_rocm]
+    if not amd_gpus:
+        return False, "No AMD Radeon GPU was detected on this PC."
+    if sys.platform != "win32":
+        return True, ""
+    if not any(gpu_supports_windows_rocm(g) or g.supports_rocm for g in amd_gpus):
+        names = ", ".join(dict.fromkeys(g.name for g in amd_gpus))
+        return False, f"Your detected AMD GPU ({names}) is not supported by AMD's Windows ROCm runtime."
+    if not is_windows_11_or_later():
+        return False, "AMD's Windows ROCm runtime requires Windows 11."
+    return True, ""
+
+
 def is_rocm_torch() -> bool:
     """Return True when the installed PyTorch build targets AMD ROCm / HIP."""
     _torch = _get_torch()
@@ -451,6 +489,40 @@ def _torch_dist_is_rocm() -> bool | None:
     if "+cu" in low or "+cpu" in low:
         return False
     return None
+
+
+def _torch_dist_is_cuda() -> bool | None:
+    """Cheaply detect whether installed PyTorch is an NVIDIA CUDA build without importing torch DLLs."""
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is not None:
+        ver = getattr(torch_mod, "version", None)
+        return bool(getattr(ver, "cuda", None) and not getattr(ver, "hip", None))
+    try:
+        ver = importlib.metadata.version("torch")
+    except importlib.metadata.PackageNotFoundError:
+        return False
+    except Exception:
+        return None
+    low = (ver or "").casefold()
+    if "+rocm" in low or "rocm" in low or "+hip" in low or "+cpu" in low:
+        return False
+    if "+cu" in low:
+        return True
+    return None
+
+
+def is_backend_torch_installed(system: str) -> bool:
+    """Return True when the PyTorch build required for `system` is installed."""
+    canonical = normalize_detection_system(system)
+    if canonical == DETECTION_SYSTEM_ROCM:
+        return _torch_dist_is_rocm() is True
+    if canonical == DETECTION_SYSTEM_CUDA:
+        is_cuda = _torch_dist_is_cuda()
+        if is_cuda is not None:
+            return is_cuda
+        # Standard PyPI torch has no +cu suffix: CPU-only on Windows, CUDA-enabled on Linux.
+        return sys.platform != "win32"
+    return True
 
 
 def rocm_setup_issue() -> str:
