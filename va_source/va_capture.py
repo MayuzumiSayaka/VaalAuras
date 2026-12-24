@@ -343,6 +343,44 @@ def _skill_row_is_gray(frame, frame_box, skill_boxes):
     return inspected >= 3
 
 
+_ROSTER_ART_TILES = (0, 1, 2, 3, 4, 5, 6, 8)
+
+
+def _roster_art_is_same_skill_overlay(grid, prev_grid):
+    """Return True if a 15x15 slot grid is a badge-updated, dimmed, or swiped version of prev_grid."""
+    cur_t = grid.reshape(3, 5, 3, 5, 3).transpose(0, 2, 1, 3, 4).reshape(9, 25, 3)[_ROSTER_ART_TILES, :].astype(np.float32)
+    prv_t = prev_grid.reshape(3, 5, 3, 5, 3).transpose(0, 2, 1, 3, 4).reshape(9, 25, 3)[_ROSTER_ART_TILES, :].astype(np.float32)
+    cur_l = (cur_t[:, :, 0] + 2.0 * cur_t[:, :, 1] + cur_t[:, :, 2]) * 0.25
+    prv_l = (prv_t[:, :, 0] + 2.0 * prv_t[:, :, 1] + prv_t[:, :, 2]) * 0.25
+    # Never treat a flat empty slot as the previous skill.
+    if float(cur_l.std()) < 5.0 or float(prv_l.std()) < 6.0:
+        return False
+    if int((np.abs(cur_t - prv_t).mean(axis=(1, 2)) <= 4.0).sum()) >= 6:
+        return True
+    cur_mean, prv_mean = cur_l.mean(axis=1), prv_l.mean(axis=1)
+    darkened = int(((prv_mean >= 20.0) & (cur_mean <= prv_mean * 0.80)).sum())
+    brightened = int(((prv_mean >= 20.0) & (cur_mean >= prv_mean * 1.18 + 6.0)).sum())
+    if darkened < 2 or brightened > 2:
+        return False
+    # Reject hue-flipped recolor swaps while allowing neutral desaturation and darkening.
+    cur_rgb, prv_rgb = cur_t.sum(axis=1), prv_t.sum(axis=1)
+    cur_c = cur_rgb / np.maximum(1.0, cur_rgb.sum(axis=1, keepdims=True)) - (1.0 / 3.0)
+    prv_c = prv_rgb / np.maximum(1.0, prv_rgb.sum(axis=1, keepdims=True)) - (1.0 / 3.0)
+    alpha = np.clip((cur_c * prv_c).sum(axis=1) / np.maximum(1e-6, (prv_c * prv_c).sum(axis=1)), 0.0, 1.15)
+    if float(np.median(np.linalg.norm(cur_c - alpha[:, None] * prv_c, axis=1))) > 0.075:
+        return False
+    cc, pc = cur_l - cur_mean[:, None], prv_l - prv_mean[:, None]
+    cn, pn = np.linalg.norm(cc, axis=1), np.linalg.norm(pc, axis=1)
+    valid = (cn >= 4.0) & (pn >= 12.0)
+    n_valid = int(valid.sum())
+    if n_valid < 4:
+        return False
+    corrs = np.sort(((cc * pc).sum(axis=1) / np.maximum(1.0, cn * pn))[valid])
+    if n_valid >= 5 and float(corrs[-5:].mean()) >= 0.90 and float(corrs[-5]) >= 0.80:
+        return True
+    return float(corrs[-4:].mean()) >= 0.955 and float(corrs[-4]) >= 0.91
+
+
 class _SkillRosterScan:
     """Confirm skill names and empty slots on successive gameplay frames."""
 
@@ -3262,6 +3300,9 @@ class CaptureWorker:
                                             prev_grid, prev_name = cached_entry
                                             if rkey in protected_detect_ids or float(np.abs(grid - prev_grid).mean()) <= 3.0:
                                                 known_slots[rkey] = prev_name
+                                            elif _roster_art_is_same_skill_overlay(grid, prev_grid):
+                                                known_slots[rkey] = prev_name
+                                                protected_detect_ids.add(rkey)
                                         elif rkey in protected_slot_names:
                                             known_slots[rkey] = protected_slot_names[rkey]
                                     elif rkey in protected_detect_ids:
