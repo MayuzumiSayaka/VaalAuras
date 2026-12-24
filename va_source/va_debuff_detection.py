@@ -143,8 +143,10 @@ def _strip_has_frame_edge(channels, rim_channel, threshold, *, strict=False):
     counts = mask.reshape(2, 11, width).sum(axis=2)
     if counts[:, 4:11].max() < threshold * width:
         return False
-    # The bottom rim of the freeze meter can sit four pixels from the sample edge.
-    baseline_x3 = counts[:, :7] + counts[:, 1:8] + counts[:, 2:9]
+    # The bottom rim of the freeze meter can sit four pixels from the sample edge,
+    # while PoE2's glowing green buff rims span 3-4 px (keep the baseline outside the rim).
+    outer_x3 = counts[:, :6] + counts[:, 1:7] + counts[:, 2:8]
+    baseline_x3 = np.concatenate((outer_x3[:, :1], outer_x3), axis=1)
     return bool(np.any(counts[:, 4:11] * 3 - baseline_x3 >= threshold * 3 * width))
 
 
@@ -1441,26 +1443,31 @@ class DebuffDetector:
             # Verify whether a crisp colored frame actually entered the watched empty slot(s)
             # instead of bailing out on moving lava/grass/spell scenery behind the top-left HUD.
             scale = ss["scale"]
+            base_row_top = ss.get("base_row_top", ss["row_top"])
             y_c = self.art_y * scale - ss["row_top"]
+            y_offsets = ss.get("rim_watch_y_offsets", (0.0,))
             fh, fw = frame.shape[:2]
             half_p = int(np.ceil((_FRAME_SAMPLE_SIZE / 2 + 8) * scale))
             for watch_cx in ss.get("rim_watch_centers", ()):
                 px0 = max(0, int(np.floor(watch_cx - half_p)))
                 px1 = min(fw, int(np.ceil(watch_cx + half_p)))
-                py0 = max(0, int(np.floor(y_c - half_p)))
-                py1 = min(fh, int(np.ceil(y_c + half_p)))
+                py0 = max(0, int(np.floor(y_c + min(y_offsets) - half_p)))
+                py1 = min(fh, int(np.ceil(y_c + max(y_offsets) + half_p)))
                 if px1 <= px0 or py1 <= py0:
                     continue
                 sub = frame[py0:py1, px0:px1]
                 sub_rgb = cv2.cvtColor(sub, cv2.COLOR_BGR2RGB) if sub.shape[2] in (3, 4) else np.ascontiguousarray(sub[:, :, 2::-1])
-                rel_x, rel_y = watch_cx - px0, y_c - py0
-                if (self._frame_color(sub_rgb, rel_x, rel_y, scale) is not None
-                        or self._frame_color(sub_rgb, rel_x - 6 * scale, rel_y, scale) is not None
-                        or self._frame_color(sub_rgb, rel_x + 4 * scale, rel_y, scale) is not None
-                        or (self.default_count_badges
-                            and self._minion_frame_center(
-                                sub_rgb, rel_x, _MINION_ART_Y * scale - ss["row_top"] - py0, scale,
-                            ) is not None)):
+                rel_x = watch_cx - px0
+                if any(
+                    self._frame_color(sub_rgb, rel_x + dx * scale, y_c + dy - py0, scale) is not None
+                    for dy in y_offsets
+                    for dx in (0, -6, 4)
+                ) or (
+                    self.default_count_badges
+                    and self._minion_frame_center(
+                        sub_rgb, rel_x, _MINION_ART_Y * scale - base_row_top - py0, scale,
+                    ) is not None
+                ):
                     return None
         # All active icons are still in place and no new icon entered beside them.
         # Check whether any badge crop changed (or an unread badge's retry cooldown elapsed).
@@ -1547,6 +1554,7 @@ class DebuffDetector:
         if [m[0] for m, _ in regular] != list(range(len(regular))):
             return None
         h, w = frame.shape[:2]
+        base_row_top = round(self.row_top * scale)
         y = self.art_y * scale - row_top
         minion_slots = getattr(self, "_minion_slots", frozenset())
         half_in = _ART_EDGE * (0.5 - _ART_INSET) * scale
@@ -1569,7 +1577,7 @@ class DebuffDetector:
             if center is None:
                 return None
             is_minion = index in minion_slots
-            slot_y = _MINION_ART_Y * scale - row_top if is_minion else y
+            slot_y = _MINION_ART_Y * scale - base_row_top if is_minion else y
             slot_half = minion_half_in if is_minion else half_in
             ix0, iy0 = max(0, int(np.floor(center - slot_half))), max(0, int(np.floor(slot_y - slot_half)))
             ix1, iy1 = min(w, int(np.ceil(center + slot_half))), min(h, int(np.ceil(slot_y + slot_half)))
@@ -1589,10 +1597,12 @@ class DebuffDetector:
             ))
 
         # Watch trailing 2 empty slots (and left margin if slot 0 is shifted right) for newly appearing rims.
+        minion_tail_drop = regular[-1][0][0] in minion_slots and row_top == base_row_top
+        drop_pad = 9 * scale if minion_tail_drop else 0.0
         top_y0 = max(0, int(np.floor(y - 34 * scale)) - 1)
-        top_y1 = min(h, int(np.ceil(y - 16 * scale)) + 1)
+        top_y1 = min(h, int(np.ceil(y + drop_pad - 16 * scale)) + 1)
         bot_y0 = max(0, int(np.floor(y + 16 * scale)) - 1)
-        bot_y1 = min(h, int(np.ceil(y + 34 * scale)) + 1)
+        bot_y1 = min(h, int(np.ceil(y + drop_pad + 34 * scale)) + 1)
         last_cx = regular[-1][0][1]
         tail_pitch = _MINION_PITCH if regular[-1][0][0] in minion_slots else _SLOT_PITCH
         tail_x0 = min(w, int(np.ceil(last_cx + 36 * scale)))
@@ -1621,11 +1631,13 @@ class DebuffDetector:
         return {
             "detect_key": detect_key,
             "row_top": row_top,
+            "base_row_top": base_row_top,
             "scale": scale,
             "inner_checks": tuple(inner_checks),
             "badge_entries": badge_entries,
             "rim_watch_boxes": tuple(rim_watch),
             "rim_watch_centers": tuple(rim_watch_centers),
+            "rim_watch_y_offsets": (0.0, 9.0 * scale) if minion_tail_drop else (0.0,),
             "min_hits": max(1, int(6 * scale)),
             "has_unread": any_unread,
         }
@@ -1945,12 +1957,15 @@ class BuffDetector(DebuffDetector):
                 tail_hits = self._rim_channel_columns_bgr(frame[:, tail_x0:tail_x1])
                 if any(int(col.sum()) >= max(1, int(6 * scale)) for col in tail_hits.values()):
                     next_ref = last_cx / scale + _MINION_PITCH
+                    # Tall bronze minion frames lower the trailing regular buff row by 9px in PoE2.
                     trailing_candidates = [
-                        self._match_icons(frame, scale, row_top, first * scale)
-                        for first in (next_ref - 2.0, next_ref + 23.0)
+                        (self._match_icons(frame, scale, row_top - round(drop * scale), first * scale),
+                         row_top - round(drop * scale))
+                        for drop in (9, 0)
+                        for first in (next_ref + 23.0, next_ref - 2.0)
                     ]
-                    trailing = max(trailing_candidates, key=lambda items: (
-                        sum(bool(match[3]) for match in items), len(items),
+                    trailing, trailing_origin = max(trailing_candidates, key=lambda item: (
+                        sum(bool(match[3]) for match in item[0]), len(item[0]),
                     ))
                     min_cx = last_cx + 36 * scale
                     offset = len(minions)
@@ -1959,7 +1974,7 @@ class BuffDetector(DebuffDetector):
                         for i, m in enumerate(m for m in trailing if m[1] is None or m[1] >= min_cx)
                     )
                     if shifted:
-                        return (*minions, *shifted), row_top
+                        return (*minions, *shifted), trailing_origin
             return minions, row_top
         self._minion_slots = frozenset()
 
