@@ -3631,6 +3631,7 @@ class SettingsControls:
                 if not v:
                     self._dismiss_skill_switch_prompt()
                     self._skill_switch_signature = frozenset()
+                    self._dismissed_skill_switches = set()
                 self._schedule_save()
             elif key == "preview_snap":
                 self._schedule_save()

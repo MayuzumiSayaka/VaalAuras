@@ -260,6 +260,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skills_version = 0
         self._skill_switch_prompt = None
         self._skill_switch_signature = frozenset()
+        self._dismissed_skill_switches = set()
         self._skill_rescan_request = None
         self._layout_version = 0
         self.stats = {name: Stat(on_change=self._bump_stats_version) for name in STAT_NAMES}
@@ -1570,6 +1571,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             if cooldown_prompt.winfo_exists():
                 cooldown_prompt.destroy()
         self._skill_switch_signature = frozenset()
+        self._dismissed_skill_switches = set()
         self._skill_rescan_request = None
 
     def _review_detected_skills(self, stop_event, matches):
@@ -1586,6 +1588,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 return
             self._apply_detected_skills(matches, clear_empty=True)
             return
+        dismissed = getattr(self, "_dismissed_skill_switches", None)
         changed, matching = [], set()
         for slot in self.settings["skills"]["slots"]:
             if not slot.get("enabled", True):
@@ -1597,6 +1600,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             detected = matches[key]
             if _skill_name_key(detected) == _skill_name_key(assigned):
                 matching.add(slot["id"])
+            elif dismissed and (slot["id"], _skill_name_key(assigned), _skill_name_key(detected)) in dismissed:
+                continue
             else:
                 changed.append((slot["id"], slot["key"] or key, assigned, detected))
         previous = getattr(self, "_skill_switch_signature", frozenset())
@@ -1683,8 +1688,20 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 if game_window:
                     set_foreground_window(game_window)
 
-        win.protocol("WM_DELETE_WINDOW", self._dismiss_skill_switch_prompt)
-        win.bind("<Escape>", lambda _: self._dismiss_skill_switch_prompt())
+        def keep_current():
+            dismissed = getattr(self, "_dismissed_skill_switches", None)
+            if dismissed is None:
+                dismissed = self._dismissed_skill_switches = set()
+            dismissed.update(
+                (slot, _skill_name_key(assigned), _skill_name_key(detected))
+                for slot, _, assigned, detected in changes
+            )
+            self._dismiss_skill_switch_prompt()
+            if game_window:
+                set_foreground_window(game_window)
+
+        win.protocol("WM_DELETE_WINDOW", keep_current)
+        win.bind("<Escape>", lambda _: keep_current())
         body = tk.Frame(win, bg=theme.panel, padx=16, pady=14)
         body.pack(fill="both", expand=True)
         self._label(body, title, theme.accent_hi, 11, True).pack(anchor="w")
@@ -1699,7 +1716,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._choice(body, "Saved layout", selected, tuple(labels), lambda: None, width=22)
         actions = tk.Frame(body, bg=theme.panel)
         actions.pack(fill="x", pady=(10, 0))
-        self._button(actions, "Keep current", self._dismiss_skill_switch_prompt, compact=True).pack(side="left")
+        self._button(actions, "Keep current", keep_current, compact=True).pack(side="left")
         switch = self._button(actions, "Switch layout", switch_layout, compact=True)
         switch.pack(side="right", padx=(6, 0))
         if not labels:

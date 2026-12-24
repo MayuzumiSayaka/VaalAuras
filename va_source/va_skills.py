@@ -1426,6 +1426,8 @@ class _SkillCatalog:
         wider = tuple((dx * 2, dy * 2) for dx, dy in (*shifts[1:], *corners))
         wider += tuple((dx * sx, dy * sy) for dx, dy in corners for sx, sy in ((2, 1), (1, 2)))
         seen = set()
+        dimmed_scores = None
+        main_rejected = False
         for offsets, insets, final_pass in (
             (shifts, (0, delta, -delta), False),
             (corners, (0, delta, -delta), False),
@@ -1471,10 +1473,15 @@ class _SkillCatalog:
                     dim_ranked = np.argsort(dimmed_scores)
                     dim_best = dim_ranked[0]
                     dim_runner_up = dimmed_scores[dim_ranked[1]] if len(dim_ranked) > 1 else math.inf
-                    if (dimmed_scores[dim_best] <= 0.12
+                    dim_gap = dimmed_scores[best] - dimmed_scores[dim_best]
+                    if (dimmed_scores[dim_best] <= 0.165
                             and dim_runner_up - dimmed_scores[dim_best] >= 0.035
-                            and dimmed_scores[dim_best] + 0.03 < scores[best]):
+                            and (dimmed_scores[dim_best] + 0.03 < scores[best] or dim_gap >= 0.05)):
                         return self._template_names[dim_best]
+                    # Reject darkened/swiped main matches that relative-lightness matching contradicts.
+                    if dim_best != best and dimmed_scores[best] > 0.18 and dim_gap >= 0.035:
+                        main_rejected = True
+                        break
                 return self._template_names[best]
         if blue_rim:
             # Augmentation can tint the inner artwork too. Allow a weaker score
@@ -1482,34 +1489,46 @@ class _SkillCatalog:
             if scores[best] <= 0.16 and runner_up - scores[best] >= 0.06:
                 return self._template_names[best]
             return None
-        name = self._template_names[best]
-        counted_icon = scores[best] <= 0.215 and runner_up - scores[best] >= 0.020
-        duplicate_icon = scores[best] <= 0.16 and name in matched_names and runner_up - scores[best] > 1e-6
-        if (counted_icon or duplicate_icon) and _skill_count_glyphs(frame, (x0, y0, x1, y1)) is not None:
-            return name
         if candidate_crops:
             inner_scores = self._best_skill_scores(self._batch_inner_scores(candidate_crops))
-            ranked = np.argsort(inner_scores)
-            best = ranked[0]
-            runner_up = inner_scores[ranked[1]] if len(ranked) > 1 else math.inf
-            if inner_scores[best] <= 0.13 and runner_up - inner_scores[best] >= 0.035:
-                return self._template_names[best]
-        # Compare relative lightness and color to match dimmed or desaturated icons.
+            inner_ranked = np.argsort(inner_scores)
+            inner_best = inner_ranked[0]
+            inner_runner_up = inner_scores[inner_ranked[1]] if len(inner_ranked) > 1 else math.inf
+            if inner_scores[inner_best] <= 0.13 and inner_runner_up - inner_scores[inner_best] >= 0.035:
+                return self._template_names[inner_best]
+        # Compare relative lightness and color to match dimmed or desaturated icons
+        # before falling back to loose counted-icon main scores.
+        dim_ranked = None
         if candidate_grids:
-            dimmed_scores = self._best_skill_scores(self._batch_dimmed_scores(np.stack(candidate_grids)))
-            ranked = np.argsort(dimmed_scores)
-            best = ranked[0]
-            runner_up = dimmed_scores[ranked[1]] if len(ranked) > 1 else math.inf
-            name = self._template_names[best]
-            score = dimmed_scores[best]
-            lead = runner_up - score
-            glory_skill = _skill_name_key(name) in _GLORY_SKILLS
-            if score <= 0.165 and lead >= 0.030:
+            if dimmed_scores is None:
+                dimmed_scores = self._best_skill_scores(self._batch_dimmed_scores(np.stack(candidate_grids)))
+            dim_ranked = np.argsort(dimmed_scores)
+            dim_best = dim_ranked[0]
+            dim_runner_up = dimmed_scores[dim_ranked[1]] if len(dim_ranked) > 1 else math.inf
+            dim_name = self._template_names[dim_best]
+            dim_score = dimmed_scores[dim_best]
+            dim_lead = dim_runner_up - dim_score
+            glory_skill = _skill_name_key(dim_name) in _GLORY_SKILLS
+            if dim_score <= 0.165 and dim_lead >= 0.030:
                 # At zero Glory the artwork can be as dark as the empty slot bevel.
-                if (glory_skill and lead >= 0.035) or _has_skill_artwork_detail(rim_crop):
+                if (glory_skill and dim_lead >= 0.035) or _has_skill_artwork_detail(rim_crop):
+                    return dim_name
+        if not main_rejected:
+            name = self._template_names[best]
+            counted_icon = scores[best] <= 0.215 and runner_up - scores[best] >= 0.020
+            duplicate_icon = scores[best] <= 0.16 and name in matched_names and runner_up - scores[best] > 1e-6
+            if (counted_icon or duplicate_icon) and _skill_count_glyphs(frame, (x0, y0, x1, y1)) is not None:
+                dim_ok = (
+                    dimmed_scores is None
+                    or (dimmed_scores[best] <= 0.19
+                        and dimmed_scores[best] - float(dimmed_scores[dim_ranked[0]]) < 0.035)
+                )
+                if dim_ok:
                     return name
-            if any(dimmed_scores[index] <= 0.20 and _skill_name_key(self._template_names[index]) in _GLORY_SKILLS
-                   for index in ranked[:3]):
+        if dimmed_scores is not None and any(
+            dimmed_scores[index] <= 0.20 and _skill_name_key(self._template_names[index]) in _GLORY_SKILLS
+            for index in dim_ranked[:3]
+        ):
                 # The bronze frame can drown out a faint icon. Refine the crop inside it.
                 fine_shifts = range(-delta - 1, delta + 2)
                 fine_grids = []
