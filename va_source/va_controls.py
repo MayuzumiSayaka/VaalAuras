@@ -3356,8 +3356,8 @@ class SettingsControls:
             "Supported GPUs for AMD ROCm on Windows (Windows 11 + Adrenalin 26.2.2+):\n"
             "• Radeon RX 9000 series (RX 9060 / 9070)\n"
             "• Radeon RX 7000 series (RX 7600 – 7900)\n"
-            "• Radeon AI PRO R9700 & Radeon PRO W7000 series\n"
-            "• Ryzen AI 300 / 400 APUs (Radeon 880M / 890M / 8040S – 8060S)\n\n"
+            "• Radeon PRO R9700 & Radeon PRO W7000 series\n"
+            "• Radeon 880M / 890M / 8040S – 8060S graphics\n\n"
             "VaalAuras has automatically switched you to DirectML."
         )
         self._label(body, detail, theme.text, 9, wraplength=400, justify="left").pack(anchor="w", pady=(0, 14))
