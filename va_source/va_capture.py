@@ -128,6 +128,20 @@ _VRAM_CHECK_INTERVAL = 4.0
 _PERIODIC_GC_INTERVAL = 45.0
 
 
+def _repeat_life_read(crop, accepted, now, *, scan_due):
+    """Decide whether the periodic Life check should read the number again.
+
+    Returns ``(reread, same_pixels)``. The same pixels cannot show a new number,
+    so the caller keeps the accepted read and waits until the next interval.
+    """
+    if not scan_due or accepted is None or now - accepted[2] < 1.0:
+        return False, False
+    previous = accepted[0]
+    if crop.shape == previous.shape and np.array_equal(crop, previous):
+        return False, True
+    return True, False
+
+
 def _reclaim_cuda_idle_cache(torch_mod, device, *, force=False, min_idle_mb=_VRAM_IDLE_CLEANUP_MB):
     """Release idle PyTorch CUDA/ROCm caching-allocator blocks when forced or above min_idle_mb."""
     if torch_mod is None or device is None or getattr(device, "type", None) != "cuda":
@@ -3315,12 +3329,18 @@ class CaptureWorker:
                             since_scan = now - last_strip_scan.get(name, 0.0)
                             scan_due = resuming_hud or since_scan >= interval
                             crop = checker.resource_crop(i)
-                            # Periodically verify Life from scratch, even on a static HUD.
-                            if (name == "life" and scan_due and name in accepted_strips
-                                    and now - accepted_strips[name][2] >= 1.0):
-                                accepted_strips.pop(name)
-                                native_slash_hints.pop(name, None)
-                                native_read_cache.pop(name, None)
+                            # Re-read Life on the slow timer only when its pixels changed.
+                            # An identical crop cannot produce a new number.
+                            if name == "life":
+                                reread, same_pixels = _repeat_life_read(
+                                    crop, accepted_strips.get(name), now, scan_due=scan_due,
+                                )
+                                if reread:
+                                    accepted_strips.pop(name, None)
+                                    native_slash_hints.pop(name, None)
+                                    native_read_cache.pop(name, None)
+                                elif same_pixels:
+                                    last_strip_scan[name] = now
                             ink, reused = _resource_scan_ink(
                                 crop, accepted_strips.get(name), last_scanned_ink.get(name), now,
                                 changed=strip_changed_flags[i], due=scan_due, failed=bool(failures),

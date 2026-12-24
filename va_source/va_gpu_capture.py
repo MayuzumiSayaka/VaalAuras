@@ -1,14 +1,12 @@
 """CUDA and ROCm/HIP frame comparisons and skill cooldown probes."""
 
 import math
-import time
 
 import cv2
 import numpy as np
 import torch
 
 from va_config import CD_BRIGHTNESS_CAP, CD_FALLBACK_THRESHOLD, CD_MIN_READY_BRIGHTNESS
-from va_perf_monitor import add_thread_gpu_ms, is_perf_tracking_active
 
 
 def _bgr_extrema(pixels, *, need_min=False):
@@ -28,9 +26,12 @@ class _GpuFrameChecker:
 
     def __init__(self, device, strip_boxes, active_slots, skill_darkness, initial_baselines,
                  roi_offset=(0, 0), corridors=None):
-        self.device = device
-        self.use_cuda = device.type == "cuda"
-        self.use_rocm = self.use_cuda and bool(getattr(getattr(torch, "version", None), "hip", None))
+        # Keep this diff on the CPU even when OCR is using the GPU. Uploading the
+        # HUD strips synced the GPU on every presented frame, including frames
+        # whose resource numbers and skill icons had not changed.
+        device = self.device = torch.device("cpu")
+        self.use_cuda = False
+        self.use_rocm = False
         self.strip_names = [name for name, _ in strip_boxes]
         self.strip_dims = [(sy1 - sy0, sx1 - sx0) for _, (sy0, sy1, sx0, sx1) in strip_boxes]
         self.n_strips = len(strip_boxes)
@@ -317,26 +318,13 @@ class _GpuFrameChecker:
         return strip_flags, skill_flags
 
     def check_frame(self, frame):
-        """Packs ROIs into staging buffer, replays CUDA graph, and returns (strip_changed_flags, visual_cd_flags)."""
+        """Return which resource strips changed and which skill icons are darkened.
+
+        Unchanged strips and icons are skipped. The comparison stays on the CPU.
+        """
         if self.total_flags == 0:
             return [], []
-        if not self.use_cuda:
-            return self._check_frame_cpu(frame)
-        for dst, y0, y1, x0, x1 in self.copy_ops:
-            dst[:] = frame[y0:y1, x0:x1]
-
-        track = is_perf_tracking_active()
-        t0 = time.perf_counter() if track else 0.0
-        self.gpu_packed.copy_(self.cpu_packed, non_blocking=False)
-        if self.graph is not None:
-            self.graph.replay()
-        else:
-            self._run_ops()
-        self.cpu_flags_out.copy_(self.gpu_flags_out, non_blocking=False)
-        if track:
-            add_thread_gpu_ms((time.perf_counter() - t0) * 1000.0)
-        flags = self.cpu_flags_out.tolist()
-        return flags[: self.n_strips], flags[self.n_strips :]
+        return self._check_frame_cpu(frame)
 
     def resource_crop(self, index):
         """Return the current BGR pixels for one resource from CPU staging."""

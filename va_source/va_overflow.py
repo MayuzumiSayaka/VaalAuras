@@ -246,8 +246,12 @@ def _orb_tile(height, color, frame, material):
     return tile.resize((width, height), Image.Resampling.LANCZOS)
 
 
+@lru_cache(maxsize=480)
 def resource_texture_image(width, height, radius, offset, fill_width, color, frame=None, *, orb=None, resource=None):
-    """Clip the animated material to the current visible fill."""
+    """Clip one animation frame to the current visible fill.
+
+    The frame loop is built once for each bar size, color, and fill width, then reused.
+    """
     tile = _orb_tile(height, color, frame, orb) if orb else _flow_tile(height, color, frame, resource)
     fill = Image.new("RGBA", (fill_width, height))
     for x in range(-(offset % tile.width), fill_width, tile.width):

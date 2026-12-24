@@ -581,20 +581,37 @@ def _update_resource_globe(canvas, info, values, settings):
     _paint_resource_globe(canvas, info, info["texture_frame"], info["glow_phase"])
 
 
+def _remember_image(cache, key, build, limit=160):
+    """Keep a rendered animation frame and return the same image on the next loop."""
+    image = cache.pop(key, None)
+    if image is None:
+        image = build()
+        if len(cache) >= limit:
+            cache.pop(next(iter(cache)))
+    cache[key] = image
+    return image
+
+
 def _globe_fill_layer(info, name, color, material, frame, *, overflow=False, glow_phase=None, top=0):
     _, mask, glass = info["fill_layers"][name]
     width, height = mask.size
+    frames = info.setdefault("flow_cache", {})
     if material in GLOBE_FLOW_MATERIALS.values():
         tile_height = min(height, 96)
         tile_width = max(1, round(width * tile_height / height))
         surface = round(top * tile_height / height) if material in (LIFE_GLOBE_TEXTURE, MANA_ENERGY_TEXTURE) else 0
-        liquid = globe_fill_texture(tile_width, tile_height, surface, color,
-                                    frame % OVERFLOW_FLOW_FRAMES, material)
-        if glow_phase is not None:
-            liquid = liquid.point(_globe_fill_glow_table(glow_phase, textured=True) * 3)
-        liquid = liquid.resize(mask.size, Image.Resampling.BILINEAR)
-        liquid.putalpha(mask)
-        return liquid
+        flow_frame = frame % OVERFLOW_FLOW_FRAMES
+        key = ("flow", name, tile_width, tile_height, surface, color, flow_frame, material, mask.size, glow_phase)
+
+        def build():
+            liquid = globe_fill_texture(tile_width, tile_height, surface, color, flow_frame, material)
+            if glow_phase is not None:
+                liquid = liquid.point(_globe_fill_glow_table(glow_phase, textured=True) * 3)
+            liquid = liquid.resize(mask.size, Image.Resampling.BILINEAR)
+            liquid.putalpha(mask)
+            return liquid
+
+        return _remember_image(frames, key, build)
     key = (name, overflow)
     previous, solid = info["fill_cache"].get(key, (None, None))
     if color != previous:
@@ -608,14 +625,19 @@ def _globe_fill_layer(info, name, color, material, frame, *, overflow=False, glo
     tile_height = min(height, 40)
     tile_width = max(1, round(width * tile_height / height))
     phase = frame // 2 % OVERFLOW_FLOW_FRAMES
-    texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase, orb=material)
-    shading = texture.convert("L").point(lambda value: 222 + value * 33 // 255)
-    if glow_phase is not None:
-        shading = shading.point(_globe_fill_glow_table(glow_phase, textured=True))
-    shading = shading.resize(mask.size, Image.Resampling.BILINEAR)
-    liquid = ImageChops.multiply(solid.convert("RGB"), shading.convert("RGB"))
-    liquid.putalpha(mask)
-    return liquid
+    shade_key = ("shade", name, overflow, color, material, phase, mask.size, glow_phase)
+
+    def build_shaded():
+        texture = resource_texture_image(tile_width, tile_height, 0, 0, tile_width, color, phase, orb=material)
+        shading = texture.convert("L").point(lambda value: 222 + value * 33 // 255)
+        if glow_phase is not None:
+            shading = shading.point(_globe_fill_glow_table(glow_phase, textured=True))
+        shading = shading.resize(mask.size, Image.Resampling.BILINEAR)
+        liquid = ImageChops.multiply(solid.convert("RGB"), shading.convert("RGB"))
+        liquid.putalpha(mask)
+        return liquid
+
+    return _remember_image(frames, shade_key, build_shaded)
 
 
 def _paint_resource_globe(canvas, info, frame, glow_phase):
@@ -639,11 +661,23 @@ def _paint_resource_globe(canvas, info, frame, glow_phase):
                     tile_height = min(depth, 96)
                     tile_width = max(1, round(width * tile_height / depth))
                     flow_frame = 0 if texture == "Still Flow" else frame % OVERFLOW_FLOW_FRAMES
-                    liquid = globe_overflow_liquid(tile_width, tile_height, round(top * tile_height / depth),
-                                                  tint, flow_frame, name,
-                                                  surging=texture == DEFAULT_GLOBE_OVERFLOW_TEXTURE)
-                    liquid = liquid.resize(mask.size, Image.Resampling.BILINEAR)
-                    liquid.putalpha(ImageChops.multiply(mask, liquid.getchannel("A")))
+                    surface = round(top * tile_height / depth)
+                    surging = texture == DEFAULT_GLOBE_OVERFLOW_TEXTURE
+                    overflow_key = (
+                        "overflow", name, tile_width, tile_height, surface, tint,
+                        flow_frame, surging, mask.size,
+                    )
+
+                    def build_overflow(tile_width=tile_width, tile_height=tile_height, surface=surface,
+                                       tint=tint, flow_frame=flow_frame, surging=surging, mask=mask):
+                        liquid = globe_overflow_liquid(
+                            tile_width, tile_height, surface, tint, flow_frame, name, surging=surging,
+                        )
+                        liquid = liquid.resize(mask.size, Image.Resampling.BILINEAR)
+                        liquid.putalpha(ImageChops.multiply(mask, liquid.getchannel("A")))
+                        return liquid
+
+                    liquid = _remember_image(info.setdefault("flow_cache", {}), overflow_key, build_overflow)
                     image.alpha_composite(liquid, (x, y))
                 continue
             phase = glow_phase if pulsing and not overflow else None
