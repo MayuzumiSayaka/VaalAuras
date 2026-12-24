@@ -332,6 +332,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._cd_font_cache = OrderedDict()
         self._skill_name_vars = {}
         self._skill_cd_vars = {}
+        self._skill_dynamic_cd_vars = {}
         self._skill_key_labels = {}
         self._skill_key_vars = {}
         self._syncing_skill_controls = False
@@ -784,10 +785,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if loaded_version < 17:
             _migrate_effect_row_order(settings)
 
-        # Auto-calibration could save the old bevel coordinates even in version 19.
+        # Auto-calibration could save the upper bevel coordinates instead of artwork bounds.
         regions = settings["skills"]["detect_regions"]
         for row in SKILL_REGION_ROWS:
-            if all(all(abs(saved - old) <= 1 for saved, old in zip(regions[key], LEGACY_V18_SKILL_REGIONS[key]))
+            if all(all(abs(saved - old) <= 6 for saved, old in zip(regions[key], LEGACY_V18_SKILL_REGIONS[key]))
+                   and abs(regions[key][1] - LEGACY_V18_SKILL_REGIONS[key][1]) <= 2
+                   and abs(regions[key][3] - LEGACY_V18_SKILL_REGIONS[key][3]) <= 2
                    for key in row):
                 for key in row:
                     regions[key] = DEFAULT_SETTINGS["skills"]["detect_regions"][key].copy()
@@ -1430,7 +1433,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             build_panel_sheen(panel, theme, height=3).pack(fill="x")
         for controls in (self._layout_controls, self.swatches, self._effect_ui,
                          self._effect_add_buttons, self._skill_name_vars,
-                         self._skill_cd_vars, self._skill_key_labels, self._skill_key_vars,
+                         self._skill_cd_vars, getattr(self, "_skill_dynamic_cd_vars", None),
+                         self._skill_key_labels, self._skill_key_vars,
                          getattr(self, "_exerted_counter_widgets", None)):
             if controls is not None:
                 controls.clear()

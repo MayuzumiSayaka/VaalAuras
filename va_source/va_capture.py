@@ -490,10 +490,13 @@ class CaptureWorker:
                 active_slots.append((slot_id, roi, configured_cd))
             skill_boxes[slot_id] = sbox
 
+        vis_map = self.settings.get("bar_visibility", {})
+        tracked_resources = tuple(n for n in STAT_NAMES if self._tracks_resource(n, vis_map))
         sig = (
             int(self.settings.get("monitor", 1)),
             abs_zones["left"],
             abs_zones["right"],
+            tracked_resources,
             skills_enabled,
             defer_skill_ready_glow,
             tuple((sid, roi, cd) for sid, roi, cd in active_slots),
@@ -511,6 +514,7 @@ class CaptureWorker:
             "abs_zones": abs_zones,
             "rel_zones": rel_zones,
             "scale": (sx, sy),
+            "tracked_resources": tracked_resources,
             "active_slots": active_slots,
             "skills_enabled": skills_enabled,
             "defer_skill_ready_glow": defer_skill_ready_glow,
@@ -1158,7 +1162,11 @@ class CaptureWorker:
                             checker.release(cuda_stream)
                             checker = None
 
-                        strip_boxes = [(n, calibrated_strips[n]) for n in STAT_NAMES if n in calibrated_strips]
+                        tracked = set(layout["tracked_resources"])
+                        strip_boxes = [
+                            (n, calibrated_strips[n]) for n in STAT_NAMES
+                            if n in calibrated_strips and n in tracked
+                        ]
                         ux0, uy0, _, _ = layout["union_box"]
                         sx_l, sy_l = layout["scale"]
                         if use_spatial_mem:
@@ -1461,13 +1469,15 @@ class CaptureWorker:
                             fh, fw = frame.shape[:2]
                             prev_region_count = len(regions)
                             found = _auto_skill_regions(frame, (left, top), (width, height))
-                            if (width, height) == REFERENCE_SIZE:
+                            if height > 0 and abs((width / height) - (REFERENCE_SIZE[0] / REFERENCE_SIZE[1])) <= 0.02:
                                 saved_regions = self.settings["skills"]["detect_regions"]
                                 for key, box in found.items():
                                     default = DEFAULT_SKILL_REGIONS[key]
-                                    # Keep the measured artwork box when the scan picks a nearby bevel.
-                                    if (saved_regions.get(key) == default
-                                            and all(abs(a - b) <= 10 for a, b in zip(box, default))):
+                                    saved = saved_regions.get(key)
+                                    # Keep the measured 16:9 artwork box when the scan picks a nearby bevel.
+                                    if (all(abs(a - b) <= 10 for a, b in zip(box, default))
+                                            and (saved is None
+                                                 or all(abs(a - b) <= 10 for a, b in zip(saved, default)))):
                                         found[key] = default.copy()
                             new_matches = {}
                             if identify and found:
@@ -1820,11 +1830,15 @@ class CaptureWorker:
                                 numbered_rows.add("mana")
                     if measured_pitch is not None:
                         hint_pitch_map[side] = measured_pitch
+                    visible_bands = [strips[v] for v in visible_stats if v in strips]
                     for n in tuple(strips):
-                        if n not in visible_stats and (n in LABEL_REQUIRED_RESOURCES or n not in label_names):
-                            strips.pop(n, None)
+                        if n not in visible_stats:
+                            ny0, ny1, _, _ = strips[n]
+                            overlaps_visible = any(ny0 < vy1 and ny1 > vy0 for vy0, vy1, _, _ in visible_bands)
+                            if overlaps_visible or n in LABEL_REQUIRED_RESOURCES or n not in label_names:
+                                strips.pop(n, None)
+                                glyph_boxes.pop(n, None)
                             readings.pop(n, None)
-                            glyph_boxes.pop(n, None)
                             numbered_rows.discard(n)
                     if side == "right":
                         for name in _conflicting_resource_rows(strips, labels, ry0):
@@ -1893,6 +1907,8 @@ class CaptureWorker:
                     now_cal = time.monotonic()
                     sx_l, sy_l = layout["scale"]
                     for n in strips:
+                        if n not in visible_stats:
+                            continue
                         last_strip_scan[n] = now_cal
                         pair = readings.get(n)
                         ok = self.stats[n].feed(pair, now_cal) if pair is not None else False
@@ -1970,6 +1986,8 @@ class CaptureWorker:
                             incomplete_sides = []
                             any_uncal_pair = False
                             for side in ("left", "right"):
+                                if not any(self._tracks_resource(n, vis_map) for n in SIDE_ORDER[side]):
+                                    continue
                                 working = [
                                     n for n in SIDE_ORDER[side]
                                     if n in calibrated_strips and self.stats[n].cur is not None
@@ -2419,10 +2437,15 @@ class CaptureWorker:
                                     and new_layout["scale"] == layout["scale"]
                                 )
                                 old_ux0, old_uy0, _, _ = layout["union_box"]
+                                prev_tracked = set(layout["tracked_resources"])
+                                new_tracked = set(new_layout["tracked_resources"])
                                 new_ux0, new_uy0, new_ux1, new_uy1 = new_layout["union_box"]
                                 layout = new_layout
                                 watchdog.reset(started)
                                 if zones_unchanged and calibrated_strips:
+                                    for newly_enabled in new_tracked - prev_tracked:
+                                        if self.stats[newly_enabled].cur is None:
+                                            calibrated_strips.pop(newly_enabled, None)
                                     dx, dy = old_ux0 - new_ux0, old_uy0 - new_uy0
                                     if dx or dy:
                                         max_w = max(1, new_ux1 - new_ux0)

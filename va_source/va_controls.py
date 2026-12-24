@@ -1217,6 +1217,7 @@ class SettingsControls:
             getattr(self, "_effect_add_buttons", None),
             getattr(self, "_skill_name_vars", None),
             getattr(self, "_skill_cd_vars", None),
+            getattr(self, "_skill_dynamic_cd_vars", None),
             getattr(self, "_skill_key_labels", None),
             getattr(self, "_skill_key_vars", None),
             getattr(self, "_exerted_counter_widgets", None),
@@ -2498,6 +2499,7 @@ class SettingsControls:
         self._skill_key_vars = {}
         self._skill_name_vars = {}
         self._skill_cd_vars = {}
+        self._skill_dynamic_cd_vars = {}
         self._skill_key_labels = {}
         for i, slot in enumerate(self.settings["skills"]["slots"]):
             sid = slot["id"]
@@ -2533,6 +2535,9 @@ class SettingsControls:
         for child in frame.winfo_children():
             child.destroy()
         self._skill_key_labels.clear()
+        if not hasattr(self, "_skill_dynamic_cd_vars"):
+            self._skill_dynamic_cd_vars = {}
+        self._skill_dynamic_cd_vars.clear()
 
         for slot in self.settings["skills"]["slots"]:
             sid = slot["id"]
@@ -2567,6 +2572,7 @@ class SettingsControls:
                      highlightthickness=1, highlightbackground=theme.line,
                      highlightcolor=theme.accent, font=("Segoe UI", 8), justify="center").pack(side="left")
             dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
+            self._skill_dynamic_cd_vars[sid] = dynamic
             switch = tk.Checkbutton(options, text="Dynamic CD", variable=dynamic, bg=theme.panel, fg=theme.text,
                                     font=("Segoe UI", 8), padx=0, pady=0, highlightthickness=0, bd=0,
                                     selectcolor=theme.panel_2, activebackground=theme.panel,
@@ -2871,9 +2877,10 @@ class SettingsControls:
             else:
                 applied = True
                 old_cd = float(slot.get("cooldown", 0.0) or 0.0)
-                if old_name and old_cd > 0:
+                old_dynamic = bool(slot.get("dynamic_cd", False))
+                if old_name and (old_cd > 0 or old_dynamic):
                     tag = slot.get("key") or slot.get("detect_id") or slot["id"]
-                    changed_with_cd.append((slot["id"], tag, old_name, name, old_cd))
+                    changed_with_cd.append((slot["id"], tag, old_name, name, old_cd, old_dynamic))
             if slot["id"] in self._skill_name_vars:
                 self._skill_name_vars[slot["id"]].set(name)
             else:
@@ -2899,9 +2906,16 @@ class SettingsControls:
             if float(slot.get("cooldown", 0.0) or 0.0) > 0:
                 slot["cooldown"] = 0.0
                 changed = True
+            if slot.get("dynamic_cd", False):
+                slot["dynamic_cd"] = False
+                changed = True
             cd_var = getattr(self, "_skill_cd_vars", {}).get(sid)
             if cd_var is not None and cd_var.get() != "":
                 cd_var.set("")
+            dyn_var = getattr(self, "_skill_dynamic_cd_vars", {}).get(sid)
+            if dyn_var is not None and dyn_var.get():
+                dyn_var.set(False)
+            getattr(self, "_skill_cooldown_states", {}).pop(sid, None)
         if changed:
             self._ui_dirty_counter += 1
             self._layout_version += 1
@@ -2955,8 +2969,10 @@ class SettingsControls:
         list_box = tk.Frame(body, bg=theme.panel_2, padx=10, pady=8,
                             highlightthickness=1, highlightbackground=theme.line)
         list_box.pack(fill="x", pady=(10, 12))
-        for _sid, tag, old_name, new_name, old_cd in changed:
-            cd_str = f"{old_cd:g}s"
+        for _sid, tag, old_name, new_name, old_cd, *rest in changed:
+            old_dynamic = bool(rest[0]) if rest else False
+            cd_str = (f"{old_cd:g}s · Dynamic" if old_cd > 0 and old_dynamic
+                      else (f"{old_cd:g}s" if old_cd > 0 else "Dynamic"))
             self._label(
                 list_box, f"{tag}:  {old_name}  →  {new_name}  ({cd_str})",
                 theme.accent_hi, 8, True, bg=theme.panel_2, wraplength=310, justify="left",
