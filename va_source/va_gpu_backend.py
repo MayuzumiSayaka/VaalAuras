@@ -454,16 +454,20 @@ def _torch_dist_is_rocm() -> bool | None:
 
 
 def rocm_setup_issue() -> str:
-    """Return a concise setup hint when ROCm AMD is selected without a ROCm PyTorch build."""
+    """Return a concise setup hint when ROCm AMD is selected without a working ROCm PyTorch runtime."""
     torch_mod = sys.modules.get("torch")
     if torch_mod is not None:
         if rocm_available():
             return ""
+        if is_rocm_torch():
+            if sys.platform == "win32" and directml_available():
+                return "ROCm/HIP GPU is unavailable (check AMD driver / GPU support) — will fall back to DirectML."
+            return "PyTorch ROCm/HIP GPU is unavailable — will fall back to CPU."
         if sys.platform == "win32":
             if directml_available():
                 return "PyTorch ROCm/HIP is not installed — will fall back to DirectML."
             return "PyTorch ROCm/HIP is not installed — will fall back to CPU."
-        return "PyTorch ROCm/HIP GPU is unavailable — will fall back to CPU."
+        return "PyTorch ROCm/HIP build is not installed — will fall back to CPU."
     is_rocm_pkg = _torch_dist_is_rocm()
     if is_rocm_pkg is True:
         return ""
@@ -944,7 +948,7 @@ def resolve_detection_backend(
                     dml_index=dml_target.dml_index,
                     gpu_name=dml_target.name,
                     gpu_key=dml_target.key,
-                    fallback_reason="PyTorch ROCm/HIP is unavailable on this system (recommended on Linux / WSL2); using DirectML.",
+                    fallback_reason="PyTorch ROCm/HIP is unavailable on this system; using DirectML.",
                 )
         return ResolvedDetectionBackend(
             requested_system=DETECTION_SYSTEM_ROCM,
@@ -954,7 +958,7 @@ def resolve_detection_backend(
             dml_index=selected.dml_index if selected else None,
             gpu_name=selected.name if selected else "CPU",
             gpu_key=selected.key if selected else "",
-            fallback_reason="PyTorch ROCm/HIP is unavailable on this system (recommended on Linux / WSL2); using CPU.",
+            fallback_reason="PyTorch ROCm/HIP is unavailable on this system; using CPU.",
         )
 
     # Requested DirectML
