@@ -306,7 +306,7 @@ STACK_BAR_HEIGHT_RANGE = (6, 48)
 DEFAULT_STACK_BAR = {"segments": 3, "width": 160, "height": 14, "color": "#58c4ff"}
 COMBAT_FADE_ALPHA_RANGE = (10, 95)
 COMBAT_FADE_LINGER_RANGE = (0.0, 15.0)
-DEFAULT_COMBAT_FADE = {"enabled": False, "idle_alpha": 45, "linger_seconds": 3.0}
+DEFAULT_COMBAT_FADE = {"enabled": True, "idle_alpha": 45, "linger_seconds": 3.0}
 DEBUFF_LAYOUT_RANGES = {
     "slot_count": (1, len(DEBUFF_SLOTS)), "icons_per_row": (1, len(DEBUFF_SLOTS)),
     "slot_size": (24, 96), "column_gap": (0, 32), "row_gap": (0, 32),
