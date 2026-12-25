@@ -23,7 +23,7 @@ EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "icons_per_row", "column_ga
                            "cd_text_x", "cd_text_y")
 _OPTIONAL_KEYS = frozenset((
     "show_flasks", "flasks", "sound_alerts", "detection_system", "gpu_device", "app_theme",
-    "layout_specific_config", "perf_monitor", "low_mana", "overlay_alpha", "hotkeys", "last_manual_update_check",
+    "layout_specific_config", "perf_monitor", "death_recap", "low_mana", "overlay_alpha", "hotkeys", "last_manual_update_check",
     "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
     "resource_globe_single", "resource_globe_top", "show_skill_change_alerts",
     *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS,
@@ -148,6 +148,8 @@ def select_layout_settings(current, incoming, sections):
         incoming["last_manual_update_check"] = current.get("last_manual_update_check", 0.0)
         if "perf_monitor" in current:
             incoming["perf_monitor"] = deepcopy(current["perf_monitor"])
+        if "death_recap" in current:
+            incoming["death_recap"] = deepcopy(current["death_recap"])
         return incoming
 
     settings = deepcopy(current)

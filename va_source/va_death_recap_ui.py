@@ -1,0 +1,1033 @@
+"""Themed Death Recap, synced 100 Hz telemetry timeline, visual replay scrubber, and build analytics viewer."""
+
+from __future__ import annotations
+
+import io
+import math
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from PIL import Image
+
+try:
+    from PIL import ImageTk
+except ImportError:
+    ImageTk = None
+
+from va_death_recap import (
+    DAMAGE_ELEMENTS,
+    ELEMENT_COLORS,
+    ELEMENT_LABELS,
+    REPLAY_HEIGHT,
+    REPLAY_WIDTH,
+    DeathRecapStore,
+    export_recap_gif,
+    export_recap_png,
+    interpolate_curve_at,
+    summarize_death_history,
+)
+from va_theme import get_app_theme
+
+
+_PLAYBACK_SPEEDS = ("0.25x", "0.5x", "1.0x")
+
+
+def _speed_factor(label: str) -> float:
+    try:
+        return max(0.1, float(str(label).rstrip("x")))
+    except ValueError:
+        return 1.0
+
+
+def _fmt_num(value) -> str:
+    if value is None:
+        return "—"
+    try:
+        return f"{int(value):,}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+class DeathRecapWindow:
+    """Interactive VaalAuras Death Recap & Replay Viewer window."""
+
+    def __init__(self, parent, store: DeathRecapStore, *, theme=None,
+                 style_title_bar=None, on_close=None, initial_id: str | None = None):
+        self.parent = parent
+        self.store = store
+        self.theme = theme or get_app_theme()
+        self._style_title_bar = style_title_bar
+        self._on_close = on_close
+
+        self._entries: list[dict] = []
+        self._filtered: list[dict] = []
+        self._selected_id: str | None = initial_id
+        self._selected_entry: dict | None = None
+        self._frames: list[tuple[float, bytes]] = []
+        self._frame_photos: dict[int, object] = {}
+        self._current_frame_idx: int = 0
+        self._playhead_t: float = 0.0
+        self._playing: bool = False
+        self._play_after_id: str | None = None
+        self._view_mode = "recap"  # "recap" | "analytics"
+        self._curve_bounds: tuple[float, float, int, int, int, int] | None = None
+        self._nameplate_photo = None
+        self._panel_photo = None
+        self._list_row_widgets: dict[str, tk.Frame] = {}
+
+        t = self.theme
+        self.win = tk.Toplevel(parent, bg=t.bg)
+        self.win.title("VaalAuras — Death Recap & Replay")
+        self.win.geometry("1180x780")
+        self.win.minsize(960, 640)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        if callable(self._style_title_bar):
+            try:
+                self._style_title_bar(self.win)
+            except Exception:
+                pass
+
+        self._filter_kind = tk.StringVar(master=self.win, value="All")
+        self._filter_char = tk.StringVar(master=self.win, value="All characters")
+        self._speed_var = tk.StringVar(master=self.win, value="0.5x")
+        self._status_var = tk.StringVar(master=self.win, value="")
+
+        self._build_layout()
+        self.win.bind("<space>", self._on_space_key)
+        self.win.bind("<Left>", lambda _e: self.step_frame(-1))
+        self.win.bind("<Right>", lambda _e: self.step_frame(1))
+        self.win.bind("<Escape>", lambda _e: self.close())
+
+        self.refresh(select_id=initial_id)
+
+    def exists(self) -> bool:
+        try:
+            return bool(self.win.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def lift(self) -> None:
+        if self.exists():
+            self.win.deiconify()
+            self.win.lift()
+            self.win.focus_force()
+
+    def close(self) -> None:
+        self._stop_playback()
+        self._frame_photos.clear()
+        self._nameplate_photo = None
+        self._panel_photo = None
+        try:
+            if self.win.winfo_exists():
+                self.win.destroy()
+        except tk.TclError:
+            pass
+        if callable(self._on_close):
+            self._on_close()
+
+    def _btn(self, parent, text: str, command, *, primary: bool = False, compact: bool = True):
+        t = self.theme
+        bg = t.primary if primary else t.panel_2
+        fg = t.primary_fg if primary else t.text
+        border = t.primary_border if primary else t.btn_border
+        hover = t.primary_hover if primary else t.btn_hover
+        btn = tk.Button(
+            parent, text=text, command=command,
+            bg=bg, fg=fg, activebackground=hover, activeforeground=fg,
+            relief="flat", bd=0, cursor="hand2",
+            highlightthickness=1, highlightbackground=border, highlightcolor=t.accent,
+            font=("Segoe UI", 8 if compact else 9, "bold"),
+            padx=9 if compact else 12, pady=4 if compact else 6,
+        )
+        btn.bind("<Enter>", lambda _e: btn.configure(bg=hover))
+        btn.bind("<Leave>", lambda _e: btn.configure(bg=bg))
+        return btn
+
+    def _build_layout(self) -> None:
+        t = self.theme
+        top = tk.Frame(self.win, bg=t.panel_2, padx=14, pady=9,
+                       highlightthickness=1, highlightbackground=t.panel_border)
+        top.pack(fill="x")
+
+        tk.Label(
+            top, text="Death Recap & Replay", bg=t.panel_2, fg=t.accent_hi,
+            font=(t.title_font, 13, "bold"),
+        ).pack(side="left")
+
+        mode_bar = tk.Frame(top, bg=t.panel_2)
+        mode_bar.pack(side="left", padx=(18, 0))
+        self._recap_mode_btn = self._btn(mode_bar, "Recap & Replay", lambda: self._set_view_mode("recap"), primary=True)
+        self._recap_mode_btn.pack(side="left", padx=(0, 6))
+        self._analytics_mode_btn = self._btn(mode_bar, "Build Analytics", lambda: self._set_view_mode("analytics"))
+        self._analytics_mode_btn.pack(side="left")
+
+        right_top = tk.Frame(top, bg=t.panel_2)
+        right_top.pack(side="right")
+        tk.Label(right_top, textvariable=self._status_var, bg=t.panel_2, fg=t.muted,
+                 font=("Segoe UI", 8)).pack(side="left", padx=(0, 10))
+        self._btn(right_top, "Refresh", lambda: self.refresh(select_id=self._selected_id)).pack(side="left")
+
+        main = tk.Frame(self.win, bg=t.bg)
+        main.pack(fill="both", expand=True, padx=10, pady=10)
+
+        # Left sidebar: filters + history list
+        sidebar = tk.Frame(main, bg=t.panel, width=285,
+                           highlightthickness=1, highlightbackground=t.panel_border)
+        sidebar.pack(side="left", fill="y", padx=(0, 10))
+        sidebar.pack_propagate(False)
+
+        filter_box = tk.Frame(sidebar, bg=t.panel, padx=10, pady=8)
+        filter_box.pack(fill="x")
+        row1 = tk.Frame(filter_box, bg=t.panel)
+        row1.pack(fill="x", pady=(0, 5))
+        tk.Label(row1, text="Show", bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
+        kind_cb = ttk.Combobox(
+            row1, textvariable=self._filter_kind, values=("All", "Deaths", "Near-Deaths"),
+            state="readonly", width=13, style="Vaal.TCombobox",
+        )
+        kind_cb.pack(side="right")
+        kind_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_filters())
+
+        row2 = tk.Frame(filter_box, bg=t.panel)
+        row2.pack(fill="x")
+        tk.Label(row2, text="Character", bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
+        self._char_cb = ttk.Combobox(
+            row2, textvariable=self._filter_char, values=("All characters",),
+            state="readonly", width=15, style="Vaal.TCombobox",
+        )
+        self._char_cb.pack(side="right")
+        self._char_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_filters())
+
+        tk.Frame(sidebar, bg=t.line, height=1).pack(fill="x")
+
+        list_wrap = tk.Frame(sidebar, bg=t.panel)
+        list_wrap.pack(fill="both", expand=True)
+        self._list_canvas = tk.Canvas(list_wrap, bg=t.panel, highlightthickness=0, bd=0)
+        list_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=self._list_canvas.yview)
+        self._list_canvas.configure(yscrollcommand=list_scroll.set)
+        list_scroll.pack(side="right", fill="y")
+        self._list_canvas.pack(side="left", fill="both", expand=True)
+        self._list_inner = tk.Frame(self._list_canvas, bg=t.panel)
+        self._list_win_id = self._list_canvas.create_window((0, 0), window=self._list_inner, anchor="nw")
+        self._list_inner.bind("<Configure>", lambda _e: self._list_canvas.configure(
+            scrollregion=self._list_canvas.bbox("all")
+        ))
+        self._list_canvas.bind("<Configure>", lambda e: self._list_canvas.itemconfigure(
+            self._list_win_id, width=e.width
+        ))
+
+        side_foot = tk.Frame(sidebar, bg=t.panel_2, padx=10, pady=7,
+                             highlightthickness=1, highlightbackground=t.line)
+        side_foot.pack(fill="x")
+        self._delete_btn = self._btn(side_foot, "Delete", self._delete_selected)
+        self._delete_btn.pack(side="left")
+        self._btn(side_foot, "Clear all", self._clear_all).pack(side="right")
+
+        # Right content container: switches between Recap stage and Analytics stage
+        self._stage_wrap = tk.Frame(main, bg=t.bg)
+        self._stage_wrap.pack(side="left", fill="both", expand=True)
+
+        self._recap_stage = tk.Frame(self._stage_wrap, bg=t.bg)
+        self._analytics_stage = tk.Frame(self._stage_wrap, bg=t.panel,
+                                         highlightthickness=1, highlightbackground=t.panel_border)
+        self._build_recap_stage(self._recap_stage)
+        self._build_analytics_stage(self._analytics_stage)
+        self._recap_stage.pack(fill="both", expand=True)
+
+    def _build_recap_stage(self, parent) -> None:
+        t = self.theme
+
+        # Header summary bar
+        self._detail_head = tk.Frame(parent, bg=t.panel, padx=12, pady=8,
+                                     highlightthickness=1, highlightbackground=t.panel_border)
+        self._detail_head.pack(fill="x", pady=(0, 8))
+        self._head_title = tk.Label(
+            self._detail_head, text="No death recaps recorded yet",
+            bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 11, "bold"), anchor="w",
+        )
+        self._head_title.pack(side="left")
+        self._head_badges = tk.Label(
+            self._detail_head, text="", bg=t.panel, fg=t.muted, font=("Segoe UI", 9), anchor="e",
+        )
+        self._head_badges.pack(side="right")
+
+        # Middle row: Replay video + controls on left, Enemy Nameplate & PoE2 Summary on right
+        mid = tk.Frame(parent, bg=t.bg)
+        mid.pack(fill="x", pady=(0, 8))
+
+        video_card = tk.Frame(mid, bg=t.panel, padx=8, pady=8,
+                              highlightthickness=1, highlightbackground=t.panel_border)
+        video_card.pack(side="left", fill="y", padx=(0, 8))
+
+        self._video_canvas = tk.Canvas(
+            video_card, width=544, height=306, bg="#09080c",
+            highlightthickness=1, highlightbackground=t.line, bd=0,
+        )
+        self._video_canvas.pack()
+
+        ctrl = tk.Frame(video_card, bg=t.panel, pady=6)
+        ctrl.pack(fill="x")
+        self._play_btn = self._btn(ctrl, "▶ Play", self.toggle_play, primary=True)
+        self._play_btn.pack(side="left", padx=(0, 4))
+        self._btn(ctrl, "◀ -1f", lambda: self.step_frame(-1)).pack(side="left", padx=2)
+        self._btn(ctrl, "+1f ▶", lambda: self.step_frame(1)).pack(side="left", padx=2)
+        self._btn(ctrl, "Fatal hit", self._jump_fatal).pack(side="left", padx=(6, 4))
+
+        speed_cb = ttk.Combobox(
+            ctrl, textvariable=self._speed_var, values=_PLAYBACK_SPEEDS,
+            state="readonly", width=5, style="Vaal.TCombobox",
+        )
+        speed_cb.pack(side="left", padx=4)
+
+        self._btn(ctrl, "Export PNG", self._export_png).pack(side="right", padx=(4, 0))
+        self._btn(ctrl, "Export GIF", self._export_gif).pack(side="right")
+
+        self._frame_readout = tk.Label(
+            video_card, text="", bg=t.panel, fg=t.muted, font=("Segoe UI", 8), anchor="w",
+        )
+        self._frame_readout.pack(fill="x")
+
+        # Right side of middle row: PoE2 Death Summary damage breakdown + Nameplate
+        poe_card = tk.Frame(mid, bg=t.panel, padx=10, pady=8,
+                            highlightthickness=1, highlightbackground=t.panel_border)
+        poe_card.pack(side="left", fill="both", expand=True)
+
+        poe_top = tk.Frame(poe_card, bg=t.panel)
+        poe_top.pack(fill="x")
+        tk.Label(poe_top, text="Damage Breakdown", bg=t.panel, fg=t.accent_hi,
+                 font=("Segoe UI", 9, "bold")).pack(side="left")
+        self._view_panel_btn = self._btn(poe_top, "PoE2 Snapshot", self._open_panel_snapshot)
+        self._view_panel_btn.pack(side="right")
+        self._view_panel_btn.configure(state="disabled")
+
+        self._poe_meta = tk.Label(
+            poe_card, text="", bg=t.panel, fg=t.muted, font=("Segoe UI", 8),
+            anchor="w", justify="left", wraplength=270,
+        )
+        self._poe_meta.pack(fill="x", pady=(3, 6))
+
+        self._damage_bars_canvas = tk.Canvas(
+            poe_card, height=138, bg=t.panel, highlightthickness=0, bd=0,
+        )
+        self._damage_bars_canvas.pack(fill="x")
+
+        self._attackers_lbl = tk.Label(
+            poe_card, text="", bg=t.panel, fg=t.text, font=("Segoe UI", 8),
+            anchor="w", justify="left", wraplength=270,
+        )
+        self._attackers_lbl.pack(fill="x", pady=(4, 4))
+
+        self._nameplate_lbl = tk.Label(poe_card, bg=t.panel, bd=0)
+        self._nameplate_lbl.pack(fill="x", pady=(4, 0))
+
+        # Interactive 100 Hz Resource Timeline Graph
+        graph_card = tk.Frame(parent, bg=t.panel, padx=10, pady=6,
+                              highlightthickness=1, highlightbackground=t.panel_border)
+        graph_card.pack(fill="x", pady=(0, 8))
+
+        g_head = tk.Frame(graph_card, bg=t.panel)
+        g_head.pack(fill="x")
+        tk.Label(
+            g_head, text="100 Hz Resource Timeline (click or drag to scrub replay)",
+            bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold"),
+        ).pack(side="left")
+        tk.Label(
+            g_head, text="■ Life   ■ ES   ■ Ward   ■ Mana   ▼ Hit   ◆ Debuff",
+            bg=t.panel, fg=t.muted, font=("Segoe UI", 8),
+        ).pack(side="right")
+
+        self._timeline_canvas = tk.Canvas(
+            graph_card, height=122, bg="#0d0c12",
+            highlightthickness=1, highlightbackground=t.line, bd=0, cursor="sb_h_double_arrow",
+        )
+        self._timeline_canvas.pack(fill="x", pady=(4, 0))
+        self._timeline_canvas.bind("<Button-1>", self._on_timeline_scrub)
+        self._timeline_canvas.bind("<B1-Motion>", self._on_timeline_scrub)
+        self._timeline_canvas.bind("<Configure>", lambda _e: self._draw_timeline())
+
+        # Bottom 2-column detail panels: Hits & Debuffs | Defense Audit
+        bottom = tk.Frame(parent, bg=t.bg)
+        bottom.pack(fill="both", expand=True)
+
+        hits_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
+                             highlightthickness=1, highlightbackground=t.panel_border)
+        hits_card.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        tk.Label(hits_card, text="Hits & Active Debuffs", bg=t.panel, fg=t.accent_hi,
+                 font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        self._hits_text = tk.Text(
+            hits_card, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
+            font=("Segoe UI", 8), wrap="word", height=7, padx=8, pady=6,
+            highlightthickness=1, highlightbackground=t.line,
+        )
+        self._hits_text.pack(fill="both", expand=True, pady=(5, 0))
+        self._hits_text.configure(state="disabled")
+
+        audit_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
+                              highlightthickness=1, highlightbackground=t.panel_border)
+        audit_card.pack(side="left", fill="both", expand=True)
+        tk.Label(audit_card, text="Defense Audit (Buffs · Flasks · Charms · Skills)",
+                 bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+        self._audit_text = tk.Text(
+            audit_card, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
+            font=("Segoe UI", 8), wrap="word", height=7, padx=8, pady=6,
+            highlightthickness=1, highlightbackground=t.line,
+        )
+        self._audit_text.pack(fill="both", expand=True, pady=(5, 0))
+        self._audit_text.configure(state="disabled")
+
+    def _build_analytics_stage(self, parent) -> None:
+        t = self.theme
+        wrap = tk.Frame(parent, bg=t.panel, padx=16, pady=14)
+        wrap.pack(fill="both", expand=True)
+        self._analytics_head = tk.Label(
+            wrap, text="Build Weakness Analytics", bg=t.panel, fg=t.accent_hi,
+            font=(t.title_font, 12, "bold"), anchor="w",
+        )
+        self._analytics_head.pack(fill="x", pady=(0, 8))
+        self._analytics_canvas = tk.Canvas(
+            wrap, height=175, bg=t.panel_2, highlightthickness=1, highlightbackground=t.line, bd=0,
+        )
+        self._analytics_canvas.pack(fill="x", pady=(0, 10))
+        self._analytics_canvas.bind("<Configure>", lambda _e: self._render_analytics())
+        self._analytics_text = tk.Text(
+            wrap, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
+            font=("Segoe UI", 9), wrap="word", padx=12, pady=10,
+            highlightthickness=1, highlightbackground=t.line,
+        )
+        self._analytics_text.pack(fill="both", expand=True)
+        self._analytics_text.configure(state="disabled")
+
+    def _set_view_mode(self, mode: str) -> None:
+        self._view_mode = mode
+        if mode == "analytics":
+            self._stop_playback()
+            self._recap_stage.pack_forget()
+            self._analytics_stage.pack(fill="both", expand=True)
+            self._render_analytics()
+        else:
+            self._analytics_stage.pack_forget()
+            self._recap_stage.pack(fill="both", expand=True)
+
+    def refresh(self, *, select_id: str | None = None) -> None:
+        self._entries = self.store.list_entries()
+        chars = sorted({e.get("character", "") for e in self._entries if e.get("character")})
+        self._char_cb.configure(values=("All characters", *chars))
+        if self._filter_char.get() not in ("All characters", *chars):
+            self._filter_char.set("All characters")
+        self._apply_filters(prefer_id=select_id)
+        if self._view_mode == "analytics":
+            self._render_analytics()
+
+    def _apply_filters(self, *, prefer_id: str | None = None) -> None:
+        kind_filter = self._filter_kind.get()
+        char_filter = self._filter_char.get()
+        filtered = []
+        for e in self._entries:
+            k = e.get("kind", "death")
+            if kind_filter == "Deaths" and k != "death":
+                continue
+            if kind_filter == "Near-Deaths" and k != "near_death":
+                continue
+            if char_filter != "All characters" and (e.get("character") or "") != char_filter:
+                continue
+            filtered.append(e)
+        self._filtered = filtered
+        self._status_var.set(f"{len(filtered)} saved")
+        self._rebuild_sidebar_list()
+
+        target_id = prefer_id or self._selected_id
+        if target_id and any(e["id"] == target_id for e in self._filtered):
+            self.select_entry(target_id)
+        elif self._filtered:
+            self.select_entry(self._filtered[0]["id"])
+        else:
+            self.select_entry(None)
+        if self._view_mode == "analytics":
+            self._render_analytics()
+
+    def _rebuild_sidebar_list(self) -> None:
+        t = self.theme
+        for child in self._list_inner.winfo_children():
+            child.destroy()
+        self._list_row_widgets.clear()
+        if not self._filtered:
+            tk.Label(
+                self._list_inner,
+                text="No recaps match this filter.\nDie (or survive a big hit) while live tracking is running to record automatically.",
+                bg=t.panel, fg=t.muted, font=("Segoe UI", 8), wraplength=245, justify="left",
+                padx=12, pady=14,
+            ).pack(anchor="w")
+            return
+
+        for entry in self._filtered:
+            rid = entry["id"]
+            is_near = entry.get("kind") == "near_death"
+            card = tk.Frame(
+                self._list_inner, bg=t.panel_2, padx=8, pady=6, cursor="hand2",
+                highlightthickness=1, highlightbackground=t.line,
+            )
+            card.pack(fill="x", padx=6, pady=(6, 0))
+            self._list_row_widgets[rid] = card
+
+            top_line = tk.Frame(card, bg=t.panel_2)
+            top_line.pack(fill="x")
+            tag = "NEAR" if is_near else "DEATH"
+            tag_fg = t.accent_hi if is_near else t.red
+            area = entry.get("area_name") or "Unknown area"
+            lvl = f" Lv{entry['area_level']}" if entry.get("area_level") else ""
+            lbl1 = tk.Label(
+                top_line, text=f"[{tag}] {area}{lvl}", bg=t.panel_2, fg=tag_fg,
+                font=("Segoe UI", 8, "bold"), anchor="w",
+            )
+            lbl1.pack(side="left", fill="x", expand=True)
+
+            poe = entry.get("poe_summary")
+            if isinstance(poe, dict) and poe.get("total_damage") is not None:
+                sub = f"{_fmt_num(poe['total_damage'])} dmg · {poe.get('hits_taken') or '?'} hits"
+            else:
+                sub = f"{entry.get('pattern', 'Death')} · -{_fmt_num(entry.get('total_ehp_lost'))} EHP"
+            char = entry.get("character")
+            if char:
+                sub = f"{char} · {sub}"
+            lbl2 = tk.Label(card, text=sub, bg=t.panel_2, fg=t.text, font=("Segoe UI", 8), anchor="w")
+            lbl2.pack(fill="x")
+
+            meta_bits = [entry.get("logged_at", "")[-8:]]
+            if entry.get("has_replay"):
+                meta_bits.append(f"▶ {entry.get('replay_frame_count', 0)}f")
+            if isinstance(poe, dict) and poe.get("elements"):
+                meta_bits.append("PoE2 OCR")
+            lbl3 = tk.Label(
+                card, text="  ·  ".join(b for b in meta_bits if b),
+                bg=t.panel_2, fg=t.muted, font=("Segoe UI", 7), anchor="w",
+            )
+            lbl3.pack(fill="x")
+
+            for w in (card, top_line, lbl1, lbl2, lbl3):
+                w.bind("<Button-1>", lambda _e, target=rid: self.select_entry(target))
+
+    def _highlight_selected_row(self) -> None:
+        t = self.theme
+        for rid, card in self._list_row_widgets.items():
+            active = rid == self._selected_id
+            card.configure(highlightbackground=t.accent if active else t.line)
+
+    def select_entry(self, recap_id: str | None) -> None:
+        self._stop_playback()
+        self._selected_id = recap_id
+        self._selected_entry = self.store.get_entry(recap_id) if recap_id else None
+        self._frame_photos.clear()
+        self._frames = self.store.load_replay(recap_id) if recap_id else []
+        self._highlight_selected_row()
+
+        entry = self._selected_entry
+        if entry is None:
+            self._head_title.configure(text="No death recap selected")
+            self._head_badges.configure(text="")
+            self._video_canvas.delete("all")
+            self._video_canvas.create_text(
+                272, 153, text="No replay loaded", fill=self.theme.muted, font=("Segoe UI", 10),
+            )
+            self._frame_readout.configure(text="")
+            self._poe_meta.configure(text="")
+            self._damage_bars_canvas.delete("all")
+            self._attackers_lbl.configure(text="")
+            self._nameplate_lbl.configure(image="", text="")
+            self._view_panel_btn.configure(state="disabled")
+            self._timeline_canvas.delete("all")
+            self._set_text(self._hits_text, "")
+            self._set_text(self._audit_text, "")
+            return
+
+        kind_lbl = "Near-Death" if entry.get("kind") == "near_death" else "Death"
+        char = entry.get("character") or "Character"
+        area = entry.get("area_name") or "Unknown Area"
+        lvl = f" (Lv {entry['area_level']})" if entry.get("area_level") else ""
+        self._head_title.configure(text=f"{kind_lbl}: {char} — {area}{lvl}")
+
+        badges = [entry.get("pattern") or "Unknown"]
+        if entry.get("zone_seconds") is not None:
+            badges.append(f"Zone time {entry['zone_seconds']:.0f}s")
+        if entry.get("logged_at"):
+            badges.append(entry["logged_at"])
+        self._head_badges.configure(text="  ·  ".join(badges))
+
+        # Jump initially to the fatal hit frame (or last frame).
+        if self._frames:
+            target_t = float(entry.get("fatal_t_rel", 0.0))
+            self._current_frame_idx = min(
+                range(len(self._frames)), key=lambda i: abs(self._frames[i][0] - target_t),
+            )
+            self._playhead_t = self._frames[self._current_frame_idx][0]
+        else:
+            self._current_frame_idx = 0
+            self._playhead_t = float(entry.get("fatal_t_rel", 0.0))
+
+        self._render_video_frame()
+        self._render_poe_damage_card()
+        self._render_nameplate()
+        self._draw_timeline()
+        self._render_hits_and_audit()
+
+    def _set_text(self, widget: tk.Text, content: str) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        widget.insert("1.0", content)
+        widget.configure(state="disabled")
+
+    def _render_video_frame(self) -> None:
+        c = self._video_canvas
+        c.delete("all")
+        cw, ch = 544, 306
+        if not self._frames or ImageTk is None:
+            c.create_text(
+                cw // 2, ch // 2,
+                text="Visual replay not recorded for this entry.\nEnable 'Record visual replay' in Setup → Death Recap.",
+                fill=self.theme.muted, font=("Segoe UI", 9), justify="center",
+            )
+            self._frame_readout.configure(text="No replay frames")
+            return
+
+        idx = max(0, min(len(self._frames) - 1, self._current_frame_idx))
+        self._current_frame_idx = idx
+        t_rel, jpeg = self._frames[idx]
+        self._playhead_t = t_rel
+
+        photo = self._frame_photos.get(idx)
+        if photo is None:
+            img = Image.open(io.BytesIO(jpeg)).convert("RGB").resize((cw, ch), Image.Resampling.BILINEAR)
+            photo = ImageTk.PhotoImage(img, master=self.win)
+            self._frame_photos[idx] = photo
+            if len(self._frame_photos) > 90:
+                oldest = next(iter(self._frame_photos))
+                if oldest != idx:
+                    self._frame_photos.pop(oldest, None)
+
+        c.create_image(0, 0, image=photo, anchor="nw")
+        stamp = "FATAL" if abs(t_rel) < 0.05 and self._selected_entry.get("kind") == "death" else f"{t_rel:+.2f}s"
+        pill_bg = "#961e1e" if abs(t_rel) < 0.15 else "#14121a"
+        c.create_rectangle(8, 8, 90, 30, fill=pill_bg, outline=self.theme.accent)
+        c.create_text(49, 19, text=stamp, fill="#faf3e8", font=("Segoe UI", 9, "bold"))
+
+        point = interpolate_curve_at(self._selected_entry.get("curve", ()), t_rel)
+        if point:
+            parts = [f"Frame {idx + 1}/{len(self._frames)} ({t_rel:+.2f}s)"]
+            if point.get("life") is not None:
+                parts.append(f"Life {point['life']}/{point.get('max_life') or '?'}")
+            if point.get("shield") is not None and point.get("max_shield"):
+                parts.append(f"ES {point['shield']}/{point['max_shield']}")
+            if point.get("mana") is not None and point.get("max_mana"):
+                parts.append(f"Mana {point['mana']}/{point['max_mana']}")
+            self._frame_readout.configure(text="  ·  ".join(parts))
+        else:
+            self._frame_readout.configure(text=f"Frame {idx + 1}/{len(self._frames)} ({t_rel:+.2f}s)")
+
+    def _render_poe_damage_card(self) -> None:
+        entry = self._selected_entry
+        t = self.theme
+        c = self._damage_bars_canvas
+        c.delete("all")
+        self._view_panel_btn.configure(state="normal" if entry.get("has_panel") else "disabled")
+        poe = entry.get("poe_summary")
+        if not isinstance(poe, dict) or not poe.get("elements"):
+            inferred = [ELEMENT_LABELS[e] for e in entry.get("inferred_elements", ()) if e in ELEMENT_LABELS]
+            hint = "Click PoE2's stats icon beside Resurrect to auto-attach exact server damage & mitigation."
+            if inferred:
+                hint = f"Inferred from debuffs: {', '.join(inferred)}\n{hint}"
+            self._poe_meta.configure(text=hint)
+            self._attackers_lbl.configure(text="")
+            return
+
+        total = poe.get("total_damage")
+        win_s = poe.get("window_seconds")
+        hits = poe.get("hits_taken")
+        meta = []
+        if total is not None:
+            meta.append(f"Taken {_fmt_num(total)} dmg")
+        if win_s is not None:
+            meta.append(f"in {win_s:g}s")
+        if hits is not None:
+            meta.append(f"· {hits} hits")
+        self._poe_meta.configure(text=" ".join(meta))
+
+        elems = poe.get("elements") or {}
+        mits = poe.get("mitigation_pct") or {}
+        max_val = max((int(elems.get(e, 0) or 0) for e in DAMAGE_ELEMENTS), default=1) or 1
+        bar_w = max(160, c.winfo_width() - 12)
+        for idx, elem in enumerate(DAMAGE_ELEMENTS):
+            y = 4 + idx * 26
+            amt = int(elems.get(elem, 0) or 0)
+            mit = mits.get(elem)
+            mit_str = f" ({mit}% mit)" if mit is not None and amt > 0 else ""
+            c.create_text(
+                2, y, text=f"{ELEMENT_LABELS[elem]}: {_fmt_num(amt)}{mit_str}",
+                fill=t.text if amt > 0 else t.muted, font=("Segoe UI", 8, "bold" if amt > 0 else "normal"),
+                anchor="nw",
+            )
+            by = y + 14
+            c.create_rectangle(2, by, bar_w, by + 7, fill=t.panel_2, outline=t.line)
+            if amt > 0:
+                fill_w = max(3, int((bar_w - 4) * amt / max_val))
+                c.create_rectangle(3, by + 1, 3 + fill_w, by + 6, fill=ELEMENT_COLORS[elem], outline="")
+                if mit is not None and mit > 0:
+                    est_total = min(bar_w - 4, int(fill_w / max(0.05, 1.0 - mit / 100.0)))
+                    if est_total > fill_w + 1:
+                        c.create_rectangle(
+                            3 + fill_w, by + 1, 3 + est_total, by + 6,
+                            fill=t.muted, stipple="gray50", outline="",
+                        )
+
+        attackers = poe.get("attackers") or ()
+        if attackers:
+            lines = [f"Attacker: {a['name']} ({_fmt_num(a.get('total'))})" for a in attackers[:3]]
+            self._attackers_lbl.configure(text="\n".join(lines))
+        else:
+            self._attackers_lbl.configure(text="Tip: Hover an Attackers slice in PoE2 to also record monster name.")
+
+    def _render_nameplate(self) -> None:
+        self._nameplate_photo = None
+        if not self._selected_entry or not self._selected_entry.get("has_nameplate") or ImageTk is None:
+            self._nameplate_lbl.configure(image="", text="")
+            return
+        raw = self.store.load_nameplate(self._selected_entry["id"])
+        if not raw:
+            self._nameplate_lbl.configure(image="", text="")
+            return
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        img.thumbnail((270, 62), Image.Resampling.LANCZOS)
+        self._nameplate_photo = ImageTk.PhotoImage(img, master=self.win)
+        self._nameplate_lbl.configure(image=self._nameplate_photo, text="")
+
+    def _open_panel_snapshot(self) -> None:
+        if not self._selected_entry or ImageTk is None:
+            return
+        raw = self.store.load_panel(self._selected_entry["id"])
+        if not raw:
+            return
+        top = tk.Toplevel(self.win, bg=self.theme.bg)
+        top.title("Captured PoE2 Death Summary")
+        img = Image.open(io.BytesIO(raw)).convert("RGB")
+        photo = ImageTk.PhotoImage(img, master=top)
+        lbl = tk.Label(top, image=photo, bg=self.theme.bg)
+        lbl.image = photo
+        lbl.pack(padx=8, pady=8)
+
+    def _draw_timeline(self) -> None:
+        c = self._timeline_canvas
+        c.delete("all")
+        entry = self._selected_entry
+        if not entry:
+            return
+        curve = entry.get("curve") or []
+        w = max(200, c.winfo_width())
+        h = max(80, c.winfo_height())
+        pad_l, pad_r, pad_t, pad_b = 42, 14, 14, 22
+        plot_w = max(1, w - pad_l - pad_r)
+        plot_h = max(1, h - pad_t - pad_b)
+
+        t_min = min((p["t"] for p in curve), default=-5.0)
+        if self._frames:
+            t_min = min(t_min, self._frames[0][0])
+        t_max = max((p["t"] for p in curve), default=0.0)
+        if self._frames:
+            t_max = max(t_max, self._frames[-1][0])
+        if t_max - t_min < 0.5:
+            t_min = t_max - 1.0
+        self._curve_bounds = (t_min, t_max, pad_l, pad_t, plot_w, plot_h)
+
+        def x_of(t_val: float) -> float:
+            return pad_l + (t_val - t_min) / (t_max - t_min) * plot_w
+
+        # Grid lines
+        for frac in (0.0, 0.5, 1.0):
+            yy = pad_t + plot_h * (1.0 - frac)
+            c.create_line(pad_l, yy, pad_l + plot_w, yy, fill="#22202a")
+            c.create_text(pad_l - 6, yy, text=f"{int(frac * 100)}%", fill=self.theme.muted,
+                          font=("Segoe UI", 7), anchor="e")
+
+        # Time ticks
+        for step in range(6):
+            tv = t_min + (t_max - t_min) * (step / 5.0)
+            xx = x_of(tv)
+            c.create_line(xx, pad_t, xx, pad_t + plot_h, fill="#1a1822")
+            c.create_text(xx, h - 8, text=f"{tv:.1f}s", fill=self.theme.muted, font=("Segoe UI", 7))
+
+        # Plot normalized resource curves (% of each resource's max so Life/ES/Mana all read clearly).
+        series = (
+            ("mana", "max_mana", "#2e80ee", 1.5),
+            ("ward", "max_ward", "#74a9ff", 1.5),
+            ("shield", "max_shield", "#5ce1ff", 2.0),
+            ("life", "max_life", "#ff2a22", 2.4),
+        )
+        for cur_k, max_k, color, width in series:
+            pts = []
+            for p in curve:
+                cur, mx = p.get(cur_k), p.get(max_k)
+                if cur is not None and mx and mx > 0:
+                    frac = max(0.0, min(1.0, cur / mx))
+                    pts.extend((x_of(p["t"]), pad_t + plot_h * (1.0 - frac)))
+            if len(pts) >= 4:
+                c.create_line(*pts, fill=color, width=width)
+
+        # Plot damage chunk markers
+        for chunk in entry.get("chunks", ()):
+            xx = x_of(chunk["t_rel"])
+            c.create_line(xx, pad_t, xx, pad_t + plot_h, fill="#6e2424", dash=(2, 2))
+            c.create_polygon(xx - 4, pad_t, xx + 4, pad_t, xx, pad_t + 7, fill="#ff5544", outline="")
+
+        # Plot debuff gained markers
+        for ev in entry.get("events", ()):
+            if ev.get("kind") == "debuff_gained":
+                xx = x_of(ev["t_rel"])
+                c.create_polygon(xx, pad_t + plot_h - 8, xx + 4, pad_t + plot_h - 4,
+                                 xx, pad_t + plot_h, xx - 4, pad_t + plot_h - 4,
+                                 fill="#e59a3c", outline="")
+
+        # Playhead cursor
+        px = x_of(max(t_min, min(t_max, self._playhead_t)))
+        c.create_line(px, pad_t - 4, px, pad_t + plot_h + 2, fill=self.theme.accent_hi, width=2)
+
+    def _on_timeline_scrub(self, event) -> None:
+        if not self._curve_bounds:
+            return
+        self._stop_playback()
+        t_min, t_max, pad_l, _pad_t, plot_w, _plot_h = self._curve_bounds
+        frac = max(0.0, min(1.0, (event.x - pad_l) / plot_w))
+        target_t = t_min + frac * (t_max - t_min)
+        self._playhead_t = target_t
+        if self._frames:
+            self._current_frame_idx = min(
+                range(len(self._frames)), key=lambda i: abs(self._frames[i][0] - target_t),
+            )
+        self._render_video_frame()
+        self._draw_timeline()
+
+    def _render_hits_and_audit(self) -> None:
+        entry = self._selected_entry
+        if not entry:
+            return
+        hit_lines = []
+        chunks = entry.get("chunks") or []
+        if chunks:
+            hit_lines.append("Significant EHP drops:")
+            for ch in sorted(chunks, key=lambda item: item["t_rel"], reverse=True)[:10]:
+                parts = []
+                if ch.get("shield_delta"):
+                    parts.append(f"{ch['shield_delta']} ES")
+                if ch.get("ward_delta"):
+                    parts.append(f"{ch['ward_delta']} Ward")
+                if ch.get("life_delta"):
+                    parts.append(f"{ch['life_delta']} Life")
+                detail = ", ".join(parts) or f"{ch['ehp_delta']} EHP"
+                deb = f"  [{', '.join(ch['debuffs'])}]" if ch.get("debuffs") else ""
+                hit_lines.append(f"  {ch['t_rel']:+.2f}s   {detail}  (-{ch['ehp_pct']:.1f}% EHP){deb}")
+        else:
+            hit_lines.append("No large discrete EHP drops captured in telemetry.")
+
+        debuffs = entry.get("debuffs") or []
+        if debuffs:
+            hit_lines.append("\nDebuffs active / applied:")
+            for d in debuffs:
+                mags = []
+                if d.get("magnitude_flat") is not None:
+                    mags.append(f"{d['magnitude_flat']} stacks")
+                if d.get("magnitude_percent") is not None:
+                    mags.append(f"{d['magnitude_percent']}%")
+                mag_s = f" ({', '.join(mags)})" if mags else ""
+                dts = f" [{', '.join(d['damage_types'])}]" if d.get("damage_types") else ""
+                hit_lines.append(f"  • {d['name']}{mag_s}{dts}")
+        self._set_text(self._hits_text, "\n".join(hit_lines))
+
+        audit = entry.get("defense_audit") or {}
+        audit_lines = []
+        if audit.get("es_broke_at") is not None:
+            audit_lines.append(f"• Energy Shield broke at {audit['es_broke_at']:+.2f}s")
+        if audit.get("mana_emptied_at") is not None:
+            audit_lines.append(f"• Mana emptied at {audit['mana_emptied_at']:+.2f}s")
+        for b in audit.get("expired_buffs", ()):
+            audit_lines.append(f"• Buff expired: {b['name']} ({b['t_rel']:+.1f}s before end)")
+        for note in audit.get("flask_notes", ()):
+            audit_lines.append(f"• {note}")
+        for note in audit.get("charm_notes", ()):
+            audit_lines.append(f"• {note}")
+        for note in audit.get("skill_notes", ())[:6]:
+            audit_lines.append(f"• Skill — {note}")
+        if audit.get("active_buffs"):
+            audit_lines.append(f"\nActive buffs ({len(audit['active_buffs'])}): {', '.join(audit['active_buffs'][:12])}")
+        if not audit_lines:
+            audit_lines.append("No defensive state notes captured.")
+        self._set_text(self._audit_text, "\n".join(audit_lines))
+
+    def _render_analytics(self) -> None:
+        t = self.theme
+        kind_map = {"All": "all", "Deaths": "death", "Near-Deaths": "near_death"}
+        summary = summarize_death_history(
+            self._entries,
+            character=self._filter_char.get(),
+            kind=kind_map.get(self._filter_kind.get(), "death"),
+        )
+        self._analytics_head.configure(
+            text=f"Build Weakness Analytics — {summary['total_entries']} entries "
+                 f"({summary['scraped_count']} with PoE2 Death Summary)"
+        )
+        c = self._analytics_canvas
+        c.delete("all")
+        cw = max(360, c.winfo_width())
+        c.create_text(14, 12, text="Cumulative Damage Taken by Element (from scraped PoE2 Death Summaries)",
+                      fill=t.accent_hi, font=("Segoe UI", 9, "bold"), anchor="nw")
+        shares = summary["element_shares"]
+        max_total = max((shares[e]["total"] for e in DAMAGE_ELEMENTS), default=1) or 1
+        bar_w = max(180, cw - 240)
+        for idx, elem in enumerate(DAMAGE_ELEMENTS):
+            info = shares[elem]
+            y = 38 + idx * 26
+            c.create_text(14, y + 2, text=ELEMENT_LABELS[elem], fill=t.text, font=("Segoe UI", 9, "bold"), anchor="nw")
+            c.create_rectangle(95, y + 3, 95 + bar_w, y + 17, fill=t.bg, outline=t.line)
+            if info["total"] > 0:
+                fw = max(4, int(bar_w * info["total"] / max_total))
+                c.create_rectangle(96, y + 4, 96 + fw, y + 16, fill=ELEMENT_COLORS[elem], outline="")
+            mit_s = f" · avg {info['avg_mitigation_pct']}% mit" if info["avg_mitigation_pct"] is not None else ""
+            c.create_text(
+                105 + bar_w, y + 2,
+                text=f"{info['share_pct']:.0f}% ({_fmt_num(info['total'])}{mit_s})",
+                fill=t.muted if info["total"] == 0 else t.text, font=("Segoe UI", 8), anchor="nw",
+            )
+
+        lines = []
+        if summary["avg_hits"] is not None:
+            lines.append(f"Average Hits Taken before death: {summary['avg_hits']}")
+        lines.append(f"Unused Life Flask charges on death: {summary['unused_life_flask_pct']:.0f}%   |   "
+                     f"Empty Life Flask: {summary['empty_life_flask_pct']:.0f}%   |   "
+                     f"Empty Charm: {summary['empty_charm_pct']:.0f}%")
+        if summary["patterns"]:
+            lines.append("\nDeath Patterns:")
+            for pat, cnt in summary["patterns"]:
+                lines.append(f"  • {pat}: {cnt}")
+        if summary["top_debuffs"]:
+            lines.append("\nTop Debuffs Present at Death:")
+            for name, cnt in summary["top_debuffs"]:
+                lines.append(f"  • {name}: {cnt}")
+        if summary["top_attackers"]:
+            lines.append("\nTop Recorded Attackers:")
+            for name, cnt in summary["top_attackers"]:
+                lines.append(f"  • {name}: {cnt}")
+        if summary["top_areas"]:
+            lines.append("\nDeadliest Areas:")
+            for area, cnt in summary["top_areas"]:
+                lines.append(f"  • {area}: {cnt}")
+        self._set_text(self._analytics_text, "\n".join(lines))
+
+    def _on_space_key(self, _event=None):
+        if self._view_mode == "recap":
+            self.toggle_play()
+            return "break"
+        return None
+
+    def toggle_play(self) -> None:
+        if not self._frames:
+            return
+        if self._playing:
+            self._stop_playback()
+        else:
+            if self._current_frame_idx >= len(self._frames) - 1:
+                self._current_frame_idx = 0
+            self._playing = True
+            self._play_btn.configure(text="⏸ Pause")
+            self._schedule_next_frame()
+
+    def _stop_playback(self) -> None:
+        self._playing = False
+        if self._play_after_id is not None:
+            try:
+                self.win.after_cancel(self._play_after_id)
+            except tk.TclError:
+                pass
+            self._play_after_id = None
+        if self.exists() and hasattr(self, "_play_btn"):
+            self._play_btn.configure(text="▶ Play")
+
+    def _schedule_next_frame(self) -> None:
+        if not self._playing or not self._frames or not self.exists():
+            self._stop_playback()
+            return
+        idx = self._current_frame_idx
+        self._render_video_frame()
+        self._draw_timeline()
+        if idx >= len(self._frames) - 1:
+            self._stop_playback()
+            return
+        dt = max(0.03, self._frames[idx + 1][0] - self._frames[idx][0])
+        delay_ms = max(25, round(dt * 1000.0 / _speed_factor(self._speed_var.get())))
+        self._current_frame_idx = idx + 1
+        self._play_after_id = self.win.after(delay_ms, self._schedule_next_frame)
+
+    def step_frame(self, delta: int) -> None:
+        if not self._frames:
+            return
+        self._stop_playback()
+        self._current_frame_idx = max(0, min(len(self._frames) - 1, self._current_frame_idx + delta))
+        self._render_video_frame()
+        self._draw_timeline()
+
+    def _jump_fatal(self) -> None:
+        if not self._selected_entry:
+            return
+        self._stop_playback()
+        target_t = float(self._selected_entry.get("fatal_t_rel", 0.0))
+        self._playhead_t = target_t
+        if self._frames:
+            self._current_frame_idx = min(
+                range(len(self._frames)), key=lambda i: abs(self._frames[i][0] - target_t),
+            )
+        self._render_video_frame()
+        self._draw_timeline()
+
+    def _export_gif(self) -> None:
+        if not self._selected_entry or not self._frames:
+            messagebox.showinfo("Export GIF", "No visual replay frames are saved for this entry.", parent=self.win)
+            return
+        default_name = f"vaalauras_death_{self._selected_entry['id']}.gif"
+        path = filedialog.asksaveasfilename(
+            parent=self.win, title="Export Death Replay GIF",
+            initialfile=default_name, defaultextension=".gif",
+            filetypes=[("Animated GIF", "*.gif")],
+        )
+        if not path:
+            return
+        try:
+            export_recap_gif(self._selected_entry, self._frames, path)
+            self._status_var.set("Exported GIF!")
+        except Exception as err:
+            messagebox.showerror("Export failed", str(err), parent=self.win)
+
+    def _export_png(self) -> None:
+        if not self._selected_entry:
+            return
+        default_name = f"vaalauras_death_{self._selected_entry['id']}.png"
+        path = filedialog.asksaveasfilename(
+            parent=self.win, title="Export Death Recap PNG",
+            initialfile=default_name, defaultextension=".png",
+            filetypes=[("PNG Image", "*.png")],
+        )
+        if not path:
+            return
+        try:
+            export_recap_png(self._selected_entry, self._frames, path)
+            self._status_var.set("Exported PNG!")
+        except Exception as err:
+            messagebox.showerror("Export failed", str(err), parent=self.win)
+
+    def _delete_selected(self) -> None:
+        if not self._selected_id:
+            return
+        if self.store.delete_recap(self._selected_id):
+            self._selected_id = None
+            self.refresh()
+
+    def _clear_all(self) -> None:
+        if not self._entries:
+            return
+        if messagebox.askyesno("Clear Death Recaps", "Delete all saved death recaps and replay clips?", parent=self.win):
+            self.store.clear_all()
+            self._selected_id = None
+            self.refresh()

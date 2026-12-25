@@ -692,6 +692,7 @@ class SettingsControls:
         self.status_text.pack(side="left", padx=(0, label_padding))
         badge_extra_width = 2 * badge_border + dot_size + sum(dot_padding) + label_padding
         self.hotkeys_button = self._button(canvas, "Hotkeys", self._open_hotkeys, compact=True)
+        self.death_recap_button = self._button(canvas, "Death Recap", self._open_death_recap, compact=True)
         self.launch_poe2_button = self._button(canvas, "Play PoE2", self._launch_poe2, compact=True)
         btn_h = self.hotkeys_button.winfo_reqheight()
         btn_w = max(49, btn_h + 12)
@@ -718,6 +719,7 @@ class SettingsControls:
             (self.patreon_button, btn_w),
             (self.website_button, btn_w),
             (self.launch_poe2_button, self.launch_poe2_button.winfo_reqwidth()),
+            (self.death_recap_button, self.death_recap_button.winfo_reqwidth()),
             (self.hotkeys_button, self.hotkeys_button.winfo_reqwidth()),
         )
         self._header_action_windows = []
@@ -1775,6 +1777,54 @@ class SettingsControls:
             parent, "", theme.muted, 8, wraplength=250, justify="left",
         )
         self._perf_session_note.pack(anchor="w", pady=(2, 4))
+
+        self._section_label(parent, "Death Recap & Replay")
+        dr_cfg = self.settings.get("death_recap", {})
+        self._dr_enabled_var = tk.BooleanVar(value=bool(dr_cfg.get("enabled", True)))
+        self._dr_replay_var = tk.BooleanVar(value=bool(dr_cfg.get("record_replay", True)))
+        self._dr_near_var = tk.BooleanVar(value=bool(dr_cfg.get("capture_near_deaths", True)))
+        self._dr_toast_var = tk.BooleanVar(value=bool(dr_cfg.get("show_toast", True)))
+        self._dr_secs_var = tk.DoubleVar(value=float(dr_cfg.get("replay_seconds", 5.0)))
+        self._dr_fps_var = tk.IntVar(value=int(dr_cfg.get("replay_fps", 12)))
+        self._dr_drop_var = tk.IntVar(value=int(dr_cfg.get("near_death_drop_pct", 55)))
+        self._dr_max_var = tk.IntVar(value=int(dr_cfg.get("max_saved_deaths", 30)))
+
+        for label, var in (
+            ("Enable Death Recap", self._dr_enabled_var),
+            ("Record visual replay (center screen)", self._dr_replay_var),
+            ("Bookmark near-deaths", self._dr_near_var),
+            ("Show in-game notification", self._dr_toast_var),
+        ):
+            self._themed_checkbox(parent, label, var, self._on_death_recap_settings_changed).pack(anchor="w", pady=2)
+
+        for label, var, low, high, inc, suffix in (
+            ("Replay length", self._dr_secs_var, 2.0, 10.0, 0.5, " s"),
+            ("Replay FPS", self._dr_fps_var, 6, 20, 1, " fps"),
+            ("Near-death drop", self._dr_drop_var, 30, 90, 5, "%"),
+            ("Max saved recaps", self._dr_max_var, 5, 100, 5, ""),
+        ):
+            row = self._field(parent, label)
+            spin = tk.Spinbox(
+                row, from_=low, to=high, increment=inc, textvariable=var, width=6,
+                bg=theme.panel_2, fg=theme.text, buttonbackground=theme.panel_3,
+                insertbackground=theme.text, relief="flat", bd=0,
+                highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
+                font=("Segoe UI", 9),
+                command=self._on_death_recap_settings_changed,
+            )
+            spin.bind("<FocusOut>", lambda _e: self._on_death_recap_settings_changed())
+            spin.bind("<Return>", lambda _e: self._on_death_recap_settings_changed())
+            if suffix:
+                self._label(row, suffix, theme.muted, 8).pack(side="right", padx=(4, 0))
+            spin.pack(side="right")
+
+        dr_actions = tk.Frame(parent, bg=theme.panel)
+        dr_actions.pack(fill="x", pady=(4, 2))
+        self._button(dr_actions, "Open Death Recap", self._open_death_recap, compact=True).pack(side="left")
+        self._death_recap_note = self._label(
+            parent, "", theme.muted, 8, wraplength=250, justify="left",
+        )
+        self._death_recap_note.pack(anchor="w", pady=(2, 4))
 
         self._section_label(parent, "Updates")
         upd_row = tk.Frame(parent, bg=theme.panel)

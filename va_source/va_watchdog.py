@@ -15,6 +15,13 @@ _AREA_LINE = re.compile(
     rb'(?:Generating level \d+ area "([^"]+)" with seed |'
     rb'\[SCENE\] Set Source \[([^\]]+)\]|\[LOADING SCREEN\] \(([^)]+)\) Duration = )'
 )
+_AREA_GEN_LINE = re.compile(
+    rb'^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d \d+ [0-9a-fA-F]+ \[(?:DEBUG|INFO) Client \d+\] '
+    rb'Generating level (\d+) area "([^"]+)" with seed '
+)
+_DEATH_LINE = re.compile(
+    rb'^(\d{4}/\d\d/\d\d \d\d:\d\d:\d\d) \d+ [0-9a-fA-F]+ \[INFO Client \d+\] : ([^\r\n:]+?) has been slain\.\s*$'
+)
 # Character selection uses its current act as the background scene name.
 _CHARACTER_MENU = re.compile(rb'^(?:login|character selection|act [1-4])$', re.IGNORECASE)
 _TRANSIENT_SCENES = {b"(null)", b"(unknown)", b"atlas", b"interlude", b"login", b"character selection"}
@@ -107,7 +114,12 @@ class ClientAreaLog:
         self._modified = None
         self._safe_area = self._pending_area = None
         self._next_poll = 0.0
-        self.load_revision = self.character_menu_revision = 0
+        self.load_revision = self.character_menu_revision = self.death_revision = 0
+        self.current_area_name = ""
+        self.current_area_id = ""
+        self.current_area_level = None
+        self.area_entered_at = None
+        self.last_death = None
 
     @staticmethod
     def _last_area(log, end):
@@ -115,6 +127,9 @@ class ClientAreaLog:
         trailing = True
         complete_end = end
         loaded_unknown = False
+        area_name = ""
+        area_id = ""
+        area_level = None
         floor = max(0, end - _MAX_BACKSCAN_BYTES)
         while end > floor:
             start = max(floor, end - _LOG_BLOCK)
@@ -128,19 +143,34 @@ class ClientAreaLog:
                 trailing = False
             suffix = lines.pop(0) if start else b""
             for line in reversed(lines):
-                event = _area_event(line)
+                if not area_id:
+                    gen_m = _AREA_GEN_LINE.match(line)
+                    if gen_m is not None:
+                        try:
+                            area_level = int(gen_m.group(1))
+                        except ValueError:
+                            area_level = None
+                        area_id = gen_m.group(2).decode("utf-8", "replace").strip()
+                match = _AREA_LINE.match(line)
+                if match is None:
+                    continue
+                if not area_name:
+                    scene_or_loaded = (match.group(2) or match.group(3) or b"").strip()
+                    if scene_or_loaded and scene_or_loaded.lower() not in _TRANSIENT_SCENES:
+                        area_name = scene_or_loaded.decode("utf-8", "replace")
+                event = _area_event(line, match)
                 if event is None:
                     continue
                 safe, generated, loaded = event
                 if loaded_unknown:
                     # A generated area ID or town scene can identify a localized loading-screen name.
-                    return (False if loaded else safe), None, complete_end
+                    return (False if loaded else safe), None, complete_end, area_name, area_id, area_level
                 if loaded and not safe:
                     loaded_unknown = True
                 else:
-                    return safe, safe if generated else None, complete_end
+                    return safe, safe if generated else None, complete_end, area_name, area_id, area_level
             end = start
-        return (False if loaded_unknown else None), None, complete_end
+        return (False if loaded_unknown else None), None, complete_end, area_name, area_id, area_level
 
     def in_safe_area(self, now):
         """Return True in a hideout or town, False in another area, or None if unknown."""
@@ -167,18 +197,58 @@ class ClientAreaLog:
                 identity = (path, status.st_dev, status.st_ino)
                 if (identity != self._identity or status.st_size < self._offset or
                         (status.st_size == self._offset and status.st_mtime_ns != self._modified)):
-                    self._safe_area, self._pending_area, self._offset = self._last_area(log, status.st_size)
+                    (
+                        self._safe_area, self._pending_area, self._offset,
+                        area_name, area_id, area_level,
+                    ) = self._last_area(log, status.st_size)
+                    if area_name:
+                        self.current_area_name = area_name
+                    if area_id:
+                        self.current_area_id = area_id
+                    if area_level is not None:
+                        self.current_area_level = area_level
+                    if self.area_entered_at is None:
+                        self.area_entered_at = now
                 elif status.st_size > self._offset:
                     log.seek(self._offset)
                     for line in log:
                         if not line.endswith(b"\n"):
                             break
                         self._offset += len(line)
+                        death_match = _DEATH_LINE.match(line)
+                        if death_match is not None:
+                            logged_at = death_match.group(1).decode("ascii", "replace")
+                            character = death_match.group(2).decode("utf-8", "replace").strip()
+                            zone_seconds = (
+                                round(max(0.0, now - self.area_entered_at), 1)
+                                if self.area_entered_at is not None else None
+                            )
+                            self.last_death = {
+                                "character": character,
+                                "logged_at": logged_at,
+                                "area_name": self.current_area_name,
+                                "area_id": self.current_area_id,
+                                "area_level": self.current_area_level,
+                                "zone_seconds": zone_seconds,
+                                "detected_at": now,
+                            }
+                            self.death_revision += 1
+                            continue
+                        gen_match = _AREA_GEN_LINE.match(line)
+                        if gen_match is not None:
+                            try:
+                                self.current_area_level = int(gen_match.group(1))
+                            except ValueError:
+                                self.current_area_level = None
+                            self.current_area_id = gen_match.group(2).decode("utf-8", "replace").strip()
                         match = _AREA_LINE.match(line)
                         if match is None:
                             continue
                         if _CHARACTER_MENU.fullmatch(match.group(2) or b""):
                             self.character_menu_revision += 1
+                        scene_or_loaded = (match.group(2) or match.group(3) or b"").strip()
+                        if scene_or_loaded and scene_or_loaded.lower() not in _TRANSIENT_SCENES:
+                            self.current_area_name = scene_or_loaded.decode("utf-8", "replace")
                         event = _area_event(line, match)
                         if event is None:
                             continue
@@ -187,6 +257,7 @@ class ClientAreaLog:
                             self._safe_area = safe or self._pending_area is True
                             self._pending_area = None
                             self.load_revision += 1
+                            self.area_entered_at = now
                         else:
                             self._safe_area = safe
                             if generated or self._pending_area is not None:

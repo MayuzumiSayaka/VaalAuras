@@ -34,6 +34,7 @@ DEFAULT_HOTKEYS = {
     "visibility": "Shift+2",
     "activate": "Shift+3",
     "calibration": "Shift+4",
+    "death_recap": "Shift+5",
     "unlock": "Shift+Alt+L",
     "cooldown_modifier": "Shift+Y",
 }
@@ -43,6 +44,7 @@ _LEGACY_HOTKEYS = {
     "visibility": "Ctrl+2",
     "activate": "Ctrl+3",
     "calibration": "Ctrl+4",
+    "death_recap": "Ctrl+5",
     "unlock": "Ctrl+Alt+L",
     "cooldown_modifier": "Ctrl+Y",
 }
@@ -52,6 +54,7 @@ HOTKEY_LABELS = {
     "visibility": "Toggle overlay visibility",
     "activate": "Show VaalAuras",
     "calibration": "Recalibration",
+    "death_recap": "Open Death Recap",
     "unlock": "Unlock layout mode",
     "cooldown_modifier": "Toggle skill cooldown modifier",
 }
@@ -112,10 +115,13 @@ def normalize_hotkeys(value, *, migrate_ctrl_defaults=False):
     bindings = defaults.copy()
     adding_calibration = "calibration" not in value
     adding_cooldown_modifier = "cooldown_modifier" not in value
+    adding_death_recap = "death_recap" not in value
     if adding_calibration:
         bindings.pop("calibration")
     if adding_cooldown_modifier:
         bindings.pop("cooldown_modifier")
+    if adding_death_recap:
+        bindings.pop("death_recap")
     for action, binding in value.items():
         parsed = _parse_hotkey(binding) if action in bindings else None
         if parsed is not None:
@@ -142,6 +148,9 @@ def normalize_hotkeys(value, *, migrate_ctrl_defaults=False):
     if adding_cooldown_modifier:
         chords = ("Shift+Y", "Shift+Alt+Y", *(f"Shift+F{number}" for number in range(1, 7)))
         bindings["cooldown_modifier"] = next(chord for chord in chords if chord not in bindings.values())
+    if adding_death_recap:
+        chords = (*(f"Shift+{number}" for number in range(5, 10)), *(f"Shift+F{number}" for number in range(1, 7)))
+        bindings["death_recap"] = next(chord for chord in chords if chord not in bindings.values())
     return bindings
 
 

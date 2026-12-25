@@ -97,6 +97,8 @@ from va_config import (
     normalize_detection_system,
 )
 from va_controls import SettingsControls
+from va_death_recap import DeathRecapStore, normalize_death_recap_settings
+from va_death_recap_ui import DeathRecapWindow
 from va_debuff_rules import normalize_debuff_rules
 from va_debuff_tracking import DebuffTracker
 from va_effect_glow import EFFECT_GLOW_FPS, GLOW_STYLES, effect_glow_frame
@@ -174,6 +176,8 @@ _CRITICAL_MESSAGE_KINDS = frozenset({
     "game_screen",
     "update_check",
     "schedule_save",
+    "death_recap_saved",
+    "death_recap_enriched",
 })
 _MAX_QUEUED_EVENTS = 256
 _MANUAL_UPDATE_COOLDOWN_SECONDS = 60 * 60
@@ -349,6 +353,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self.perf_monitor.set_enabled(bool(self.settings.get("perf_monitor", {}).get("enabled", False)))
         self.perf_monitor.record_event("session", "VaalAuras started.")
         self._perf_overlay = None
+        dr_cfg = normalize_death_recap_settings(self.settings.get("death_recap"))
+        self.settings["death_recap"] = dr_cfg
+        self.death_recap_store = DeathRecapStore(max_saved=dr_cfg["max_saved_deaths"])
+        self._death_recap_window = None
+        self._death_recap_version = 0
         self._last_perf_sample_at = 0.0
         self._ram_high_since = None
         self._ram_trim_after = 0.0
@@ -368,6 +377,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._style()
         self._build_ui()
         self._sync_perf_monitor_ui()
+        self._sync_death_recap_ui()
         self._style_windows_title_bar(root)
         self._hotkeys = None
         self._start_hotkeys(self.settings["hotkeys"])
@@ -705,6 +715,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             settings[key]["overlay_position"] = value["overlay_position"]
                         if value.get("unit") in PERF_UNIT_MODES:
                             settings[key]["unit"] = value["unit"]
+                    elif key == "death_recap" and isinstance(value, dict):
+                        settings[key] = normalize_death_recap_settings(value)
                     elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
                                  "preview_snap", "show_skill_change_alerts"):
                         if isinstance(value, bool):
@@ -726,7 +738,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if type(value) in (int, float) and 0 <= value <= time.time():
                             settings[key] = value
                     elif key in settings and key not in (*CUSTOM_EFFECT_BARS, "colors", "bar_visibility", "search_zones", "skills", "debuffs", "buffs", "charms", "flasks", "layout_presets", "layout_specific_config",
-                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "perf_monitor"):
+                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "perf_monitor", "death_recap"):
                         settings[key] = value
         except (OSError, json.JSONDecodeError, TypeError): pass
 
@@ -1420,7 +1432,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _open_layout_export(self, menu, source):
         try:
             settings = self._layout_share_settings(source)
-            for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "hotkeys",
+            for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "death_recap", "hotkeys",
                               "last_manual_update_check"):
                 settings.pop(local_key, None)
             copy_local_layout_sounds(settings, {})
@@ -1520,6 +1532,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._build_preview(self._preview_panel)
         self.preview_mode.set(mode)
         self._sync_perf_monitor_ui()
+        self._sync_death_recap_ui()
 
     def _apply_saved_layout(self, layout):
         self._clear_skill_switch()
@@ -1859,6 +1872,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             {"overlay": lambda: self._toggle_overlay(notify=True),
              "activate": lambda: activate_main_window(self.root),
              "calibration": self.request_calibration,
+             "death_recap": self._open_death_recap,
              "cooldown_modifier": self._toggle_cooldown_modifier},
             bindings=bindings,
             unlock_action=self._toggle_layout_editor_shortcut if _USER32 is None else None,
@@ -2189,6 +2203,78 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         perf_cfg["unit"] = unit
         self._sync_perf_monitor_ui()
         self._schedule_save()
+
+    def _on_death_recap_settings_changed(self):
+        raw = dict(self.settings.get("death_recap", DEFAULT_SETTINGS["death_recap"]))
+        for attr, key in (
+            ("_dr_enabled_var", "enabled"),
+            ("_dr_replay_var", "record_replay"),
+            ("_dr_near_var", "capture_near_deaths"),
+            ("_dr_toast_var", "show_toast"),
+            ("_dr_secs_var", "replay_seconds"),
+            ("_dr_fps_var", "replay_fps"),
+            ("_dr_drop_var", "near_death_drop_pct"),
+            ("_dr_max_var", "max_saved_deaths"),
+        ):
+            var = getattr(self, attr, None)
+            if var is not None:
+                try:
+                    raw[key] = var.get()
+                except (tk.TclError, ValueError):
+                    pass
+        cleaned = normalize_death_recap_settings(raw)
+        self.settings["death_recap"] = cleaned
+        self._death_recap_version = getattr(self, "_death_recap_version", 0) + 1
+        store = getattr(self, "death_recap_store", None)
+        if store is not None:
+            store.set_max_saved(cleaned["max_saved_deaths"])
+        self._sync_death_recap_ui()
+        self._schedule_save()
+
+    def _sync_death_recap_ui(self):
+        cfg = normalize_death_recap_settings(self.settings.get("death_recap"))
+        for attr, key in (
+            ("_dr_enabled_var", "enabled"),
+            ("_dr_replay_var", "record_replay"),
+            ("_dr_near_var", "capture_near_deaths"),
+            ("_dr_toast_var", "show_toast"),
+            ("_dr_secs_var", "replay_seconds"),
+            ("_dr_fps_var", "replay_fps"),
+            ("_dr_drop_var", "near_death_drop_pct"),
+            ("_dr_max_var", "max_saved_deaths"),
+        ):
+            var = getattr(self, attr, None)
+            if var is not None:
+                try:
+                    var.set(cfg[key])
+                except tk.TclError:
+                    pass
+        note = getattr(self, "_death_recap_note", None)
+        store = getattr(self, "death_recap_store", None)
+        if note is not None and note.winfo_exists() and store is not None:
+            entries = store.list_entries()
+            deaths = sum(1 for e in entries if e.get("kind", "death") == "death")
+            nears = sum(1 for e in entries if e.get("kind") == "near_death")
+            note.configure(text=f"Saved: {deaths} deaths, {nears} near-deaths")
+
+    def _open_death_recap(self, initial_id=None):
+        win = getattr(self, "_death_recap_window", None)
+        if win is not None and win.exists():
+            win.refresh(select_id=initial_id)
+            win.lift()
+            return
+        store = getattr(self, "death_recap_store", None)
+        if store is None:
+            store = self.death_recap_store = DeathRecapStore()
+        self._death_recap_window = DeathRecapWindow(
+            self.root,
+            store,
+            theme=self._app_theme(),
+            style_title_bar=self._style_windows_title_bar,
+            on_close=lambda: setattr(self, "_death_recap_window", None),
+            initial_id=initial_id,
+        )
+        self._death_recap_window.lift()
 
     def _sync_perf_monitor_ui(self):
         perf_cfg = self.settings.setdefault("perf_monitor", dict(DEFAULT_SETTINGS["perf_monitor"]))
@@ -2730,6 +2816,31 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     self._on_update_check_complete(release, manual=manual)
                 elif kind == "schedule_save":
                     self._schedule_save()
+                elif kind == "death_recap_saved":
+                    stop_event, recap_id, summary = value
+                    if stop_event is self.stop_event and not stop_event.is_set():
+                        self._sync_death_recap_ui()
+                        win = getattr(self, "_death_recap_window", None)
+                        if win is not None and win.exists():
+                            win.refresh(select_id=recap_id)
+                        dr_cfg = self.settings.get("death_recap", {})
+                        if dr_cfg.get("show_toast", True):
+                            is_near = isinstance(summary, dict) and summary.get("kind") == "near_death"
+                            chord = self.settings.get("hotkeys", {}).get("death_recap", "Shift+5")
+                            label = "Near-Death saved" if is_near else "Death Recap saved"
+                            self._show_hotkey_notice(f"{label} ({chord})")
+                        if perf_mon is not None:
+                            perf_mon.record_event("death_recap", "Saved recap", recap_id=recap_id,
+                                                  kind=summary.get("kind") if isinstance(summary, dict) else "death")
+                elif kind == "death_recap_enriched":
+                    stop_event, recap_id, _poe = value
+                    if stop_event is self.stop_event and not stop_event.is_set():
+                        win = getattr(self, "_death_recap_window", None)
+                        if win is not None and win.exists():
+                            win.refresh(select_id=recap_id)
+                        dr_cfg = self.settings.get("death_recap", {})
+                        if dr_cfg.get("show_toast", True):
+                            self._show_hotkey_notice("PoE2 Death Summary attached")
                 elif kind in EFFECT_GROUPS:
                     stop_event, captured_at, observations, message, _frame = value
                     if (stop_event is self.stop_event and not stop_event.is_set()
@@ -2938,6 +3049,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 except tk.TclError: pass
                 setattr(self, job_field, None)
         self._save_settings()
+        if getattr(self, "_death_recap_window", None) is not None:
+            self._death_recap_window.close()
+            self._death_recap_window = None
         self._destroy_overlay()
         if getattr(self, "_perf_overlay", None) is not None:
             self._perf_overlay.destroy()

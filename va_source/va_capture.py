@@ -53,6 +53,14 @@ from va_config import (
     STAT_NAMES,
 )
 from va_debuff_detection import BuffDetector, DebuffDetector
+from va_death_recap import (
+    DeathRecapRecorder,
+    DeathRecapStore,
+    DeathSummaryScraper,
+    death_summary_capture_box,
+    enemy_nameplate_box,
+    replay_capture_box,
+)
 from va_debuff_tracking import fill_unread_debuff_badges
 from va_game_screens import (
     GAME_SCREEN_POLL_INTERVAL, GameScreenDetector, gameplay_capture_box,
@@ -672,6 +680,7 @@ class CaptureWorker:
         async_ocr = None
         ocr_lock = threading.RLock()
         cpu_frame = upper_frame = full_frame = init_frame = fallback = None
+        recap_recorder = None
         timer_period_set = False
         if sys.platform == "win32":
             try:
@@ -1402,7 +1411,8 @@ class CaptureWorker:
                     self._skill_calibration = (key, skill_darkness)
 
                 def grab_hud_cpu(lower_box, upper_box, probe_capture, *, fresh=False,
-                                 want_screen_probe=False, upper_prefer_mss=False, mss_mode="both"):
+                                 want_screen_probe=False, upper_prefer_mss=False, mss_mode="both",
+                                 extra_rois=None):
                     if fresh:
                         # Desktop Duplication can lag the first presented HUD after a focus switch.
                         lower = grab_screen_region(lower_box)
@@ -1413,7 +1423,10 @@ class CaptureWorker:
                         lower = grab_union_cpu(lower_box, use_camera=False) if mss_mode != "upper" else None
                         want_upper = upper_box is not None and mss_mode != "lower"
                         upper = grab_union_cpu(upper_box, use_camera=False) if want_upper else None
-                        return lower, upper, ("MSS" if want_upper else None), None, None, None
+                        extra_out = None
+                        if extra_rois:
+                            extra_out = {k: grab_screen_region(b) for k, b in extra_rois.items()}
+                        return lower, upper, ("MSS" if want_upper else None), None, None, extra_out
 
                     # GPU-side multi-ROI D3D11 staging copy: transfers only HUD strips (~25% of screen)
                     # into one persistent staging texture instead of full 8.3 MB / 33 MB VRAM->RAM copies.
@@ -1425,6 +1438,13 @@ class CaptureWorker:
                             for pkey, pbox in screen_boxes.items():
                                 if not (_box_contains(lower_box, pbox) or _box_contains(upper_box, pbox)):
                                     rois[pkey] = pbox
+                        if extra_rois:
+                            used_h = sum(b[3] - b[1] for b in rois.values())
+                            for ekey, ebox in extra_rois.items():
+                                eh = ebox[3] - ebox[1]
+                                if used_h + eh <= monitor["height"]:
+                                    rois[ekey] = ebox
+                                    used_h += eh
                         handled, roi_frames, present_info = multi_roi.grab_rois(rois)
                         if handled:
                             if roi_frames is not None:
@@ -1460,7 +1480,10 @@ class CaptureWorker:
                         )
                         lower = slice_frame_box(frame, full_screen_box, lower_box)
                         upper = slice_frame_box(frame, full_screen_box, upper_box) if upper_box is not None else None
-                        return lower, upper, ("DXcam" if upper_box is not None else None), frame, present_info, None
+                        extra_out = None
+                        if extra_rois:
+                            extra_out = {k: slice_frame_box(frame, full_screen_box, b) for k, b in extra_rois.items()}
+                        return lower, upper, ("DXcam" if upper_box is not None else None), frame, present_info, extra_out
 
                     lower = grab_union_cpu(lower_box, use_camera=False) if probe_capture else None
                     grab_upper = upper_box is not None and (probe_capture or upper_prefer_mss)
@@ -2110,6 +2133,18 @@ class CaptureWorker:
                 in_safe_area = area_log.in_safe_area(now)
                 load_revision = area_log.load_revision
                 character_menu_revision = area_log.character_menu_revision
+                death_revision = getattr(area_log, "death_revision", 0)
+                recap_store = getattr(self, "death_recap_store", None)
+                recap_recorder = DeathRecapRecorder(self.settings.get("death_recap")) if recap_store is not None else None
+                death_scraper = DeathSummaryScraper()
+                last_death_recap_ver = getattr(self, "_death_recap_version", 0)
+                last_death_saved_at = -math.inf
+                active_death_id = None
+                active_death_has_client_meta = False
+                active_death_scraped = False
+                active_death_watch_until = -math.inf
+                last_summary_probe = -math.inf
+                last_attacker_probe = -math.inf
                 skill_roster = _SkillRosterScan(now)
                 roster_art_cache = {}
                 last_skill_rescan = None
@@ -2148,6 +2183,57 @@ class CaptureWorker:
                 flask_detector = FlaskDetector()
                 flask_views = ()
                 last_flask_scan = -math.inf
+                replay_box = _clamp_box(replay_capture_box(monitor_width, monitor_height), monitor_width, monitor_height)
+                nameplate_box = _clamp_box(enemy_nameplate_box(monitor_width, monitor_height), monitor_width, monitor_height)
+                death_summary_box = _clamp_box(
+                    death_summary_capture_box(monitor_width, monitor_height), monitor_width, monitor_height
+                )
+
+                def save_death_recap(end_ts, *, kind="death", meta=None):
+                    nonlocal last_death_saved_at, active_death_id, active_death_has_client_meta
+                    nonlocal active_death_scraped, active_death_watch_until
+                    if recap_recorder is None or recap_store is None:
+                        return
+                    if not self.settings.get("death_recap", {}).get("enabled", True):
+                        return
+                    if kind == "death" and active_death_id is not None and (end_ts - last_death_saved_at) <= 4.5:
+                        if meta and not active_death_has_client_meta:
+                            updated = recap_store.update_metadata(
+                                active_death_id,
+                                character=meta.get("character", ""),
+                                logged_at=meta.get("logged_at", ""),
+                                area_name=meta.get("area_name", ""),
+                                area_id=meta.get("area_id", ""),
+                                area_level=meta.get("area_level"),
+                                zone_seconds=meta.get("zone_seconds"),
+                            )
+                            active_death_has_client_meta = True
+                            if updated is not None:
+                                self.messages.put(("death_recap_enriched", (stop_event, active_death_id, updated)))
+                        return
+                    zone_secs = None
+                    if meta and meta.get("zone_seconds") is not None:
+                        zone_secs = meta["zone_seconds"]
+                    elif getattr(area_log, "area_entered_at", None) is not None:
+                        zone_secs = round(max(0.0, end_ts - area_log.area_entered_at), 1)
+                    entry, frames, np_jpeg = recap_recorder.freeze(
+                        end_ts,
+                        kind=kind,
+                        character=(meta or {}).get("character", ""),
+                        area_name=(meta or {}).get("area_name") or getattr(area_log, "current_area_name", ""),
+                        area_id=(meta or {}).get("area_id") or getattr(area_log, "current_area_id", ""),
+                        area_level=(meta or {}).get("area_level", getattr(area_log, "current_area_level", None)),
+                        zone_seconds=zone_secs,
+                        logged_at=(meta or {}).get("logged_at", ""),
+                    )
+                    saved = recap_store.save_recap(entry, frames, np_jpeg)
+                    if kind == "death":
+                        last_death_saved_at = end_ts
+                        active_death_id = saved["id"]
+                        active_death_has_client_meta = bool(meta and meta.get("character"))
+                        active_death_scraped = False
+                        active_death_watch_until = end_ts + 60.0
+                    self.messages.put(("death_recap_saved", (stop_event, saved["id"], saved)))
 
                 def publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
                                          fallback_groups, fallback, now):
@@ -2216,6 +2302,8 @@ class CaptureWorker:
                             else:
                                 scan.same_obs_count = 1
                             self.messages.put((group, (stop_event, now, observations, message, None)))
+                            if recap_recorder is not None and observations is not None:
+                                recap_recorder.record_effects(now, group, observations)
                             scan.last_sent_obs = observations
                             scan.last_sent_msg = message
                             scan.last_sent_at = now
@@ -2330,6 +2418,14 @@ class CaptureWorker:
                             diag["last_candidate"] = final_pair
                             diag["corroborated"] = corroborated
                             diag["maximum_confirmed"] = name in confirmed_changes
+                    if accepted > 0 and recap_recorder is not None:
+                        snap = {n: (self.stats[n].cur, self.stats[n].max) for n in ("life", "shield", "ward", "mana")}
+                        life_zero = recap_recorder.record_resources(now, snap)
+                        if life_zero and in_safe_area is not True:
+                            save_death_recap(now, kind="death")
+                        elif (snap["life"][0] and snap["life"][0] > 0
+                              and active_death_id is not None and (now - last_death_saved_at) >= 3.0):
+                            active_death_watch_until = -math.inf
                     return accepted
 
                 with _torch.inference_mode():
@@ -2420,7 +2516,18 @@ class CaptureWorker:
                         if area_loaded or (current_area is True and in_safe_area is not True):
                             glory_trackers.clear()
                         character_relogged = character_menu_revision != area_log.character_menu_revision
+                        if recap_recorder is not None:
+                            cur_dr_ver = getattr(self, "_death_recap_version", 0)
+                            if cur_dr_ver != last_death_recap_ver:
+                                last_death_recap_ver = cur_dr_ver
+                                recap_recorder.update_settings(self.settings.get("death_recap"))
+                        if getattr(area_log, "death_revision", 0) != death_revision:
+                            death_revision = area_log.death_revision
+                            save_death_recap(started, kind="death", meta=getattr(area_log, "last_death", None))
                         if character_relogged:
+                            if recap_recorder is not None:
+                                recap_recorder.clear_live()
+                                active_death_watch_until = -math.inf
                             if perf_mon is not None:
                                 perf_mon.record_event("area", "Character session changed")
                             character_menu_revision = area_log.character_menu_revision
@@ -2436,6 +2543,9 @@ class CaptureWorker:
                                     gpu_crnn._corridor_cache.clear()
                             self.messages.put(("character_relogged", stop_event))
                         if area_loaded:
+                            if recap_recorder is not None:
+                                recap_recorder.clear_live()
+                                active_death_watch_until = -math.inf
                             if ocr_incidents is not None:
                                 ocr_incidents.reset(started)
                             if perf_mon is not None:
@@ -2795,11 +2905,69 @@ class CaptureWorker:
                             else:
                                 mss_mode = "lower"
                                 mss_lower_streak += 1
+                        extra_rois = None
+                        if (recap_recorder is not None and in_safe_area is not True
+                                and not gray_skill_bar and not (active_death_id and started <= active_death_watch_until)):
+                            wants_rep = recap_recorder.wants_replay_frame(started)
+                            wants_np = recap_recorder.wants_nameplate(started)
+                            if wants_rep or wants_np:
+                                extra_rois = {}
+                                if wants_rep:
+                                    extra_rois["replay"] = replay_box
+                                if wants_np:
+                                    extra_rois["nameplate"] = nameplate_box
                         cpu_frame, upper_frame, upper_source, full_frame, present_info, screen_crops = grab_hud_cpu(
                             grab_box, upper_box, probe_capture, fresh=fresh_hud,
                             want_screen_probe=want_screen_probe, upper_prefer_mss=upper_prefer_mss,
-                            mss_mode=mss_mode,
+                            mss_mode=mss_mode, extra_rois=extra_rois,
                         )
+                        if extra_rois and recap_recorder is not None:
+                            rep_crop = screen_crops.get("replay") if isinstance(screen_crops, dict) else None
+                            if rep_crop is None and "replay" in extra_rois and not want_screen_probe:
+                                rep_crop = grab_screen_region(replay_box)
+                            if rep_crop is not None:
+                                recap_recorder.submit_replay_frame(started, rep_crop)
+                            np_crop = screen_crops.get("nameplate") if isinstance(screen_crops, dict) else None
+                            if np_crop is not None:
+                                recap_recorder.submit_nameplate(started, np_crop)
+                        if (active_death_id is not None and recap_store is not None
+                                and started <= active_death_watch_until and is_poe2_in_foreground()):
+                            if not active_death_scraped and (started - last_summary_probe) >= 0.25:
+                                last_summary_probe = started
+                                ds_frame = grab_screen_region(death_summary_box)
+                                if ds_frame is not None and death_scraper.is_open_fast(
+                                    ds_frame, death_summary_box[:2], monitor_width, monitor_height
+                                ):
+                                    with ocr_lock:
+                                        poe_sum, panel_jpeg = death_scraper.scrape(
+                                            ds_frame, death_summary_box[:2], monitor_width, monitor_height,
+                                            probe_ocr or ocr,
+                                        )
+                                    if poe_sum is not None:
+                                        active_death_scraped = True
+                                        enriched = recap_store.enrich_poe_summary(
+                                            active_death_id, poe_sum, panel_jpeg=panel_jpeg,
+                                        )
+                                        if enriched is not None:
+                                            self.messages.put(("death_recap_enriched", (stop_event, active_death_id, enriched)))
+                            elif active_death_scraped and (started - last_attacker_probe) >= 0.40:
+                                last_attacker_probe = started
+                                ds_frame = grab_screen_region(death_summary_box)
+                                if ds_frame is not None and death_scraper.is_open_fast(
+                                    ds_frame, death_summary_box[:2], monitor_width, monitor_height,
+                                    allow_translucent=True,
+                                ):
+                                    with ocr_lock:
+                                        att = death_scraper.scrape_attacker_tooltip(
+                                            ds_frame, death_summary_box[:2], monitor_width, monitor_height,
+                                            probe_ocr or ocr,
+                                        )
+                                    if att is not None:
+                                        enriched = recap_store.enrich_poe_summary(
+                                            active_death_id, {}, attacker=att,
+                                        )
+                                        if enriched is not None:
+                                            self.messages.put(("death_recap_enriched", (stop_event, active_death_id, enriched)))
                         skill_sample_time = time.monotonic()
                         if is_ctrl_pressed():
                             skill_roster.pause_for_modifier(skill_sample_time)
@@ -3193,6 +3361,10 @@ class CaptureWorker:
                             if skill_state != last_sent_skills:
                                 self.messages.put(("skills", skill_state))
                                 last_sent_skills = skill_state
+                                if recap_recorder is not None:
+                                    recap_recorder.record_skills(
+                                        skill_sample_time, self.settings["skills"]["slots"], cooldowns,
+                                    )
                             for group, slots in (("skills", ready_slots), ("glory", full_glory_slots)):
                                 if slots:
                                     names = {_skill_name_key(slot["name"]) for slot in self.settings["skills"]["slots"]
@@ -3707,11 +3879,26 @@ class CaptureWorker:
                             if views != charm_views:
                                 charm_views = views
                                 self.messages.put(("charms", (stop_event, charm_views)))
+                                if recap_recorder is not None:
+                                    recap_recorder.record_charms(now, charm_views)
                         if flask_frame is not None:
                             views = flask_detector.detect(flask_frame)
                             if views != flask_views or flask_alerts:
                                 flask_views = views
                                 self.messages.put(("flasks", (stop_event, flask_views)))
+                                if recap_recorder is not None:
+                                    recap_recorder.record_flasks(now, flask_views)
+                        if recap_recorder is not None and recap_store is not None:
+                            near = recap_recorder.check_near_death(now, in_safe_area=in_safe_area)
+                            if near is not None:
+                                n_entry, n_frames, n_np = near
+                                n_entry["area_name"] = getattr(area_log, "current_area_name", "")
+                                n_entry["area_id"] = getattr(area_log, "current_area_id", "")
+                                n_entry["area_level"] = getattr(area_log, "current_area_level", None)
+                                if getattr(area_log, "area_entered_at", None) is not None:
+                                    n_entry["zone_seconds"] = round(max(0.0, now - area_log.area_entered_at), 1)
+                                saved_near = recap_store.save_recap(n_entry, n_frames, n_np)
+                                self.messages.put(("death_recap_saved", (stop_event, saved_near["id"], saved_near)))
 
                         if track_perf:
                             t_end = time.perf_counter()
@@ -3788,6 +3975,12 @@ class CaptureWorker:
                 except Exception:
                     pass
                 async_ocr = None
+            if recap_recorder is not None:
+                try:
+                    recap_recorder.close()
+                except Exception:
+                    pass
+                recap_recorder = None
             if checker is not None:
                 checker.release(cuda_stream)
                 checker = None
