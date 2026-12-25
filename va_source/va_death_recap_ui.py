@@ -1132,7 +1132,7 @@ class DeathRecapWindow:
         c = self._analytics_canvas
         c.delete("all")
         cw = max(360, c.winfo_width())
-        c.create_text(14, 12, text="Cumulative Damage Taken by Element (from scraped PoE2 Death Summaries)",
+        c.create_text(14, 12, text="Cumulative Damage Taken by Element",
                       fill=t.accent_hi, font=("Segoe UI", 9, "bold"), anchor="nw")
         shares = summary["element_shares"]
         max_total = max((shares[e]["total"] for e in DAMAGE_ELEMENTS), default=1) or 1
