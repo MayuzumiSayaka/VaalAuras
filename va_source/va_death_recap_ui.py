@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import math
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
 from PIL import Image
 
@@ -26,7 +26,7 @@ from va_death_recap import (
     interpolate_curve_at,
     summarize_death_history,
 )
-from va_theme import get_app_theme
+from va_theme import SmoothCanvasScroller, get_app_theme
 
 
 _PLAYBACK_SPEEDS = ("0.25x", "0.5x", "1.0x")
@@ -93,6 +93,9 @@ class DeathRecapWindow:
         self._status_var = tk.StringVar(master=self.win, value="")
 
         self._build_layout()
+        self.win.bind("<MouseWheel>", self._on_window_wheel)
+        self.win.bind("<Button-4>", self._on_window_wheel)
+        self.win.bind("<Button-5>", self._on_window_wheel)
         self.win.bind("<space>", self._on_space_key)
         self.win.bind("<Left>", lambda _e: self.step_frame(-1))
         self.win.bind("<Right>", lambda _e: self.step_frame(1))
@@ -143,8 +146,256 @@ class DeathRecapWindow:
         btn.bind("<Leave>", lambda _e: btn.configure(bg=bg))
         return btn
 
+    def _prompt(self, title: str, message: str, *, confirm: bool = False, error: bool = False) -> bool:
+        """Themed stand-in for a native message box, centered on this window."""
+        t = self.theme
+        result = {"value": False}
+        dialog = tk.Toplevel(self.win, bg=t.panel)
+        dialog.withdraw()
+        dialog.transient(self.win)
+        dialog.title(title)
+        dialog.resizable(False, False)
+
+        def finish(value: bool) -> None:
+            result["value"] = value
+            try:
+                dialog.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                dialog.destroy()
+            except tk.TclError:
+                pass
+
+        dialog.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+        dialog.bind("<Escape>", lambda _event: finish(False))
+        body = tk.Frame(dialog, bg=t.panel, padx=16, pady=14)
+        body.pack(fill="both", expand=True)
+        tk.Label(
+            body, text=title, bg=t.panel, fg=t.red if error else t.accent_hi,
+            font=(t.title_font, 11, "bold"), anchor="w",
+        ).pack(anchor="w")
+        tk.Label(
+            body, text=message, bg=t.panel, fg=t.text, font=("Segoe UI", 9),
+            wraplength=360, justify="left", anchor="w",
+        ).pack(anchor="w", pady=(6, 0))
+        actions = tk.Frame(body, bg=t.panel)
+        actions.pack(anchor="e", pady=(14, 0))
+        if confirm:
+            yes_btn = self._btn(actions, "Yes", lambda: finish(True), primary=True)
+            no_btn = self._btn(actions, "No", lambda: finish(False))
+            yes_btn.pack(side="left")
+            no_btn.pack(side="left", padx=(6, 0))
+            focused = yes_btn
+            dialog.bind("<Return>", lambda _event: finish(True))
+        else:
+            ok_btn = self._btn(actions, "OK", lambda: finish(True), primary=True)
+            ok_btn.pack(side="left")
+            focused = ok_btn
+            dialog.bind("<Return>", lambda _event: finish(True))
+        dialog.update_idletasks()
+        width = max(dialog.winfo_reqwidth(), 320)
+        height = dialog.winfo_reqheight()
+        x = self.win.winfo_rootx() + max(0, (self.win.winfo_width() - width) // 2)
+        y = self.win.winfo_rooty() + max(0, (self.win.winfo_height() - height) // 2)
+        dialog.geometry(f"{width}x{height}+{x}+{y}")
+        if callable(self._style_title_bar):
+            try:
+                self._style_title_bar(dialog)
+            except Exception:
+                pass
+        dialog.deiconify()
+        dialog.lift()
+        try:
+            dialog.grab_set()
+        except tk.TclError:
+            pass
+        focused.focus_set()
+        self.win.wait_window(dialog)
+        return bool(result["value"])
+
+    def _install_theme_chrome(self) -> None:
+        """Color menus, dropdowns, and scrollbars from the window's app theme.
+
+        ttk builds each combobox menu as its own popdown. The clam theme leaves
+        that frame and its scrollbar on the default light gray unless restyled.
+        """
+        t = self.theme
+        style = ttk.Style(self.win)
+        # Native vista drawing ignores these colors. Clam is the same theme the main window uses.
+        try:
+            if style.theme_use() != "clam":
+                style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure(
+            "DeathRecap.Vertical.TScrollbar",
+            background=t.panel_3,
+            troughcolor=t.panel,
+            arrowcolor=t.accent,
+            bordercolor=t.panel,
+            lightcolor=t.panel_3,
+            darkcolor=t.panel_3,
+            gripcount=0,
+            relief="flat",
+        )
+        style.map("DeathRecap.Vertical.TScrollbar", background=[("active", t.accent)])
+        style.configure(
+            "DeathRecap.TCombobox",
+            fieldbackground=t.panel_2,
+            background=t.panel_3,
+            foreground=t.text,
+            arrowcolor=t.accent,
+            bordercolor=t.line,
+            lightcolor=t.panel_2,
+            darkcolor=t.panel_2,
+            padding=(8, 5),
+        )
+        style.map(
+            "DeathRecap.TCombobox",
+            fieldbackground=[("readonly", t.panel_2)],
+            foreground=[("readonly", t.text)],
+            selectbackground=[("readonly", t.panel_2)],
+            selectforeground=[("readonly", t.text)],
+            bordercolor=[("focus", t.accent), ("readonly", t.line)],
+        )
+        style.configure(
+            "DeathRecap.ComboboxPopdownFrame",
+            background=t.panel_2,
+            bordercolor=t.panel_border,
+            lightcolor=t.panel_2,
+            darkcolor=t.panel_2,
+            relief="flat",
+            borderwidth=1,
+        )
+        spec = str(self.win)
+        for option, value in (
+            ("background", t.panel_2),
+            ("foreground", t.text),
+            ("activeBackground", t.primary),
+            ("activeForeground", t.primary_fg),
+            ("disabledForeground", t.muted),
+            ("selectColor", t.accent),
+            ("relief", "flat"),
+            ("borderWidth", 0),
+            ("font", "{Segoe UI} 9"),
+        ):
+            self.win.option_add(f"{spec}*Menu.{option}", value)
+        for option, value in (
+            ("background", t.panel_2),
+            ("foreground", t.text),
+            ("selectBackground", t.primary),
+            ("selectForeground", t.primary_fg),
+            ("highlightThickness", 0),
+            ("highlightBackground", t.panel_2),
+            ("relief", "flat"),
+            ("borderWidth", 0),
+            ("selectBorderWidth", 0),
+            ("font", "{Segoe UI} 9"),
+        ):
+            self.win.option_add(f"{spec}*Listbox.{option}", value)
+            self.win.option_add(f"{spec}*Menu*Listbox.{option}", value)
+
+    def _attach_combo(self, combo: ttk.Combobox) -> ttk.Combobox:
+        combo.configure(postcommand=lambda c=combo: self._skin_combo_popdown(c))
+        self._skin_combo_popdown(combo)
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            combo.bind(sequence, lambda event, widget=combo: self._on_combo_wheel(event, widget))
+        return combo
+
+    def _skin_combo_popdown(self, combo: ttk.Combobox) -> None:
+        t = self.theme
+        try:
+            popdown = combo.tk.eval(f"ttk::combobox::PopdownWindow {combo}")
+        except tk.TclError:
+            return
+        frame = f"{popdown}.f"
+        listbox = f"{frame}.l"
+        scrollbar = f"{frame}.sb"
+        try:
+            combo.tk.call(popdown, "configure", "-background", t.panel_border)
+            combo.tk.call(frame, "configure", "-style", "DeathRecap.ComboboxPopdownFrame")
+            combo.tk.call(scrollbar, "configure", "-style", "DeathRecap.Vertical.TScrollbar")
+            combo.tk.call(
+                listbox, "configure",
+                "-background", t.panel_2,
+                "-foreground", t.text,
+                "-selectbackground", t.primary,
+                "-selectforeground", t.primary_fg,
+                "-highlightthickness", 0,
+                "-highlightbackground", t.panel_2,
+                "-relief", "flat",
+                "-borderwidth", 0,
+                "-selectborderwidth", 0,
+                "-activestyle", "none",
+                "-font", "{Segoe UI} 9",
+            )
+        except tk.TclError:
+            return
+
+    def _wheel_notches(self, event) -> int:
+        number = getattr(event, "num", None)
+        if number == 4:
+            return -1
+        if number == 5:
+            return 1
+        delta = getattr(event, "delta", 0) or 0
+        if delta == 0:
+            return 0
+        return -1 if delta > 0 else 1
+
+    def _pointer_widget(self, event):
+        try:
+            return self.win.winfo_containing(event.x_root, event.y_root)
+        except tk.TclError:
+            return None
+
+    def _widget_is_under(self, widget, ancestor) -> bool:
+        while widget is not None:
+            if widget == ancestor:
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _scroll_under_pointer(self, event) -> bool:
+        notches = self._wheel_notches(event)
+        if not notches:
+            return False
+        widget = self._pointer_widget(event)
+        while widget is not None:
+            if widget in (self._list_canvas, self._list_inner, getattr(self, "_list_scroll", None)):
+                scroller = getattr(self, "_list_scroller", None)
+                if scroller is not None:
+                    scroller.scroll(notches, "units")
+                return True
+            if isinstance(widget, tk.Text):
+                # The text's own binding already scrolls when it has focus.
+                if getattr(event, "widget", None) is widget:
+                    return False
+                widget.yview_scroll(notches, "units")
+                return True
+            widget = getattr(widget, "master", None)
+        return False
+
+    def _on_window_wheel(self, event):
+        if self._scroll_under_pointer(event):
+            return "break"
+        return None
+
+    def _on_combo_wheel(self, event, combo):
+        pointer = self._pointer_widget(event)
+        popdown = f"{combo}.popdown"
+        pointer_name = "" if pointer is None else str(pointer)
+        over_combo = pointer is not None and self._widget_is_under(pointer, combo)
+        over_menu = pointer_name == popdown or pointer_name.startswith(popdown + ".")
+        if over_combo or over_menu:
+            return None
+        self._scroll_under_pointer(event)
+        return "break"
+
     def _build_layout(self) -> None:
         t = self.theme
+        self._install_theme_chrome()
         top = tk.Frame(self.win, bg=t.panel_2, padx=14, pady=9,
                        highlightthickness=1, highlightbackground=t.panel_border)
         top.pack(fill="x")
@@ -181,20 +432,20 @@ class DeathRecapWindow:
         row1 = tk.Frame(filter_box, bg=t.panel)
         row1.pack(fill="x", pady=(0, 5))
         tk.Label(row1, text="Show", bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
-        kind_cb = ttk.Combobox(
+        kind_cb = self._attach_combo(ttk.Combobox(
             row1, textvariable=self._filter_kind, values=("All", "Deaths", "Near-Deaths"),
-            state="readonly", width=13, style="Vaal.TCombobox",
-        )
+            state="readonly", width=13, style="DeathRecap.TCombobox",
+        ))
         kind_cb.pack(side="right")
         kind_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_filters())
 
         row2 = tk.Frame(filter_box, bg=t.panel)
         row2.pack(fill="x")
         tk.Label(row2, text="Character", bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
-        self._char_cb = ttk.Combobox(
+        self._char_cb = self._attach_combo(ttk.Combobox(
             row2, textvariable=self._filter_char, values=("All characters",),
-            state="readonly", width=15, style="Vaal.TCombobox",
-        )
+            state="readonly", width=15, style="DeathRecap.TCombobox",
+        ))
         self._char_cb.pack(side="right")
         self._char_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_filters())
 
@@ -202,10 +453,15 @@ class DeathRecapWindow:
 
         list_wrap = tk.Frame(sidebar, bg=t.panel)
         list_wrap.pack(fill="both", expand=True)
-        self._list_canvas = tk.Canvas(list_wrap, bg=t.panel, highlightthickness=0, bd=0)
-        list_scroll = ttk.Scrollbar(list_wrap, orient="vertical", command=self._list_canvas.yview)
-        self._list_canvas.configure(yscrollcommand=list_scroll.set)
-        list_scroll.pack(side="right", fill="y")
+        self._list_canvas = tk.Canvas(
+            list_wrap, bg=t.panel, highlightthickness=0, bd=0, yscrollincrement=24,
+        )
+        self._list_scroll = ttk.Scrollbar(
+            list_wrap, orient="vertical", style="DeathRecap.Vertical.TScrollbar",
+        )
+        self._list_scroller = SmoothCanvasScroller(self._list_canvas, self._list_scroll)
+        self._list_canvas.configure(yscrollcommand=self._list_scroll.set)
+        self._list_scroll.pack(side="right", fill="y")
         self._list_canvas.pack(side="left", fill="both", expand=True)
         self._list_inner = tk.Frame(self._list_canvas, bg=t.panel)
         self._list_win_id = self._list_canvas.create_window((0, 0), window=self._list_inner, anchor="nw")
@@ -273,10 +529,10 @@ class DeathRecapWindow:
         self._btn(ctrl, "+1f ▶", lambda: self.step_frame(1)).pack(side="left", padx=2)
         self._btn(ctrl, "Fatal hit", self._jump_fatal).pack(side="left", padx=(6, 4))
 
-        speed_cb = ttk.Combobox(
+        speed_cb = self._attach_combo(ttk.Combobox(
             ctrl, textvariable=self._speed_var, values=_PLAYBACK_SPEEDS,
-            state="readonly", width=5, style="Vaal.TCombobox",
-        )
+            state="readonly", width=5, style="DeathRecap.TCombobox",
+        ))
         speed_cb.pack(side="left", padx=4)
 
         self._btn(ctrl, "Export PNG", self._export_png).pack(side="right", padx=(4, 0))
@@ -358,6 +614,7 @@ class DeathRecapWindow:
             hits_card, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
             font=("Segoe UI", 8), wrap="word", height=7, padx=8, pady=6,
             highlightthickness=1, highlightbackground=t.line,
+            insertbackground=t.text, selectbackground=t.primary, selectforeground=t.primary_fg,
         )
         self._hits_text.pack(fill="both", expand=True, pady=(5, 0))
         self._hits_text.configure(state="disabled")
@@ -371,6 +628,7 @@ class DeathRecapWindow:
             audit_card, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
             font=("Segoe UI", 8), wrap="word", height=7, padx=8, pady=6,
             highlightthickness=1, highlightbackground=t.line,
+            insertbackground=t.text, selectbackground=t.primary, selectforeground=t.primary_fg,
         )
         self._audit_text.pack(fill="both", expand=True, pady=(5, 0))
         self._audit_text.configure(state="disabled")
@@ -393,6 +651,7 @@ class DeathRecapWindow:
             wrap, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
             font=("Segoe UI", 9), wrap="word", padx=12, pady=10,
             highlightthickness=1, highlightbackground=t.line,
+            insertbackground=t.text, selectbackground=t.primary, selectforeground=t.primary_fg,
         )
         self._analytics_text.pack(fill="both", expand=True)
         self._analytics_text.configure(state="disabled")
@@ -984,7 +1243,7 @@ class DeathRecapWindow:
 
     def _export_gif(self) -> None:
         if not self._selected_entry or not self._frames:
-            messagebox.showinfo("Export GIF", "No visual replay frames are saved for this entry.", parent=self.win)
+            self._prompt("Export GIF", "No visual replay frames are saved for this entry.")
             return
         default_name = f"vaalauras_death_{self._selected_entry['id']}.gif"
         path = filedialog.asksaveasfilename(
@@ -998,7 +1257,7 @@ class DeathRecapWindow:
             export_recap_gif(self._selected_entry, self._frames, path)
             self._status_var.set("Exported GIF!")
         except Exception as err:
-            messagebox.showerror("Export failed", str(err), parent=self.win)
+            self._prompt("Export failed", str(err), error=True)
 
     def _export_png(self) -> None:
         if not self._selected_entry:
@@ -1015,7 +1274,7 @@ class DeathRecapWindow:
             export_recap_png(self._selected_entry, self._frames, path)
             self._status_var.set("Exported PNG!")
         except Exception as err:
-            messagebox.showerror("Export failed", str(err), parent=self.win)
+            self._prompt("Export failed", str(err), error=True)
 
     def _delete_selected(self) -> None:
         if not self._selected_id:
@@ -1027,7 +1286,11 @@ class DeathRecapWindow:
     def _clear_all(self) -> None:
         if not self._entries:
             return
-        if messagebox.askyesno("Clear Death Recaps", "Delete all saved death recaps and replay clips?", parent=self.win):
+        if self._prompt(
+            "Clear Death Recaps",
+            "Delete all saved death recaps and replay clips?",
+            confirm=True,
+        ):
             self.store.clear_all()
             self._selected_id = None
             self.refresh()
