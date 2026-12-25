@@ -193,6 +193,19 @@ def normalize_debuff_rules(value):
             unit = data.get("threshold_unit", "auto")
             if unit in THRESHOLD_UNITS and unit != "auto":
                 rule["threshold_unit"] = unit
+        sb = data.get("stack_bar")
+        if isinstance(sb, dict):
+            bar_cfg = {"segments": 3, "width": 160, "height": 14, "color": "#58c4ff"}
+            for field, low, high in (("segments", 1, 30), ("width", 40, 600), ("height", 6, 48)):
+                if field in sb:
+                    try:
+                        bar_cfg[field] = max(low, min(high, int(sb[field])))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            sb_color = sb.get("color")
+            if isinstance(sb_color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", sb_color):
+                bar_cfg["color"] = sb_color.lower()
+            rule["stack_bar"] = bar_cfg
         if rule:
             rules[name] = rule
     return rules

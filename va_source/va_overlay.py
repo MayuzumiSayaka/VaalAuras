@@ -23,6 +23,9 @@ from va_config import (
     DEFAULT_KEY_TEXT,
     DEFAULT_OVERFLOW_TEXTURE,
     DEFAULT_POLL_DELAY,
+    DEFAULT_PROGRESS_BAR_COLORS,
+    active_stack_bars,
+    parse_stack_bar_key,
     BAR_LABELS,
     BAR_TEXT_ANCHORS,
     CD_GLOW_FRAMES,
@@ -865,6 +868,7 @@ class _EffectSlotView(NamedTuple):
     automatic: bool = False
     dim: bool = False
     fast_glow: bool = False
+    progress: float = 1.0
 
 
 def _format_skill_cooldown(remaining, settings):
@@ -1305,6 +1309,7 @@ class OverlayRenderer:
                     automatic=rule.get("display") != slot,
                     dim=is_missing,
                     fast_glow=is_expiring,
+                    progress=0.0 if is_missing else (view.swipe_fraction if view.timer_visible else 1.0),
                 )))
         return tuple(views)
 
@@ -1484,14 +1489,11 @@ class OverlayRenderer:
                 canvas.itemconfigure(info["text_id"], text=label, state=text_state)
 
     @staticmethod
-    def _create_exerted_bar(canvas, skill_key, rect, settings, sx, sy, *, preview=False, border_color="#000000"):
+    def _create_segmented_bar(canvas, rect, settings, *, segments, color, theme_module,
+                              preview=False, border_color="#000000", label="", show_count=False):
         x, y, w, h = rect
-        cfg = exerted_bar_configs(settings).get(skill_key)
-        if cfg is None:
-            cfg = exerted_counter_config(settings, skill_key)
-        segments = max(1, int(cfg["segments"]))
-        color = cfg.get("color", DEFAULT_EXERTED_COLOR)
-        theme = _overlay_skin_theme(rect, overlay_theme(settings, "skills"))
+        segments = max(1, int(segments))
+        theme = _overlay_skin_theme(rect, overlay_theme(settings, theme_module))
         if theme is None:
             canvas.create_polygon(*_bar_points(x, y, w, h, 0), fill="#000000", outline="")
         fx, fy = x + 1, y + 1
@@ -1518,8 +1520,19 @@ class OverlayRenderer:
             skin = _overlay_skin(canvas, rect, theme, "resource_border", selection=selection)
         elif selection:
             canvas.create_rectangle(x - 1, y - 1, x + w, y + h, outline=border_color, dash=(2, 2))
+        name_shadow = name_text = count_shadow = count_text = None
+        if show_count and h >= 11:
+            px = max(7, min(14, round(h * 0.64)))
+            font = ("Segoe UI", -px, "bold")
+            cy = y + h / 2
+            if label:
+                max_chars = max(3, int((fw - 34) / max(5.5, px * 0.56)))
+                clipped = label if len(label) <= max_chars else label[: max_chars - 1].rstrip() + "\u2026"
+                name_shadow = canvas.create_text(fx + 5, cy + 1, text=clipped, anchor="w", fill="#08070a", font=font)
+                name_text = canvas.create_text(fx + 4, cy, text=clipped, anchor="w", fill="#ffecd1", font=font)
+            count_shadow = canvas.create_text(fx + fw - 3, cy + 1, text="", anchor="e", fill="#08070a", font=font)
+            count_text = canvas.create_text(fx + fw - 4, cy, text="", anchor="e", fill="#ffffff", font=font)
         return {
-            "skill_key": skill_key,
             "rect": rect,
             "fill_rect": (fx, fy, fw, fh),
             "segments": segments,
@@ -1527,15 +1540,46 @@ class OverlayRenderer:
             "fill_id": fill_id,
             "skin": skin,
             "divider": divider,
+            "name_shadow": name_shadow,
+            "name_text": name_text,
+            "count_shadow": count_shadow,
+            "count_text": count_text,
             "last_state": None,
         }
+
+    @classmethod
+    def _create_exerted_bar(cls, canvas, skill_key, rect, settings, sx, sy, *, preview=False, border_color="#000000"):
+        cfg = exerted_bar_configs(settings).get(skill_key)
+        if cfg is None:
+            cfg = exerted_counter_config(settings, skill_key)
+        info = cls._create_segmented_bar(
+            canvas, rect, settings,
+            segments=cfg["segments"], color=cfg.get("color", DEFAULT_EXERTED_COLOR),
+            theme_module="skills", preview=preview, border_color=border_color,
+        )
+        info["skill_key"] = skill_key
+        return info
+
+    @classmethod
+    def _create_stack_bar(cls, canvas, key, kind, name, cfg, rect, settings, *, preview=False, border_color="#000000"):
+        info = cls._create_segmented_bar(
+            canvas, rect, settings,
+            segments=cfg.get("segments", 3), color=cfg.get("color", "#58c4ff"),
+            theme_module=kind, preview=preview, border_color=border_color,
+            label=name, show_count=True,
+        )
+        info["stack_key"] = key
+        info["kind"] = kind
+        info["name"] = name
+        return info
 
     @staticmethod
     def _update_exerted_bar(canvas, info, count):
         segments = info["segments"]
-        filled_segments = max(0, min(segments, int(count or 0)))
+        raw_count = max(0, int(count or 0))
+        filled_segments = min(segments, raw_count)
         color = info["color"]
-        state = (filled_segments, color)
+        state = (filled_segments, raw_count, color)
         if state == info["last_state"]:
             return
         info["last_state"] = state
@@ -1546,6 +1590,32 @@ class OverlayRenderer:
             canvas.itemconfigure(info["fill_id"], fill=color, state="normal")
         else:
             canvas.itemconfigure(info["fill_id"], state="hidden")
+        if info.get("count_text") is not None:
+            txt = f"{raw_count}/{segments}"
+            canvas.itemconfigure(info["count_shadow"], text=txt)
+            canvas.itemconfigure(info["count_text"], text=txt)
+
+    def _sample_stack_bar_counts(self):
+        return {
+            key: max(1, min(cfg.get("segments", 3), round(cfg.get("segments", 3) * 0.67)))
+            for key, _kind, _name, cfg in active_stack_bars(self.settings)
+        }
+
+    def _live_stack_bar_counts(self):
+        counts = {}
+        active_by_kind = {}
+        for key, kind, name, _cfg in active_stack_bars(self.settings):
+            if kind not in active_by_kind:
+                tracker = self._effect_trackers.get(kind)
+                active_by_kind[kind] = {e.name: e for e in (tracker.current() if tracker is not None else ())}
+            effect = active_by_kind[kind].get(name)
+            if effect is None:
+                counts[key] = 0
+            elif effect.magnitude_flat is not None:
+                counts[key] = effect.magnitude_flat
+            else:
+                counts[key] = 1
+        return counts
 
     def _sample_exerted_counts(self):
         samples = (3, 5, 4, 2, 6, 3, 4, 2)
@@ -1583,11 +1653,52 @@ class OverlayRenderer:
     def _create_effect_slot(self, canvas, rect, slot, *, preview=False):
         x, y, w, h = rect
         group, number = EFFECT_SLOT_GROUPS[slot]
-        kind = self.settings[group].get("kind", group)
+        cfg = self.settings[group]
+        kind = cfg.get("kind", group)
+        is_progress_bar = cfg.get("display_mode") == "Bars" and w > h + 8
         theme = overlay_theme(self.settings, kind)
         frame_color = "#548969" if kind == "buffs" else "#905a52"
         outline = GOLD_HI if preview and slot in self._selected_effect_slots else frame_color
         recess = slot_recess(_overlay_skin_theme(rect, theme))
+        if is_progress_bar:
+            frame = canvas.create_rectangle(x, y, x + w - 1, y + h - 1,
+                                            fill=self.settings["colors"]["bg"], outline=outline,
+                                            state="normal" if preview else "hidden", tags="effect_frame")
+            icon_size = max(1, h - 2)
+            icon = canvas.create_image(x + 1, y + 1, anchor="nw", state="hidden")
+            bar_x = x + h
+            bar_y = y + 1
+            bar_w = max(4, w - h - 1)
+            bar_h = max(1, h - 2)
+            bar_color = cfg.get("bar_color") or DEFAULT_PROGRESS_BAR_COLORS[kind]
+            bar_fill = canvas.create_rectangle(bar_x, bar_y, bar_x + 1, bar_y + bar_h,
+                                               fill=bar_color, outline="", state="hidden")
+            glow = canvas.create_image(x, y, anchor="nw", state="hidden")
+            skin = _overlay_skin(canvas, rect, theme, "resource_border", visible=preview,
+                                 selection=GOLD_HI if preview and slot in self._selected_effect_slots else None)
+            px = max(7, min(14, round(h * 0.44)))
+            bar_font = ("Segoe UI", -px, "bold")
+            cy = y + h / 2
+            bar_name_shadow = canvas.create_text(bar_x + 6, cy + 1, anchor="w", fill="#000000", font=bar_font, state="hidden")
+            bar_name = canvas.create_text(bar_x + 5, cy, anchor="w", fill="#ffffff", font=bar_font, state="hidden")
+            shadow = canvas.create_text(x + w - 5, cy + 1, anchor="e", fill="#000000", font=bar_font, state="hidden", tags="effect_timer")
+            timer = canvas.create_text(x + w - 6, cy, anchor="e", fill="#ffffff", font=bar_font, state="hidden", tags="effect_timer")
+            caption, caption_items = "", ()
+            if preview:
+                caption = f"{CUSTOM_EFFECT_BARS.index(group) + 1}.{number}" if group in CUSTOM_EFFECT_BARS else number
+                caption_items = (
+                    canvas.create_text(bar_x + 6, cy + 1, text=f"Bar {caption}", anchor="w", fill="#000000", font=bar_font),
+                    canvas.create_text(bar_x + 5, cy, text=f"Bar {caption}", anchor="w", fill="#b8a898", font=bar_font),
+                )
+            return {"frame": frame, "icon": icon, "swipe": None, "swipe_photo": None,
+                    "shadow": shadow, "timer": timer, "timer_font": bar_font, "glow": glow,
+                    "badge": None, "badge_is_image": False, "badge_photo": None, "badge_opacity": None,
+                    "label_shadow": None, "label": None, "size": icon_size, "center": (x + w - 6, cy),
+                    "caption": caption, "caption_items": caption_items,
+                    "is_progress_bar": True, "bar_rect": (bar_x, bar_y, bar_w, bar_h),
+                    "bar_fill": bar_fill, "bar_color": bar_color,
+                    "bar_name_shadow": bar_name_shadow, "bar_name": bar_name,
+                    "preview": preview, "view": _EffectSlotView(), "rect": rect, "skin": skin, "seal": None}
         frame = canvas.create_rectangle(x, y, x + w - 1, y + h - 1,
                                         fill=recess or "#24191c", outline=outline,
                                         state="normal" if preview else "hidden", tags="effect_frame")
@@ -1658,8 +1769,12 @@ class OverlayRenderer:
         for info in slots.values():
             view = info["view"]
             frame_idx = (phase * 2) % 84 if view.fast_glow else phase
-            key = ((info["size"], view.glow, frame_idx, view.glow_style)
-                   if view.glow and ImageTk is not None else None)
+            if info.get("is_progress_bar"):
+                _, _, rw, rh = info["rect"]
+                key = ((rw, rh, view.glow, frame_idx, "bar") if view.glow and ImageTk is not None else None)
+            else:
+                key = ((info["size"], view.glow, frame_idx, view.glow_style)
+                       if view.glow and ImageTk is not None else None)
             active |= key is not None
             if key == info.get("glow_key"):
                 continue
@@ -1668,8 +1783,12 @@ class OverlayRenderer:
                 cache = self._effect_glow_photos
                 photo = _lru_get(cache, key)
                 if photo is None:
-                    size, color, frame, style = key
-                    image = effect_glow_image(size, size, ImageColor.getrgb(color), frame, style)
+                    if info.get("is_progress_bar"):
+                        rw, rh, color, frame, _ = key
+                        image = resource_glow_image(rw, rh, 0, ImageColor.getrgb(color), frame, framed=bool(info["skin"]))
+                    else:
+                        size, color, frame, style = key
+                        image = effect_glow_image(size, size, ImageColor.getrgb(color), frame, style)
                     photo = ImageTk.PhotoImage(image, master=_tk_master(canvas))
                     _lru_put(cache, key, photo, _EFFECT_GLOW_CACHE_MAX)
             info["glow_key"], info["glow_photo"] = key, photo
@@ -1739,6 +1858,52 @@ class OverlayRenderer:
             group, _ = EFFECT_SLOT_GROUPS[slot]
             opacity = max(0, min(100, int(self.settings[group].get("badge_opacity", DEFAULT_BADGE_OPACITY))))
             if info["view"] == view and info.get("badge_opacity") == opacity:
+                continue
+            if info.get("is_progress_bar"):
+                active_slot = bool(view.artwork or view.name)
+                size = info["size"]
+                if view.artwork != info["view"].artwork or view.dim != info["view"].dim:
+                    if isinstance(view.artwork, bytes) and ImageTk is not None:
+                        image = Image.frombytes("RGB", (CAPTURED_ICON_SIZE, CAPTURED_ICON_SIZE), view.artwork)
+                        icon = ImageTk.PhotoImage(image.resize((size, size), Image.Resampling.LANCZOS),
+                                                  master=_tk_master(canvas))
+                    else:
+                        icon = self._get_hud_icon(view.artwork, size, dim=view.dim)
+                    info["icon_photo"] = icon
+                    canvas.itemconfigure(info["icon"], image=icon or "", state="normal" if icon else "hidden")
+                vis_state = "normal" if (active_slot or info["preview"]) else "hidden"
+                canvas.itemconfigure(info["frame"], state=vis_state)
+                if info.get("skin"):
+                    canvas.itemconfigure(info["skin"][0], state=vis_state)
+                for item in info["caption_items"]:
+                    canvas.itemconfigure(item, state="hidden" if active_slot else "normal")
+                bx, by, bw, bh = info["bar_rect"]
+                fill_frac = max(0.0, min(1.0, float(view.progress))) if active_slot else 0.0
+                filled = round(bw * fill_frac)
+                if active_slot and filled > 0:
+                    fill_col = view.glow if (view.glow and not view.dim) else info["bar_color"]
+                    canvas.coords(info["bar_fill"], bx, by, bx + filled, by + bh)
+                    canvas.itemconfigure(info["bar_fill"], fill=fill_col, state="normal")
+                else:
+                    canvas.itemconfigure(info["bar_fill"], state="hidden")
+                display_name = ""
+                if active_slot:
+                    display_name = f"{view.name} ({view.percent})" if view.percent else view.name
+                    if view.dim:
+                        display_name = f"{display_name} (Missing)"
+                    px = abs(info["timer_font"][1])
+                    reserve = 38 if view.timer else 12
+                    max_chars = max(4, int((bw - reserve) / max(5.5, px * 0.56)))
+                    if len(display_name) > max_chars:
+                        display_name = display_name[: max_chars - 1].rstrip() + "\u2026"
+                name_state = "normal" if display_name else "hidden"
+                for item in (info["bar_name_shadow"], info["bar_name"]):
+                    canvas.itemconfigure(item, text=display_name, state=name_state)
+                t_state = "normal" if (active_slot and view.timer) else "hidden"
+                for item in (info["shadow"], info["timer"]):
+                    canvas.itemconfigure(item, text=view.timer, state=t_state)
+                info["view"] = view
+                info["badge_opacity"] = opacity
                 continue
             if view.automatic != info["view"].automatic:
                 for item in info["caption_items"]:
@@ -1971,10 +2136,34 @@ class OverlayRenderer:
             surfaces.append(self._create_overlay_surface())
             self._overlay_shown = False
         canvases = {}
+        self._overlay_surface_alphas = []
+        self._overlay_last_fade_alphas = []
+        fade_factor = getattr(self, "_overlay_fade_factor", 1.0)
         for (window, canvas), (alpha, modules) in zip(surfaces, plan):
-            window.attributes("-alpha", alpha / 100)
+            eff = max(0.05, min(1.0, round(alpha * fade_factor) / 100.0))
+            window.attributes("-alpha", eff)
+            self._overlay_surface_alphas.append(alpha)
+            self._overlay_last_fade_alphas.append(eff)
             canvases.update(dict.fromkeys(modules, canvas))
         return canvases
+
+    def _apply_overlay_fade(self, factor: float) -> None:
+        self._overlay_fade_factor = max(0.05, min(1.0, float(factor)))
+        surfaces = getattr(self, "_overlay_surfaces", ())
+        base_alphas = getattr(self, "_overlay_surface_alphas", ())
+        last_alphas = getattr(self, "_overlay_last_fade_alphas", None)
+        if not surfaces or len(base_alphas) != len(surfaces):
+            return
+        if last_alphas is None or len(last_alphas) != len(surfaces):
+            last_alphas = self._overlay_last_fade_alphas = [None] * len(surfaces)
+        for idx, ((window, _canvas), base_alpha) in enumerate(zip(surfaces, base_alphas)):
+            eff = max(0.05, min(1.0, round(base_alpha * self._overlay_fade_factor) / 100.0))
+            if eff != last_alphas[idx]:
+                last_alphas[idx] = eff
+                try:
+                    window.attributes("-alpha", eff)
+                except tk.TclError:
+                    pass
 
     def _show_overlay(self):
         if getattr(self, "_overlay_shown", False):
@@ -2128,10 +2317,12 @@ class OverlayRenderer:
                    if key in EFFECT_SLOT_GROUPS and alpha[self._effect_module(key)]}
         exerted_bars = {key: rect for key, rect in icons.items()
                         if key.startswith("exerted:") and alpha["skills"]}
+        stack_bars = {key: rect for key, rect in icons.items()
+                      if (parsed := parse_stack_bar_key(key)) is not None and alpha[parsed[0]]}
         left, top, right, bottom = 0, 0, 1, 1
         wings = divinity_wing_layout(self.settings, bars, sx, sy)
         globe_members = resource_globe_members(self.settings)
-        for x, y, w, h in (*charms.values(), *flasks.values(), *exerted_bars.values(), *(rect for _, rect in wings)):
+        for x, y, w, h in (*charms.values(), *flasks.values(), *exerted_bars.values(), *stack_bars.values(), *(rect for _, rect in wings)):
             left, top = min(left, x), min(top, y)
             right, bottom = max(right, x + w), max(bottom, y + h)
         for name, (x, y, w, h) in bars.items():
@@ -2186,7 +2377,7 @@ class OverlayRenderer:
                         _, sy0, _, sh0 = slots[sid]
                         top = min(top, sy0 - max(12, round(sh0 * 0.44)))
 
-        return sx, sy, bars, slots, effects, charms, flasks, exerted_bars, (left - 2, top - 2, right - left + 4, bottom - top + 4)
+        return sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, (left - 2, top - 2, right - left + 4, bottom - top + 4)
 
     def _apply_overlay_geometry(self):
         if self.overlay is None:
@@ -2254,7 +2445,7 @@ class OverlayRenderer:
         appearance_changed = cache["ui_key"] != ui_key
         if appearance_changed:
             cache["ui_key"] = ui_key
-            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, bounds = self._overlay_scene(monitor, hidden_bars)
+            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, bounds = self._overlay_scene(monitor, hidden_bars)
             left, top, width, height = bounds
             cfg = self.settings["skills"]
             flask_cfg = self.settings["flasks"]
@@ -2270,6 +2461,7 @@ class OverlayRenderer:
                 plan,
                 sx, sy, left, top, width, height, tuple(bars.items()), tuple(slots.items()), tuple(effects.items()),
                 tuple(charms.items()), tuple(flasks.items()), tuple(exerted_bars.items()), exerted_sig,
+                tuple(stack_bars.items()),
                 flask_cfg.get("border"), flask_cfg.get("show_text"),
                 flask_cfg.get("orientation"),
                 wings, globe_members,
@@ -2282,8 +2474,12 @@ class OverlayRenderer:
                 tuple(cfg.get(field, DEFAULT_KEY_TEXT[field]) for field in DEFAULT_KEY_TEXT),
                 tuple((group, kind,
                        *(self.settings[group][field] for field in TIMER_TEXT_RANGES),
-                       self.settings[group].get("badge_opacity", DEFAULT_BADGE_OPACITY))
+                       self.settings[group].get("badge_opacity", DEFAULT_BADGE_OPACITY),
+                       self.settings[group].get("display_mode", "Icons"),
+                       self.settings[group].get("bar_width", 180),
+                       self.settings[group].get("bar_color", ""))
                       for group, kind in effect_bars(self.settings)),
+                tuple((k, tuple(sorted(c.items()))) for k, _kind, _name, c in active_stack_bars(self.settings)),
                 tuple((s["id"], s["key"], s["name"], s["icon"]) for s in visible_slots),
             )
             if cache["layout_sig"] != layout_sig:
@@ -2295,7 +2491,7 @@ class OverlayRenderer:
                 for canvas in static_shapes:
                     canvas.delete("all")
                 cache["layout_sig"] = layout_sig
-                cache["bars"], cache["skills"], cache["exerted"], cache["effects"] = {}, {}, {}, {}
+                cache["bars"], cache["skills"], cache["exerted"], cache["stack_bars"], cache["effects"] = {}, {}, {}, {}, {}
                 cache["linux_shapes"] = {}
                 bar_canvas = canvases.get("bars")
                 if bar_canvas is not None:
@@ -2326,6 +2522,20 @@ class OverlayRenderer:
                         rect = x - left, y - top, w, h
                         cache["exerted"][key] = self._create_exerted_bar(skill_canvas, key[8:], rect, self.settings, sx, sy)
                         static_shapes[skill_canvas].append(rect)
+                stack_meta = {key: (kind, name, cfg) for key, kind, name, cfg in active_stack_bars(self.settings)}
+                for key, (x, y, w, h) in stack_bars.items():
+                    meta = stack_meta.get(key)
+                    if meta is None:
+                        continue
+                    kind, name, sb_cfg = meta
+                    sb_canvas = canvases.get(kind)
+                    if sb_canvas is not None:
+                        rect = x - left, y - top, w, h
+                        cache["stack_bars"][key] = (
+                            sb_canvas,
+                            self._create_stack_bar(sb_canvas, key, kind, name, sb_cfg, rect, self.settings),
+                        )
+                        static_shapes[sb_canvas].append(rect)
                 effect_modules = cache["effect_modules"] = {}
                 for slot, (x, y, w, h) in effects.items():
                     module = self._effect_module(slot)
@@ -2388,6 +2598,10 @@ class OverlayRenderer:
         if skill_canvas is not None:
             for key, info in cache.get("exerted", {}).items():
                 self._update_exerted_bar(skill_canvas, info, exerted_by_skill.get(key[8:], 0))
+        if cache.get("stack_bars"):
+            stack_counts = self._sample_stack_bar_counts() if self.overlay_test_mode else self._live_stack_bar_counts()
+            for key, (sb_canvas, info) in cache["stack_bars"].items():
+                self._update_exerted_bar(sb_canvas, info, stack_counts.get(key, 0))
         for module, items in cache["effect_modules"].items():
             self._update_effect_slots(canvases[module], items, effect_views)
         charm_views = sample_charms() if self.overlay_test_mode else self._charm_views

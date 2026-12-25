@@ -49,16 +49,22 @@ from va_config import (
     CHARM_LAYOUT_RANGES,
     DEBUFF_LAYOUT_RANGES,
     DEFAULT_BADGE_OPACITY,
+    DEFAULT_COMBAT_FADE,
     DEFAULT_KEY_TEXT,
     DEFAULT_RESOURCE_ANCHORS,
     DEFAULT_SETTINGS,
     DETECTION_SYSTEM_CUDA,
     DETECTION_SYSTEM_DIRECTML,
     DETECTION_SYSTEM_ROCM,
+    EFFECT_BAR_WIDTH_RANGE,
+    EFFECT_DISPLAY_MODES,
     EFFECT_GROUPS,
     EXERTED_HEIGHT_RANGE,
     EXERTED_SEGMENTS_RANGE,
     EXERTED_WIDTH_RANGE,
+    STACK_BAR_HEIGHT_RANGE,
+    STACK_BAR_SEGMENTS_RANGE,
+    STACK_BAR_WIDTH_RANGE,
     FLASK_LABELS,
     FLASK_LAYOUT_RANGES,
     FLASK_ORIENTATIONS,
@@ -88,13 +94,16 @@ from va_config import (
     RESOURCE_BORDER_GLOW_KEYS,
     RESOURCE_CONDITIONAL_COLOR_KEYS,
     TIMER_TEXT_RANGES,
+    active_stack_bars,
     active_warcry_skills,
     available_detection_systems,
+    clean_combat_fade,
     clean_exerted_counters,
     clean_resource_textures,
     exerted_bar_key,
     exerted_counter_config,
     normalize_detection_system,
+    parse_stack_bar_key,
 )
 from va_charms import charm_name_from_artwork
 from va_controls import SettingsControls
@@ -349,7 +358,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._last_ui_status = None
         self._last_preview_sig = None
         self._last_overlay_ver = None
-        self._overlay_cache = {"layout_sig": None, "bars": {}, "skills": {}, "exerted": {}, "effects": {}}
+        self._overlay_cache = {"layout_sig": None, "bars": {}, "skills": {}, "exerted": {}, "stack_bars": {}, "effects": {}}
+        self.settings["combat_fade"] = clean_combat_fade(self.settings.get("combat_fade"))
+        self._last_combat_at = 0.0
+        self._overlay_fade_factor = 1.0
         self.perf_monitor = PerfSessionRecorder()
         self.perf_monitor.set_enabled(bool(self.settings.get("perf_monitor", {}).get("enabled", False)))
         self.perf_monitor.record_event("session", "VaalAuras started.")
@@ -602,6 +614,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                     field != "show_unconfigured" or key in EFFECT_GROUPS
                                 ):
                                     settings[key][field] = value[field]
+                            if key in CUSTOM_EFFECT_BARS and value.get("display_mode") in EFFECT_DISPLAY_MODES:
+                                settings[key]["display_mode"] = value["display_mode"]
+                            bar_color = value.get("bar_color")
+                            if isinstance(bar_color, str) and (bar_color == "" or re.fullmatch(r"#[0-9a-fA-F]{6}", bar_color)):
+                                settings[key]["bar_color"] = bar_color
                             settings[key]["rules"] = normalize_debuff_rules(value.get("rules"))
                         elif key == "charms":
                             if isinstance(value.get("empty_glow"), bool):
@@ -747,6 +764,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             settings[key]["unit"] = value["unit"]
                     elif key == "death_recap" and isinstance(value, dict):
                         settings[key] = normalize_death_recap_settings(value)
+                    elif key == "combat_fade" and isinstance(value, dict):
+                        settings[key] = clean_combat_fade(value)
                     elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
                                  "preview_snap", "show_skill_change_alerts"):
                         if isinstance(value, bool):
@@ -768,7 +787,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if type(value) in (int, float) and 0 <= value <= time.time():
                             settings[key] = value
                     elif key in settings and key not in (*CUSTOM_EFFECT_BARS, "colors", "bar_visibility", "search_zones", "skills", "debuffs", "buffs", "charms", "flasks", "layout_presets", "layout_specific_config",
-                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "perf_monitor", "death_recap"):
+                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "perf_monitor", "death_recap", "combat_fade"):
                         settings[key] = value
         except (OSError, json.JSONDecodeError, TypeError): pass
 
@@ -1462,7 +1481,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _open_layout_export(self, menu, source):
         try:
             settings = self._layout_share_settings(source)
-            for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "death_recap", "hotkeys",
+            for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "death_recap", "combat_fade", "hotkeys",
                               "last_manual_update_check"):
                 settings.pop(local_key, None)
             copy_local_layout_sounds(settings, {})
@@ -1984,6 +2003,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 return [("Bar height", entry, "height", *EXERTED_HEIGHT_RANGE),
                         ("Bar width (0 = automatic)", entry, "width", *EXERTED_WIDTH_RANGE),
                         ("Divisions", entry, "segments", *EXERTED_SEGMENTS_RANGE)]
+            if parse_stack_bar_key(name) is not None:
+                for key, _kind, _eff_name, sb in active_stack_bars(draft_settings):
+                    if key == name:
+                        return [("Bar height", sb, "height", *STACK_BAR_HEIGHT_RANGE),
+                                ("Bar width", sb, "width", *STACK_BAR_WIDTH_RANGE),
+                                ("Segments", sb, "segments", *STACK_BAR_SEGMENTS_RANGE)]
+                return []
             group = ICON_SLOT_GROUPS[name][0] if name in ICON_SLOT_GROUPS else "skills"
             if group == "charms":
                 return [("Icon size (all charms)", draft_settings[group], "slot_size", *CHARM_LAYOUT_RANGES["slot_size"]),
@@ -1995,7 +2021,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             low, high = (32, 72) if group == "skills" else DEBUFF_LAYOUT_RANGES["slot_size"]
             label = (effect_bar_label(group, draft_settings[group]["kind"])
                      if group in CUSTOM_EFFECT_BARS else f"all {group}")
-            return [(f"Icon size ({label})", draft_settings[group], "slot_size", low, high)]
+            opts = [(f"Icon size ({label})", draft_settings[group], "slot_size", low, high)]
+            if group in CUSTOM_EFFECT_BARS and draft_settings[group].get("display_mode") == "Bars":
+                opts.append((f"Bar width ({label})", draft_settings[group], "bar_width", *EFFECT_BAR_WIDTH_RANGE))
+            return opts
 
         slot_glows = {}
 
@@ -2059,6 +2088,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 result[f"skill:{slot['id']}"] = f"Skill {tag}"
             for skill_key, display_name in active_warcry_skills(draft_settings):
                 result[exerted_bar_key(skill_key)] = f"{display_name} exerted bar"
+            for key, _kind, effect_name, _sb in active_stack_bars(draft_settings):
+                result[key] = f"{effect_name} stack bar"
             return result
 
         labels = build_labels()
@@ -2717,6 +2748,41 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._run_main_thread_gc(cuda_empty_cache=True, trim=True)
 
 
+    _COMBAT_FADE_RAMP_SECONDS = 0.45
+
+    def _is_in_combat(self, now, cd_anim=(), resource_values=None):
+        if self.overlay_test_mode or self._calibration_only or self.status not in ("running", "warning"):
+            return True
+        if any(step > 0 or (text and not text.endswith("%")) for _sid, step, text, _glow in cd_anim):
+            return True
+        debuff_tracker = self._effect_trackers.get("debuffs")
+        if debuff_tracker is not None and debuff_tracker.current(now):
+            return True
+        values = resource_values if resource_values is not None else self._values()
+        for name in ("life", "shield", "ward", "mana"):
+            cur, mx = values.get(name, (None, None))
+            if cur is not None and mx is not None and mx > 0 and cur < mx:
+                return True
+        return False
+
+    def _combat_fade_factor(self, now, cd_anim=(), resource_values=None):
+        cfg = self.settings.get("combat_fade")
+        if not isinstance(cfg, dict) or not cfg.get("enabled", False):
+            return 1.0, False
+        if self._is_in_combat(now, cd_anim, resource_values):
+            self._last_combat_at = now
+            return 1.0, False
+        linger = float(cfg.get("linger_seconds", DEFAULT_COMBAT_FADE["linger_seconds"]))
+        elapsed_idle = now - float(getattr(self, "_last_combat_at", 0.0))
+        if elapsed_idle < linger:
+            return 1.0, False
+        target = max(0.05, min(1.0, int(cfg.get("idle_alpha", DEFAULT_COMBAT_FADE["idle_alpha"])) / 100.0))
+        ramp_t = elapsed_idle - linger
+        if ramp_t < self._COMBAT_FADE_RAMP_SECONDS:
+            frac = max(0.0, min(1.0, ramp_t / self._COMBAT_FADE_RAMP_SECONDS))
+            return 1.0 - (1.0 - target) * frac, True
+        return target, False
+
     def _tick(self):
         tick_t0 = time.perf_counter()
         perf_mon = getattr(self, "perf_monitor", None)
@@ -3032,10 +3098,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 hidden_bars = self._overlay_hidden_bars(resource_values)
                 globe_values = (tuple(resource_values[name] for globe in globe_members.values() for name in globe.values())
                                 if resource_values else ())
+                stack_counts = (() if self.overlay_test_mode or not active_stack_bars(self.settings)
+                                else tuple(sorted(self._live_stack_bar_counts().items())))
                 cur_overlay_ver = (
                     self._stats_version, self._skills_version, hidden_bars, globe_values,
                     self._ui_dirty_counter, self.overlay_test_mode, cd_anim, overlay_effects,
-                    self._charm_views, self._flask_views,
+                    stack_counts, self._charm_views, self._flask_views,
                     self._sample_glow_frame(time.monotonic()) if self.overlay_test_mode and show_demo else 0,
                 )
                 overlay_redrawn = False
@@ -3061,13 +3129,15 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                                       skill_slots=slots, bars=shown_bars, hidden_bars=hidden_bars)
                     else:
                         overlay_render_pending = True
+                fade_factor, fade_animating = self._combat_fade_factor(now_tick, cd_anim, resource_values)
+                self._apply_overlay_fade(fade_factor)
                 self._show_overlay()
                 if overlay_redrawn or phase != getattr(self, "_last_overlay_glow_phase", None):
                     self._last_overlay_glow_phase = phase
                     effect_glow = self._render_effect_glows(phase)
                     resource_animated = self._render_resource_bar_effects(phase)
                     self._last_overlay_glow_active = effect_glow or resource_animated
-                overlay_glow = bool(getattr(self, "_last_overlay_glow_active", False))
+                overlay_glow = bool(getattr(self, "_last_overlay_glow_active", False)) or fade_animating
             if incidents is not None:
                 if (live_gameplay and requested and self.layout_editor is None
                         and not self.overlay_test_mode and not self._calibration_only):

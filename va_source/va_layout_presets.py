@@ -34,7 +34,8 @@ SKILL_LAYOUT_FIELDS = (
     "cd_text_size", "cd_text_x", "cd_text_y",
     *DEFAULT_KEY_TEXT,
 )
-EFFECT_LAYOUT_FIELDS = ("positions", *DEBUFF_LAYOUT_RANGES, *DEFAULT_TIMER_TEXT, "badge_opacity")
+EFFECT_LAYOUT_FIELDS = ("positions", *DEBUFF_LAYOUT_RANGES, *DEFAULT_TIMER_TEXT, "badge_opacity",
+                        "display_mode", "bar_color")
 EFFECT_CONFIG_FIELDS = ("enabled", "show_swipe", "show_unconfigured", "rules")
 CHARM_LAYOUT_FIELDS = ("positions", *CHARM_LAYOUT_RANGES)
 FLASK_LAYOUT_FIELDS = ("positions", "orientation", *FLASK_LAYOUT_RANGES)
@@ -180,6 +181,10 @@ def clean_module_configs(raw, *, migrate_fill_defaults=False) -> dict:
                         item["badge_opacity"] = max(0, min(100, int(bar.get("badge_opacity", DEFAULT_BADGE_OPACITY))))
                     except (TypeError, ValueError, OverflowError):
                         item["badge_opacity"] = DEFAULT_BADGE_OPACITY
+                    mode = bar.get("display_mode")
+                    item["display_mode"] = mode if mode in ("Icons", "Bars") else "Icons"
+                    bcol = bar.get("bar_color")
+                    item["bar_color"] = bcol.lower() if isinstance(bcol, str) and _HEX_COLOR_RE.match(bcol) else ""
                     pos = bar.get("positions")
                     if isinstance(pos, dict):
                         for slot_key, coord in pos.items():

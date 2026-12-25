@@ -21,12 +21,15 @@ from va_config import (
     RESOURCE_GLOBE_ARC_HEIGHT,
     SIDE_ORDER,
     CUSTOM_EFFECT_BARS,
+    DEFAULT_EFFECT_BAR_WIDTH,
+    active_stack_bars,
     effect_bars,
     exerted_bar_configs,
     exerted_bar_key,
     exerted_counter_config,
     is_warcry_skill,
     overlay_theme,
+    parse_stack_bar_key,
     resource_globe_members,
 )
 from va_debuff_rules import DEBUFF_SLOTS
@@ -41,6 +44,9 @@ def _layout_selection_group(key):
         return "bars"
     if key.startswith(("row:", "skill:", "exerted:")):
         return "skills"
+    parsed_stack = parse_stack_bar_key(key)
+    if parsed_stack is not None:
+        return parsed_stack[0]
     return ICON_SLOT_GROUPS.get(key, ("", ""))[0]
 
 
@@ -388,15 +394,18 @@ def _effect_row_layout(settings, bars, group, side, sx, sy, moving, draft):
         return {}
     scale = min(sx, sy)
     size = max(8, round(cfg["slot_size"] * scale))
-    column_step = size + round(cfg["column_gap"] * scale)
-    row_step = size + round(cfg["row_gap"] * scale)
+    is_bars = cfg.get("display_mode") == "Bars"
+    slot_w = max(size + round(40 * scale), round(cfg.get("bar_width", DEFAULT_EFFECT_BAR_WIDTH) * sx)) if is_bars else size
+    slot_h = size
+    column_step = slot_w + round(cfg["column_gap"] * scale)
+    row_step = slot_h + round(cfg["row_gap"] * scale)
     side_bars = (bars[name] for name in SIDE_ORDER[side] if name in bars)
     fallback_x = -(BAR_W + settings["gap"] / 2) if side == "left" else settings["gap"] / 2
     fallback = (round(fallback_x * sx), 0, round(BAR_W * sx), 0)
     left, top, width, _ = min(side_bars, key=lambda rect: rect[1], default=fallback)
     direction = 1 if side == "left" else -1
-    origin_x = left if side == "left" else left + width - size
-    origin_y = top - size - round(EFFECT_BAR_OFFSET * sy)
+    origin_x = left if side == "left" else left + width - slot_w
+    origin_y = top - slot_h - round(EFFECT_BAR_OFFSET * sy)
     if group in CUSTOM_EFFECT_BARS:
         column, row = divmod(CUSTOM_EFFECT_BARS.index(group), 3)
         origin_x += direction * round(column * 200 * sx)
@@ -418,8 +427,34 @@ def _effect_row_layout(settings, bars, group, side, sx, sy, moving, draft):
             row, column = divmod(i, cfg.get("icons_per_row", DEFAULT_EFFECT_ICONS_PER_ROW))
             x = origin_x + direction * column * column_step
             y = origin_y - row * row_step
-        slots[key] = (x, y, size, size)
+        slots[key] = (x, y, slot_w, slot_h)
     return slots
+
+
+def _stack_bar_slots(settings, bars, sx=1.0, sy=1.0):
+    """Place one segmented stack/charge bar per configured buff/debuff stack_bar rule."""
+    entries = active_stack_bars(settings)
+    if not entries:
+        return {}
+    cursors = {}
+    bar_gap = max(2, round(6 * sy))
+    result = {}
+    for key, kind, _name, cfg in entries:
+        side = "left" if kind == "buffs" else "right"
+        bar_w = max(40, round(cfg["width"] * sx))
+        bar_h = max(6, round(cfg["height"] * sy))
+        if side not in cursors:
+            side_bars = [bars[name] for name in SIDE_ORDER[side] if name in bars]
+            fallback_x = -(BAR_W + settings["gap"] / 2) if side == "left" else settings["gap"] / 2
+            left, top, width, _ = min(side_bars, key=lambda r: r[1],
+                                      default=(round(fallback_x * sx), 0, round(BAR_W * sx), 0))
+            origin_x = left if side == "left" else left + width - bar_w
+            cursors[side] = [origin_x, top - round(54 * sy)]
+        ox, cy = cursors[side]
+        by = cy - bar_h
+        result[key] = (ox, by, bar_w, bar_h)
+        cursors[side][1] = by - bar_gap
+    return result
 
 
 def _exerted_bar_slots(settings, rows, slots, sx=1.0, sy=1.0):
@@ -465,7 +500,7 @@ def _exerted_bar_slots(settings, rows, slots, sx=1.0, sy=1.0):
 
 def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=None, *, hidden_bars=(),
                      include_custom=True):
-    icon_drag = moving in ICON_SLOT_GROUPS or (isinstance(moving, str) and moving.startswith("exerted:"))
+    icon_drag = moving in ICON_SLOT_GROUPS or (isinstance(moving, str) and moving.startswith(("exerted:", "stack:")))
     bars, rows, slots = _hud_layout(settings, sx, sy, None if icon_drag else moving,
                                     None if icon_drag else draft, hidden_bars)
     groups = [(group, "left" if kind == "buffs" else "right")
@@ -477,6 +512,8 @@ def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=
     icons.update(_flask_slots(settings, bars, sx, sy, moving, draft))
     exerted_bars = _exerted_bar_slots(settings, rows, slots, sx, sy)
     icons.update(exerted_bars)
+    stack_bars = _stack_bar_slots(settings, bars, sx, sy)
+    icons.update(stack_bars)
     separate_skills = bool(settings["skills"].get("separate_slots", False))
     row_keys = {} if separate_skills else {row: f"row:{row}" for row in rows}
     skill_keys = {sid: f"skill:{sid}" for sid in slots} if separate_skills else {}
@@ -602,6 +639,12 @@ def _center_gap_directions(elements):
     directions = {}
     for name, (x, _, w, _) in elements.items():
         if name.startswith(("row:", "skill:", "exerted:")):
+            continue
+        if name.startswith("stack:buffs:"):
+            directions[name] = -1
+            continue
+        if name.startswith("stack:debuffs:"):
+            directions[name] = 1
             continue
         center = x + w / 2
         if abs(center) > .5:

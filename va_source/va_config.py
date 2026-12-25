@@ -296,10 +296,75 @@ DEBUFF_SLOT_SIZE = 40
 DEBUFF_SLOT_GAP = 1
 DEFAULT_EFFECT_ICONS_PER_ROW = 4
 EFFECT_BAR_OFFSET = 6
+EFFECT_DISPLAY_MODES = ("Icons", "Bars")
+EFFECT_BAR_WIDTH_RANGE = (80, 500)
+DEFAULT_EFFECT_BAR_WIDTH = 180
+DEFAULT_PROGRESS_BAR_COLORS = {"buffs": "#4fb878", "debuffs": "#d95446"}
+STACK_BAR_SEGMENTS_RANGE = (1, 30)
+STACK_BAR_WIDTH_RANGE = (40, 600)
+STACK_BAR_HEIGHT_RANGE = (6, 48)
+DEFAULT_STACK_BAR = {"segments": 3, "width": 160, "height": 14, "color": "#58c4ff"}
+COMBAT_FADE_ALPHA_RANGE = (10, 95)
+COMBAT_FADE_LINGER_RANGE = (0.0, 15.0)
+DEFAULT_COMBAT_FADE = {"enabled": False, "idle_alpha": 45, "linger_seconds": 3.0}
 DEBUFF_LAYOUT_RANGES = {
     "slot_count": (1, len(DEBUFF_SLOTS)), "icons_per_row": (1, len(DEBUFF_SLOTS)),
     "slot_size": (24, 96), "column_gap": (0, 32), "row_gap": (0, 32),
+    "bar_width": EFFECT_BAR_WIDTH_RANGE,
 }
+
+
+def clean_combat_fade(raw) -> dict:
+    cfg = dict(DEFAULT_COMBAT_FADE)
+    if not isinstance(raw, dict):
+        return cfg
+    if isinstance(raw.get("enabled"), bool):
+        cfg["enabled"] = raw["enabled"]
+    if "idle_alpha" in raw:
+        try:
+            cfg["idle_alpha"] = max(COMBAT_FADE_ALPHA_RANGE[0], min(COMBAT_FADE_ALPHA_RANGE[1], int(raw["idle_alpha"])))
+        except (TypeError, ValueError, OverflowError):
+            pass
+    if "linger_seconds" in raw:
+        try:
+            val = float(raw["linger_seconds"])
+            if math.isfinite(val):
+                cfg["linger_seconds"] = round(max(COMBAT_FADE_LINGER_RANGE[0], min(COMBAT_FADE_LINGER_RANGE[1], val)), 1)
+        except (TypeError, ValueError, OverflowError):
+            pass
+    return cfg
+
+
+def stack_bar_key(kind: str, name: str) -> str:
+    return f"stack:{kind}:{name}"
+
+
+def parse_stack_bar_key(key: str) -> tuple[str, str] | None:
+    if not isinstance(key, str) or not key.startswith("stack:"):
+        return None
+    parts = key.split(":", 2)
+    if len(parts) == 3 and parts[1] in ("buffs", "debuffs") and parts[2]:
+        return parts[1], parts[2]
+    return None
+
+
+def active_stack_bars(settings) -> list[tuple[str, str, str, dict]]:
+    """Return deduplicated (key, kind, effect_name, bar_cfg) for enabled effect bars with segmented stack bars."""
+    seen = set()
+    result = []
+    for group, kind in effect_bars(settings):
+        cfg = settings.get(group, {})
+        if not cfg.get("enabled", True):
+            continue
+        for name, rule in cfg.get("rules", {}).items():
+            sb = rule.get("stack_bar") if isinstance(rule, dict) else None
+            if not isinstance(sb, dict):
+                continue
+            key = stack_bar_key(kind, name)
+            if key not in seen:
+                seen.add(key)
+                result.append((key, kind, name, sb))
+    return result
 EFFECT_SCAN_INTERVAL = 0.008
 EFFECT_CAPTURE_PROBE_INTERVAL = 15.0
 RESOURCE_MAX_CONFIRM_WINDOW = 0.45
@@ -418,6 +483,7 @@ DEFAULT_SETTINGS = {
                "orientation": "Horizontal", "show_text": False,
                "low_threshold": 0.25, "low_glow": False, "positions": {}},
     "overlay_alpha": dict.fromkeys(OVERLAY_ALPHA_MODULES, 100),
+    "combat_fade": dict(DEFAULT_COMBAT_FADE),
     "show_overlay_in_hideouts": False,
     "remembered_locations": {name: dict(anchor) for name, anchor in DEFAULT_RESOURCE_ANCHORS.items()},
     "ocr_tuning": {
@@ -518,6 +584,7 @@ DEFAULT_SETTINGS = {
         "enabled": True, "show_swipe": True, "positions": {},
         **DEFAULT_TIMER_TEXT,
         "badge_opacity": DEFAULT_BADGE_OPACITY,
+        "display_mode": "Icons", "bar_width": DEFAULT_EFFECT_BAR_WIDTH, "bar_color": "",
         "slot_count": DEFAULT_EFFECT_SLOT_COUNT, "icons_per_row": DEFAULT_EFFECT_ICONS_PER_ROW,
         "slot_size": DEBUFF_SLOT_SIZE, "column_gap": DEBUFF_SLOT_GAP, "row_gap": DEBUFF_SLOT_GAP,
         "show_unconfigured": True, "rules": {},
@@ -526,6 +593,7 @@ DEFAULT_SETTINGS = {
         "enabled": True, "show_swipe": True, "positions": {},
         **DEFAULT_TIMER_TEXT,
         "badge_opacity": DEFAULT_BADGE_OPACITY,
+        "display_mode": "Icons", "bar_width": DEFAULT_EFFECT_BAR_WIDTH, "bar_color": "",
         "slot_count": DEFAULT_EFFECT_SLOT_COUNT, "icons_per_row": DEFAULT_EFFECT_ICONS_PER_ROW,
         "slot_size": DEBUFF_SLOT_SIZE, "column_gap": DEBUFF_SLOT_GAP, "row_gap": DEBUFF_SLOT_GAP,
         "show_unconfigured": True, "rules": {},

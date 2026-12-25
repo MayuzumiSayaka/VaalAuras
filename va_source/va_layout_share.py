@@ -23,7 +23,7 @@ EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "icons_per_row", "column_ga
                            "cd_text_x", "cd_text_y")
 _OPTIONAL_KEYS = frozenset((
     "show_flasks", "flasks", "sound_alerts", "detection_system", "gpu_device", "app_theme",
-    "layout_specific_config", "perf_monitor", "death_recap", "low_mana", "low_shield", "low_ward",
+    "layout_specific_config", "perf_monitor", "death_recap", "combat_fade", "low_mana", "low_shield", "low_ward",
     "overlay_alpha", "hotkeys", "last_manual_update_check",
     "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
     "resource_globe_single", "resource_globe_top", "show_skill_change_alerts",
@@ -64,6 +64,10 @@ def _anchor_section(key, settings):
         return "bars"
     if key.startswith(("row:", "skill:", "exerted:")):
         return "skills"
+    if key.startswith("stack:buffs:"):
+        return "buffs"
+    if key.startswith("stack:debuffs:"):
+        return "debuffs"
     group, _ = ICON_SLOT_GROUPS.get(key, ("", ""))
     return settings[group]["kind"] if group in CUSTOM_EFFECT_BARS else group
 
@@ -141,6 +145,11 @@ def select_layout_settings(current, incoming, sections):
     incoming["charms"].setdefault("empty_glow", False)
     incoming["flasks"].setdefault("low_threshold", DEFAULT_SETTINGS["flasks"]["low_threshold"])
     incoming["flasks"].setdefault("low_glow", False)
+    for group in (*EFFECT_GROUPS, *CUSTOM_EFFECT_BARS):
+        if isinstance(incoming.get(group), dict):
+            incoming[group].setdefault("display_mode", "Icons")
+            incoming[group].setdefault("bar_width", DEFAULT_SETTINGS["buffs"]["bar_width"])
+            incoming[group].setdefault("bar_color", "")
     if sections == supported:
         for key in ("monitor", "poll_delay", "skipped_update_version"):
             incoming[key] = current.get(key, DEFAULT_SETTINGS[key])
@@ -155,6 +164,8 @@ def select_layout_settings(current, incoming, sections):
             incoming["perf_monitor"] = deepcopy(current["perf_monitor"])
         if "death_recap" in current:
             incoming["death_recap"] = deepcopy(current["death_recap"])
+        if "combat_fade" in current:
+            incoming["combat_fade"] = deepcopy(current["combat_fade"])
         return incoming
 
     settings = deepcopy(current)

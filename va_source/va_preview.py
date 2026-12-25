@@ -25,11 +25,13 @@ from va_config import (
     REFERENCE_SIZE,
     SAMPLE_VALUES,
     SIDE_ORDER,
+    active_stack_bars,
     active_warcry_skills,
     app_theme_name,
     effect_bar_label,
     exerted_counter_config,
     is_warcry_skill,
+    parse_stack_bar_key,
     resource_globe_members,
 )
 from va_effect_glow import effect_glow_frame
@@ -272,6 +274,9 @@ class LayoutPreview:
             skey = key[8:]
             name = next((n for k, n in active_warcry_skills(self.settings) if k == skey), skey.title())
             return f"{name} exerted bar"
+        parsed_stack = parse_stack_bar_key(key)
+        if parsed_stack is not None:
+            return f"{parsed_stack[1]} stack bar"
         group, slot = ICON_SLOT_GROUPS[key]
         if group in CUSTOM_EFFECT_BARS:
             return f"{effect_bar_label(group, self.settings[group]['kind'])} · {slot}"
@@ -382,8 +387,12 @@ class LayoutPreview:
             return (16, 6) if self.settings["flasks"].get("orientation") == "Horizontal" else (6, 16)
         if slot in CHARM_SLOT_KEYS.values():
             return 14, 14
-        if slot.startswith("exerted:"):
-            return 16, 4
+        if slot.startswith(("exerted:", "stack:")):
+            return 16, 6
+        if slot in EFFECT_SLOT_GROUPS:
+            group, _ = EFFECT_SLOT_GROUPS[slot]
+            if self.settings[group].get("display_mode") == "Bars":
+                return 48, 12
         return 8, 8
 
     def _draw_preview_grid(self, width, height, ox, oy, scale):
@@ -627,6 +636,8 @@ class LayoutPreview:
                         skill_canvas, key[8:], rect, self.settings, scale, scale, preview=True, border_color=border
                     )
         self._preview_effects = {}
+        self._preview_stack_bars = {}
+        stack_meta = {key: (kind, name, cfg) for key, kind, name, cfg in active_stack_bars(self.settings)}
         for module in EFFECT_GROUPS:
             surface = canvases[module] = self._preview_module_canvas(module, alpha[module])
             if surface is not None:
@@ -635,6 +646,18 @@ class LayoutPreview:
                     for slot, rect in self._effect_slot_rects.items()
                     if slot in EFFECT_SLOT_GROUPS and self._effect_module(slot) == module
                 }
+                for key, rect in self._effect_slot_rects.items():
+                    meta = stack_meta.get(key)
+                    if meta is not None and meta[0] == module:
+                        selected = key in self._selected_effect_slots
+                        border = theme.accent_hi if selected else "#000000"
+                        self._preview_stack_bars[key] = (
+                            surface,
+                            self._create_stack_bar(
+                                surface, key, meta[0], meta[1], meta[2], rect, self.settings,
+                                preview=True, border_color=border,
+                            ),
+                        )
         utility_canvas = canvases["utility"] = self._preview_module_canvas("utility", alpha["utility"])
         self._preview_charms, self._preview_flasks = [], []
         if utility_canvas is not None:
@@ -651,6 +674,8 @@ class LayoutPreview:
                 continue
             if slot.startswith("exerted:"):
                 module = "skills"
+            elif (parsed_stack := parse_stack_bar_key(slot)) is not None:
+                module = parsed_stack[0]
             elif slot in EFFECT_SLOT_GROUPS:
                 module = self._effect_module(slot)
             else:
@@ -712,6 +737,10 @@ class LayoutPreview:
         if skill_canvas is not None:
             for key, info in getattr(self, "_preview_exerted", {}).items():
                 self._update_exerted_bar(skill_canvas, info, exerted_by_skill.get(key[8:], 0))
+        if getattr(self, "_preview_stack_bars", None):
+            stack_counts = self._sample_stack_bar_counts() if sample else self._live_stack_bar_counts()
+            for key, (sb_canvas, info) in self._preview_stack_bars.items():
+                self._update_exerted_bar(sb_canvas, info, stack_counts.get(key, 0))
         if sample or effect_views is None:
             effect_views = self._effect_views(sample=sample, include_examples=False)
         if glow_phase is None:

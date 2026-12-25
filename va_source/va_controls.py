@@ -53,6 +53,15 @@ from va_config import (
     EFFECT_DISPLAY_CHOICES,
     EFFECT_GLOW_COLORS,
     CUSTOM_EFFECT_BARS,
+    COMBAT_FADE_ALPHA_RANGE,
+    COMBAT_FADE_LINGER_RANGE,
+    DEFAULT_PROGRESS_BAR_COLORS,
+    DEFAULT_STACK_BAR,
+    EFFECT_BAR_WIDTH_RANGE,
+    EFFECT_DISPLAY_MODES,
+    STACK_BAR_HEIGHT_RANGE,
+    STACK_BAR_SEGMENTS_RANGE,
+    STACK_BAR_WIDTH_RANGE,
     available_custom_effect_bar,
     effect_bars,
     effect_bar_label,
@@ -1746,6 +1755,10 @@ class SettingsControls:
         self._spin(parent, "Horizontal center", "center_x", 0, 3840, 10)
         self._spin(parent, "Vertical position", "frame_y", 0, 2160, 10)
         self._check(parent, "Show overlay in hideouts & towns", "show_overlay_in_hideouts")
+        self._section_label(parent, "Dynamic Combat Fade")
+        self._check(parent, "Dim overlay out of combat", "combat_fade.enabled", nested=True)
+        self._slider(parent, "Out-of-combat alpha", "combat_fade.idle_alpha", *COMBAT_FADE_ALPHA_RANGE, 1, "%")
+        self._slider(parent, "Combat linger", "combat_fade.linger_seconds", *COMBAT_FADE_LINGER_RANGE, 0.5, " s")
         self._section_label(parent, "Detection")
         row = self._field(parent, "Monitor")
         self.monitor_combo = ttk.Combobox(row, state="readonly", width=16, style="Vaal.TCombobox")
@@ -2366,6 +2379,8 @@ class SettingsControls:
                                   rule["threshold_op"])
                     unit_s = "%" if rule.get("threshold_unit") == "percent" else ""
                     details.append(f"{op_lbl}{rule.get('threshold_value', 0)}{unit_s}")
+                if isinstance(rule.get("stack_bar"), dict):
+                    details.append(f"Stack bar ({rule['stack_bar'].get('segments', 3)})")
                 rows.append((name, group, " · ".join(details)))
         if not rows:
             self._label(parent, f"No configured {kind}.", self._app_theme().muted, 9).pack(anchor="w")
@@ -2392,6 +2407,42 @@ class SettingsControls:
         if group == kind:
             self._check(parent, f"Show unconfigured {kind}", f"{group}.show_unconfigured", nested=True)
         self._check(parent, "Show timer swipe", f"{group}.show_swipe", nested=True)
+        if group in CUSTOM_EFFECT_BARS:
+            mode_var = tk.StringVar(value=self.settings[group].get("display_mode", "Icons"))
+
+            def change_display_mode():
+                chosen = mode_var.get()
+                if chosen not in EFFECT_DISPLAY_MODES:
+                    return
+                if chosen == "Bars" and self.settings[group].get("icons_per_row", 4) > 1:
+                    self.settings[group]["icons_per_row"] = 1
+                _set_effect_geometry(self.settings, group, "display_mode", chosen)
+                self._appearance_changed()
+                self._refresh_preview()
+
+            self._choice(parent, "Display mode", mode_var, EFFECT_DISPLAY_MODES, change_display_mode, width=12)
+            self._slider(parent, "Progress bar width", f"{group}.bar_width", *EFFECT_BAR_WIDTH_RANGE, 5, " px")
+            bar_color_row = self._field(parent, "Progress bar color")
+
+            def pick_progress_color():
+                cur = self.settings[group].get("bar_color") or DEFAULT_PROGRESS_BAR_COLORS[kind]
+                picked = ask_themed_color(
+                    self.root, initial_color=cur, title=f"{singular.title()} progress bar color",
+                    theme=self._app_theme(), style_window=self._style_windows_title_bar,
+                )
+                if picked:
+                    self.settings[group]["bar_color"] = picked.lower()
+                    progress_color_btn.configure(bg=picked, activebackground=picked)
+                    self._appearance_changed()
+                    self._refresh_preview()
+
+            cur_pcol = self.settings[group].get("bar_color") or DEFAULT_PROGRESS_BAR_COLORS[kind]
+            progress_color_btn = tk.Button(
+                bar_color_row, bg=cur_pcol, activebackground=cur_pcol, width=4, height=1,
+                relief="flat", bd=0, cursor="hand2", command=pick_progress_color,
+                highlightthickness=1, highlightbackground=theme.line,
+            )
+            progress_color_btn.pack(side="right")
         for label, key, suffix in (("Maximum displayed", "slot_count", ""), ("Icons per row", "icons_per_row", ""),
                                    ("Icon size", "slot_size", " px"),
                                    ("Horizontal gap", "column_gap", " px"), ("Row gap", "row_gap", " px")):
@@ -2524,6 +2575,75 @@ class SettingsControls:
         ui.thr_op_picker.pack(side="right", padx=(4, 0))
         ui.thr_op_picker.bind("<<ComboboxSelected>>", commit_threshold)
 
+        ui.sb_enabled = tk.BooleanVar(value=False)
+        ui.sb_segments = tk.StringVar(value=str(DEFAULT_STACK_BAR["segments"]))
+        ui.sb_width = tk.StringVar(value=str(DEFAULT_STACK_BAR["width"]))
+        ui.sb_height = tk.StringVar(value=str(DEFAULT_STACK_BAR["height"]))
+
+        def commit_stack_bar(_event=None):
+            if not ui.sb_enabled.get():
+                self._save_effect_rule(group, stack_bar=None)
+                return
+            name_cur = ui.aliases.get(ui.choice.get())
+            existing = (self.settings[group]["rules"].get(name_cur, {}).get("stack_bar") or {}) if name_cur else {}
+            sb = dict(DEFAULT_STACK_BAR, **existing)
+            for key_f, var_f, (lo, hi) in (
+                ("segments", ui.sb_segments, STACK_BAR_SEGMENTS_RANGE),
+                ("width", ui.sb_width, STACK_BAR_WIDTH_RANGE),
+                ("height", ui.sb_height, STACK_BAR_HEIGHT_RANGE),
+            ):
+                try:
+                    sb[key_f] = max(lo, min(hi, int(var_f.get().strip() or sb[key_f])))
+                except ValueError:
+                    pass
+            self._save_effect_rule(group, stack_bar=sb)
+
+        def pick_stack_bar_color():
+            name_cur = ui.aliases.get(ui.choice.get())
+            existing = (self.settings[group]["rules"].get(name_cur, {}).get("stack_bar") or {}) if name_cur else {}
+            cur_col = existing.get("color", DEFAULT_STACK_BAR["color"])
+            picked = ask_themed_color(
+                self.root, initial_color=cur_col, title="Segmented stack bar color",
+                theme=self._app_theme(), style_window=self._style_windows_title_bar,
+            )
+            if picked:
+                sb = dict(DEFAULT_STACK_BAR, **existing, color=picked.lower())
+                ui.sb_enabled.set(True)
+                self._save_effect_rule(group, stack_bar=sb)
+
+        ui.sb_chk = self._themed_checkbox(
+            parent, "Segmented stack / charge bar", ui.sb_enabled, commit_stack_bar,
+        )
+        ui.sb_chk.pack(anchor="w", pady=(2, 1))
+        sb_row = tk.Frame(parent, bg=theme.panel)
+        sb_row.pack(fill="x", pady=(0, 4))
+        self._label(sb_row, "Seg", theme.muted, 8).pack(side="left")
+        ui.sb_seg_entry = tk.Entry(
+            sb_row, textvariable=ui.sb_segments, width=3, bg=theme.panel_2, fg=theme.text,
+            insertbackground=theme.text, relief="flat", bd=0, justify="center",
+            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent, font=("Segoe UI", 8),
+        )
+        ui.sb_seg_entry.pack(side="left", padx=(2, 6))
+        self._label(sb_row, "W", theme.muted, 8).pack(side="left")
+        ui.sb_w_entry = tk.Entry(
+            sb_row, textvariable=ui.sb_width, width=4, bg=theme.panel_2, fg=theme.text,
+            insertbackground=theme.text, relief="flat", bd=0, justify="center",
+            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent, font=("Segoe UI", 8),
+        )
+        ui.sb_w_entry.pack(side="left", padx=(2, 6))
+        self._label(sb_row, "H", theme.muted, 8).pack(side="left")
+        ui.sb_h_entry = tk.Entry(
+            sb_row, textvariable=ui.sb_height, width=3, bg=theme.panel_2, fg=theme.text,
+            insertbackground=theme.text, relief="flat", bd=0, justify="center",
+            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent, font=("Segoe UI", 8),
+        )
+        ui.sb_h_entry.pack(side="left", padx=(2, 6))
+        for ent in (ui.sb_seg_entry, ui.sb_w_entry, ui.sb_h_entry):
+            ent.bind("<FocusOut>", commit_stack_bar)
+            ent.bind("<Return>", commit_stack_bar)
+        ui.sb_color_btn = self._button(sb_row, "Color", pick_stack_bar_color, compact=True)
+        ui.sb_color_btn.pack(side="right")
+
         ui.rule_note = self._label(parent, "", theme.muted, 8, wraplength=250, justify="left")
         ui.search.trace_add("write", lambda *_: self._filter_effect_catalog(group))
         self._filter_effect_catalog(group)
@@ -2606,6 +2726,24 @@ class SettingsControls:
         thr_active = bool(name and op_code)
         ui.thr_val_entry.config(state="normal" if thr_active else "disabled")
         ui.thr_unit_picker.config(state="readonly" if thr_active else "disabled")
+        sb = rule.get("stack_bar") if isinstance(rule.get("stack_bar"), dict) else None
+        ui.sb_enabled.set(sb is not None)
+        ui.sb_chk.config(state="normal" if name else "disabled")
+        ui.sb_segments.set(str((sb or DEFAULT_STACK_BAR)["segments"]))
+        ui.sb_width.set(str((sb or DEFAULT_STACK_BAR)["width"]))
+        ui.sb_height.set(str((sb or DEFAULT_STACK_BAR)["height"]))
+        sb_on = bool(name and sb is not None)
+        for ent in (ui.sb_seg_entry, ui.sb_w_entry, ui.sb_h_entry):
+            ent.config(state="normal" if sb_on else "disabled")
+        sb_col = (sb or DEFAULT_STACK_BAR)["color"]
+        r_sb, g_sb, b_sb = self.root.winfo_rgb(sb_col)
+        ink_sb = "#160e0e" if 299 * r_sb + 587 * g_sb + 114 * b_sb > 36000000 else "#ffffff"
+        ui.sb_color_btn.config(
+            text=sb_col.upper(), bg=sb_col, activebackground=sb_col, fg=ink_sb, activeforeground=ink_sb,
+            state="normal" if name else "disabled",
+        )
+        for event in ("<Enter>", "<Leave>"):
+            ui.sb_color_btn.bind(event, lambda _e, c=sb_col: ui.sb_color_btn.config(bg=c))
         aliases = sorted(alias for alias, canonical in ui.aliases.items()
                          if canonical == name and alias != selected)
         note = ""
@@ -3881,7 +4019,7 @@ class SettingsControls:
             elif key == "preview_snap":
                 self._schedule_save()
             elif (key in ("show_text", "show_charms", "charms.empty_glow", "show_flasks", "flasks.show_text",
-                          "flasks.low_glow", "show_divinity_wings",
+                          "flasks.low_glow", "show_divinity_wings", "combat_fade.enabled",
                           "skills.show_cd_text", "skills.cd_whole_seconds", "skills.auto_identify",
                           "skills.separate_slots", "skills.show_key_text")
                   or key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS)
@@ -3937,7 +4075,7 @@ class SettingsControls:
 
         def set_val(v):
             group, _, field = key.partition(".")
-            if group in ICON_SLOT_KEYS and field in ("slot_size", "icons_per_row", "column_gap", "row_gap", "gap", "width", "height"):
+            if group in ICON_SLOT_KEYS and field in ("slot_size", "icons_per_row", "column_gap", "row_gap", "gap", "width", "height", "bar_width"):
                 _set_effect_geometry(self.settings, group, field, v)
             elif key == "gap":
                 _move_center_gap(self.settings, v, directions=gap_directions)
@@ -3948,7 +4086,7 @@ class SettingsControls:
             if group in EFFECT_SLOT_KEYS and field == "slot_count":
                 self._prune_effect_selection()
                 self._select_catalog_effect(group)
-            if (group in ICON_SLOT_KEYS or group == "overlay_alpha"
+            if (group in ICON_SLOT_KEYS or group == "overlay_alpha" or group == "combat_fade"
                     or key.startswith(("skills.cd_text_", "skills.key_text_"))
                     or key in ("low_life", "low_mana", "low_shield", "low_ward",
                                "flasks.low_threshold", "resource_globe_size")):
@@ -3970,6 +4108,8 @@ class SettingsControls:
             v = float(value)
             if key in ("low_life", "low_mana", "low_shield", "low_ward", "flasks.low_threshold"):
                 return f"{round(v * 100)}%"
+            if key == "combat_fade.linger_seconds":
+                return f"{v:.1f} s"
             if key == "poll_delay": return f"{v:.2f} s"
             if key.endswith((".cd_text_size", ".key_text_size")) and not v: return "Auto"
             return f"{int(round(v))}{suffix}"
