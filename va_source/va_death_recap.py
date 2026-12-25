@@ -71,9 +71,9 @@ def normalize_death_recap_settings(raw) -> dict:
             cfg[key] = raw[key]
     for key, low, high, cast in (
         ("replay_seconds", 2.0, 10.0, float),
-        ("replay_fps", 6, 20, int),
+        ("replay_fps", 6, 60, int),
         ("max_saved_deaths", 5, 100, int),
-        ("near_death_drop_pct", 30, 90, int),
+        ("near_death_drop_pct", 10, 90, int),
     ):
         if key in raw:
             try:
@@ -842,7 +842,7 @@ class DeathRecapRecorder:
         self._last_life_positive_ts: float = -math.inf
         self._life_zero_triggered: bool = False
 
-        self._encode_queue: queue.Queue = queue.Queue(maxsize=2)
+        self._encode_queue: queue.Queue = queue.Queue(maxsize=6)
         self._stop_encoder = threading.Event()
         self._encoder_thread = threading.Thread(
             target=self._encode_loop, name="DeathRecap replay encoder", daemon=True,
@@ -851,7 +851,7 @@ class DeathRecapRecorder:
 
     def _max_replay_frames(self) -> int:
         secs = float(self._cfg.get("replay_seconds", 5.0))
-        fps = int(self._cfg.get("replay_fps", 12))
+        fps = int(self._cfg.get("replay_fps", 30))
         return max(16, int(math.ceil((secs + 1.5) * fps)))
 
     def update_settings(self, settings: dict | None) -> None:

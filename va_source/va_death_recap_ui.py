@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+import time
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -1209,15 +1210,22 @@ class DeathRecapWindow:
         if not self._playing or not self._frames or not self.exists():
             self._stop_playback()
             return
+        t0 = time.perf_counter()
         idx = self._current_frame_idx
         self._render_video_frame()
         self._draw_timeline()
         if idx >= len(self._frames) - 1:
             self._stop_playback()
             return
-        dt = max(0.03, self._frames[idx + 1][0] - self._frames[idx][0])
-        delay_ms = max(25, round(dt * 1000.0 / _speed_factor(self._speed_var.get())))
-        self._current_frame_idx = idx + 1
+        speed = _speed_factor(self._speed_var.get())
+        elapsed = time.perf_counter() - t0
+        next_idx = idx + 1
+        target_dt = max(0.01, self._frames[next_idx][0] - self._frames[idx][0]) / speed
+        while next_idx + 1 < len(self._frames) and target_dt < elapsed:
+            next_idx += 1
+            target_dt = max(0.01, self._frames[next_idx][0] - self._frames[idx][0]) / speed
+        delay_ms = max(1, round((target_dt - elapsed) * 1000.0))
+        self._current_frame_idx = next_idx
         self._play_after_id = self.win.after(delay_ms, self._schedule_next_frame)
 
     def step_frame(self, delta: int) -> None:

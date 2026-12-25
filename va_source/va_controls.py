@@ -1838,8 +1838,8 @@ class SettingsControls:
         self._dr_near_var = tk.BooleanVar(value=bool(dr_cfg.get("capture_near_deaths", True)))
         self._dr_toast_var = tk.BooleanVar(value=bool(dr_cfg.get("show_toast", True)))
         self._dr_secs_var = tk.DoubleVar(value=float(dr_cfg.get("replay_seconds", 5.0)))
-        self._dr_fps_var = tk.IntVar(value=int(dr_cfg.get("replay_fps", 12)))
-        self._dr_drop_var = tk.IntVar(value=int(dr_cfg.get("near_death_drop_pct", 55)))
+        self._dr_fps_var = tk.IntVar(value=int(dr_cfg.get("replay_fps", 30)))
+        self._dr_drop_var = tk.IntVar(value=int(dr_cfg.get("near_death_drop_pct", 25)))
         self._dr_max_var = tk.IntVar(value=int(dr_cfg.get("max_saved_deaths", 30)))
 
         for label, var in (
@@ -1852,8 +1852,8 @@ class SettingsControls:
 
         for label, var, low, high, inc, suffix in (
             ("Replay length", self._dr_secs_var, 2.0, 10.0, 0.5, " s"),
-            ("Replay FPS", self._dr_fps_var, 6, 20, 1, " fps"),
-            ("Near-death drop", self._dr_drop_var, 30, 90, 5, "%"),
+            ("Replay FPS", self._dr_fps_var, 6, 60, 1, " fps"),
+            ("Near-death drop", self._dr_drop_var, 10, 90, 5, "%"),
             ("Max saved recaps", self._dr_max_var, 5, 100, 5, ""),
         ):
             row = self._field(parent, label)
