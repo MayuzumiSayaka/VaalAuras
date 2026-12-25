@@ -367,6 +367,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._preview_bars = {}
         self._preview_skill_rows = {}
         self._preview_hidden_bars = ()
+        self._preview_hidden_skills = ()
         self._preview_effects = {}
         self._effect_slot_rects = {}
         self._icon_cache = OrderedDict()
@@ -3442,12 +3443,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 globe_members = resource_globe_members(self.settings)
                 resource_values = self._values() if globe_members and not self.overlay_test_mode else None
                 hidden_bars = self._overlay_hidden_bars(resource_values)
+                hidden_skills = self._overlay_hidden_skills()
                 globe_values = (tuple(resource_values[name] for globe in globe_members.values() for name in globe.values())
                                 if resource_values else ())
                 stack_counts = (() if self.overlay_test_mode or not active_stack_bars(self.settings)
                                 else tuple(sorted(self._live_stack_bar_counts().items())))
                 cur_overlay_ver = (
-                    self._stats_version, self._skills_version, hidden_bars, globe_values,
+                    self._stats_version, self._skills_version, hidden_bars, hidden_skills, globe_values,
                     self._ui_dirty_counter, self.overlay_test_mode, cd_anim, overlay_effects,
                     stack_counts, self._charm_views, self._flask_views,
                     self._boss_cull_view, self._boss_debuff_views,
@@ -3459,7 +3461,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     if monitor:
                         try:
                             self._render_overlay_inplace(monitor, overlay_effects, hidden_bars,
-                                                         resource_values=resource_values)
+                                                         resource_values=resource_values,
+                                                         hidden_skills=hidden_skills)
                         except (tk.TclError, IndexError):
                             self._overlay_cache["ui_key"] = None
                             self._overlay_cache["layout_sig"] = None

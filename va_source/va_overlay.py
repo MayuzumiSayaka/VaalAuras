@@ -85,7 +85,9 @@ from va_effect_glow import (
     effect_glow_frame, resource_globe_glow_image, resource_globe_pulse, resource_glow_image,
 )
 from va_flasks import sample_flasks
-from va_hud_layout import _editable_layout, _hidden_live_bars, _ordered_visible, divinity_wing_layout
+from va_hud_layout import (
+    _editable_layout, _hidden_live_bars, _hidden_live_skills, _ordered_visible, divinity_wing_layout,
+)
 from va_overflow import (
     GLOBE_FLOW_FRAMES, OVERFLOW_FLOW_FRAMES, globe_fill_texture, globe_overflow_liquid,
     resource_texture_image,
@@ -2608,12 +2610,16 @@ class OverlayRenderer:
             self._cached_monitor = self._selected_monitor(capture)
             return self._cached_monitor
 
-    def _overlay_scene(self, monitor, hidden_bars=None):
+    def _overlay_scene(self, monitor, hidden_bars=None, hidden_skills=None):
         sx = monitor["width"] / REFERENCE_SIZE[0]
         sy = monitor["height"] / REFERENCE_SIZE[1]
         if hidden_bars is None:
             hidden_bars = self._overlay_hidden_bars()
-        bars, rows, slots, icons, _ = _editable_layout(self.settings, sx, sy, hidden_bars=hidden_bars)
+        if hidden_skills is None:
+            hidden_skills = self._overlay_hidden_skills()
+        bars, rows, slots, icons, _ = _editable_layout(
+            self.settings, sx, sy, hidden_bars=hidden_bars, hidden_skills=hidden_skills
+        )
         alpha = self.settings["overlay_alpha"]
         if not alpha["bars"]:
             bars = {}
@@ -2710,6 +2716,9 @@ class OverlayRenderer:
     def _overlay_hidden_bars(self, values=None):
         return () if self.overlay_test_mode else _hidden_live_bars(self.settings, values or self._values())
 
+    def _overlay_hidden_skills(self):
+        return () if getattr(self, "overlay_test_mode", False) else _hidden_live_skills(self.settings)
+
     def _sample_resource_values(self):
         values = SAMPLE_VALUES.copy()
         globes = self.settings.get("resource_display") == "Globe"
@@ -2746,16 +2755,20 @@ class OverlayRenderer:
         return values
 
 
-    def _render_overlay_inplace(self, monitor, effect_views, hidden_bars, *, resource_values=None):
+    def _render_overlay_inplace(self, monitor, effect_views, hidden_bars, *, resource_values=None, hidden_skills=None):
         canvas = self.overlay_canvas
         if canvas is None:
             return
+        if hidden_skills is None:
+            hidden_skills = self._overlay_hidden_skills()
         cache = self._overlay_cache
-        ui_key = (self._ui_dirty_counter, monitor["width"], monitor["height"], hidden_bars)
+        ui_key = (self._ui_dirty_counter, monitor["width"], monitor["height"], hidden_bars, hidden_skills)
         appearance_changed = cache["ui_key"] != ui_key
         if appearance_changed:
             cache["ui_key"] = ui_key
-            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, bounds = self._overlay_scene(monitor, hidden_bars)
+            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, bounds = self._overlay_scene(
+                monitor, hidden_bars, hidden_skills
+            )
             left, top, width, height = bounds
             cfg = self.settings["skills"]
             flask_cfg = self.settings["flasks"]

@@ -3487,7 +3487,10 @@ class CaptureWorker:
                         if rescan is last_skill_rescan or (rescan is not None and rescan[0] is not stop_event):
                             rescan = None
                         new_skill_hud = resuming_hud or area_loaded or skill_tracking_changed or character_relogged
-                        roster_paused = rescan is None and (in_safe_area is True or gray_skill_bar)
+                        roster_paused = rescan is None and (
+                            (in_safe_area is True and not self.settings["show_overlay_in_hideouts"])
+                            or gray_skill_bar
+                        )
                         if (self.settings["skills"]["auto_identify"]
                                 and (skill_regions or rescan is not None)
                                 and skill_roster.due(

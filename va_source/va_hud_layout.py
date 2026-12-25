@@ -256,7 +256,17 @@ def _hidden_live_bars(settings, values):
     return hidden
 
 
-def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=()):
+def _hidden_live_skills(settings):
+    return tuple(
+        slot["id"]
+        for slot in settings["skills"]["slots"]
+        if slot.get("enabled", True)
+        and not (slot.get("name") or "").strip()
+        and not (slot.get("icon") or "").strip()
+    )
+
+
+def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(), hidden_skills=()):
     """Return bar, skill-row and slot geometry relative to the overlay anchor."""
     bars, rows, slots = {}, {}, {}
     positions = settings["bar_positions"]
@@ -304,7 +314,7 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
     groups = {}
     if cfg["enabled"]:
         for slot in cfg["slots"]:
-            if slot.get("enabled", True):
+            if slot.get("enabled", True) and slot["id"] not in hidden_skills:
                 groups.setdefault(slot["row"], []).append(slot)
 
     bar_docks, row_docks = {}, {}
@@ -519,11 +529,11 @@ def _boss_widget_slots(settings, sx=1.0, sy=1.0):
 
 
 def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=None, *, hidden_bars=(),
-                     include_custom=True):
+                     hidden_skills=(), include_custom=True):
     icon_drag = (moving in ICON_SLOT_GROUPS or moving in ("boss_cull", "boss_debuffs")
                  or (isinstance(moving, str) and moving.startswith(("exerted:", "stack:"))))
     bars, rows, slots = _hud_layout(settings, sx, sy, None if icon_drag else moving,
-                                    None if icon_drag else draft, hidden_bars)
+                                    None if icon_drag else draft, hidden_bars, hidden_skills)
     groups = [(group, "left" if kind == "buffs" else "right")
               for group, kind in effect_bars(settings, include_custom=include_custom)]
     icons = {}

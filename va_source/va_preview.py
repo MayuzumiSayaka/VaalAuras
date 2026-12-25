@@ -37,8 +37,8 @@ from va_config import (
 from va_effect_glow import effect_glow_frame
 from va_flasks import sample_flasks
 from va_hud_layout import (
-    _editable_layout, _hidden_live_bars, _layout_selection_group, _move_layout_group, _toggle_layout_selection,
-    divinity_wing_layout,
+    _editable_layout, _hidden_live_bars, _hidden_live_skills, _layout_selection_group, _move_layout_group,
+    _toggle_layout_selection, divinity_wing_layout,
 )
 from va_layout_anchors import centered_position_origin, limit_group_delta, snap_drag, snap_targets
 from va_layout_menu import LayoutMenu
@@ -304,7 +304,10 @@ class LayoutPreview:
             self._position_apply.configure(state=state)
 
     def _apply_preview_position(self, _event=None):
-        layout = self._layout_geometry(hidden_bars=self._preview_hidden_bars)
+        layout = self._layout_geometry(
+            hidden_bars=self._preview_hidden_bars,
+            hidden_skills=getattr(self, "_preview_hidden_skills", ()),
+        )
         rects = self._preview_elements(layout)
         key = self._preview_position_key(rects)
         if key is None:
@@ -358,8 +361,8 @@ class LayoutPreview:
         self._appearance_changed()
         self._cancel_preview_drag()
 
-    def _preview_fit(self, width, height, hidden_bars):
-        bars, rows, slots, icons, _ = self._layout_geometry(hidden_bars=hidden_bars)
+    def _preview_fit(self, width, height, hidden_bars, hidden_skills=()):
+        bars, rows, slots, icons, _ = self._layout_geometry(hidden_bars=hidden_bars, hidden_skills=hidden_skills)
         wings = divinity_wing_layout(self.settings, bars)
         rects = [*bars.values(), *rows.values(), *slots.values(), *icons.values(), *(rect for _, rect in wings)]
         if globes := resource_globe_members(self.settings):
@@ -528,13 +531,13 @@ class LayoutPreview:
         layer = self._preview_alpha_layers[module] = PreviewOpacityLayer(self.preview, opacity)
         return layer
 
-    def _draw_preview(self, width, height, hidden_bars):
+    def _draw_preview(self, width, height, hidden_bars, hidden_skills=()):
         theme = self._preview_theme()
         canvas = self.preview
         drag = self._bar_drag
-        fit_key = (width, height, hidden_bars)
+        fit_key = (width, height, hidden_bars, hidden_skills)
         if drag is None and self._preview_fit_key != fit_key:
-            self._preview_transform = self._preview_fit(width, height, hidden_bars)
+            self._preview_transform = self._preview_fit(width, height, hidden_bars, hidden_skills)
             self._preview_fit_key = fit_key
         ox, oy, scale = self._preview_transform
         for layer in self._preview_alpha_layers.values():
@@ -548,7 +551,7 @@ class LayoutPreview:
 
         settings = self.settings
         anchors = {**settings["layout_anchors"], **drag["placement"]} if drag and drag["placement"] else None
-        layout = self._layout_geometry(anchors=anchors, hidden_bars=hidden_bars)
+        layout = self._layout_geometry(anchors=anchors, hidden_bars=hidden_bars, hidden_skills=hidden_skills)
         bars, rows, slots, icon_slots, _ = layout
         bar_minimum, skill_minimum = (1, 3), (8, 8)
         icon_minimums = {key: self._preview_icon_minimum(key) for key in icon_slots}
@@ -710,18 +713,20 @@ class LayoutPreview:
             _, maximum = values[name]
             values[name] = (maximum + max(1, maximum // 4), maximum)
         hidden_bars = () if sample else _hidden_live_bars(self.settings, values)
+        hidden_skills = () if sample else _hidden_live_skills(self.settings)
         self._preview_hidden_bars = hidden_bars
+        self._preview_hidden_skills = hidden_skills
         drag = self._bar_drag
         drag_view = (drag["name"], drag["placement"], drag.get("guides")) if drag else None
         signature = (
-            width, height, sample, hidden_bars,
+            width, height, sample, hidden_bars, hidden_skills,
             self._drag_source, self._drag_target, drag_view, self._selected_bars, self._selected_effect_slots,
             self._selected_skill_elements, self._ui_dirty_counter,
             tuple(self.settings["overlay_alpha"][module] for module in OVERLAY_ALPHA_MODULES),
         )
         if signature != self._last_preview_sig:
             self._last_preview_sig = signature
-            self._draw_preview(width, height, hidden_bars)
+            self._draw_preview(width, height, hidden_bars, hidden_skills)
         canvases = self._preview_module_canvases
         for name, info in self._preview_bar_views.items():
             _update_resource_bar(canvases["bars"], name, info, values, self.settings)
@@ -889,7 +894,10 @@ class LayoutPreview:
             self._start_preview_drag(event, name, self._selected_bars)
 
     def _start_preview_drag(self, event, name, selected):
-        layout = self._layout_geometry(hidden_bars=self._preview_hidden_bars)
+        layout = self._layout_geometry(
+            hidden_bars=self._preview_hidden_bars,
+            hidden_skills=getattr(self, "_preview_hidden_skills", ()),
+        )
         drag = self._preview_move_context(layout, selected)
         if name not in drag["rects"]:
             return
@@ -923,7 +931,10 @@ class LayoutPreview:
     def _nudge_bars(self, dx, dy):
         if self._bar_drag or self._drag_source:
             return "break"
-        layout = self._layout_geometry(hidden_bars=self._preview_hidden_bars)
+        layout = self._layout_geometry(
+            hidden_bars=self._preview_hidden_bars,
+            hidden_skills=getattr(self, "_preview_hidden_skills", ()),
+        )
         selected = self._selected_effect_slots or self._selected_skill_elements or self._selected_bars
         move = self._preview_move_context(layout, selected)
         if placements := self._preview_move_anchors(move, dx, dy):
