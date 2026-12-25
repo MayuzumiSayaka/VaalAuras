@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import math
 import os
 import sys
 import threading
@@ -537,3 +538,110 @@ def focus_window(xid: int) -> bool:
         return True
     except Exception:
         return False
+
+
+def _circle_spans(diameter):
+    spans = []
+    radius = diameter / 2
+    if radius <= 0:
+        return spans
+    for y in range(diameter):
+        dy = (y + 0.5) - radius
+        span = radius * radius - dy * dy
+        if span <= 0:
+            continue
+        dx = span ** 0.5
+        x0 = max(0, math.floor(radius - dx))
+        x1 = min(diameter, math.ceil(radius + dx))
+        if x1 > x0:
+            spans.append((x0, y, x1 - x0, 1))
+    return spans
+
+
+def set_linux_round_button(window, diameter: int) -> bool:
+    """Keep a small round window above the game and clickable inside the circle."""
+    x11, xext, dpy = _thread_display()
+    if x11 is None:
+        return False
+    xids = _window_xids(window)
+    if not xids:
+        return False
+    try:
+        state_atom = x11.XInternAtom(dpy, b"_NET_WM_STATE", 0)
+        states = (ctypes.c_ulong * 4)(
+            x11.XInternAtom(dpy, b"_NET_WM_STATE_ABOVE", 0),
+            x11.XInternAtom(dpy, b"_NET_WM_STATE_SKIP_TASKBAR", 0),
+            x11.XInternAtom(dpy, b"_NET_WM_STATE_SKIP_PAGER", 0),
+            x11.XInternAtom(dpy, b"_NET_WM_STATE_STICKY", 0),
+        )
+        spans = _circle_spans(int(diameter))
+        count = len(spans)
+        arr = (XRectangle * count)(*(XRectangle(x, y, w, h) for x, y, w, h in spans)) if count else None
+        for xid in xids:
+            x11.XChangeProperty(dpy, xid, state_atom, XA_ATOM, 32, PROP_MODE_REPLACE, states, 4)
+            if xext is not None and arr is not None:
+                xext.XShapeCombineRectangles(
+                    dpy, xid, SHAPE_BOUNDING, 0, 0, arr, count, SHAPE_SET, SHAPE_UNSORTED
+                )
+                xext.XShapeCombineRectangles(
+                    dpy, xid, SHAPE_INPUT, 0, 0, arr, count, SHAPE_SET, SHAPE_UNSORTED
+                )
+        x11.XFlush(dpy)
+        return True
+    except Exception:
+        return False
+
+
+_XTST = None
+_XTST_TRIED = False
+
+
+def _load_xtst():
+    global _XTST, _XTST_TRIED
+    if sys.platform == "win32" or _XTST_TRIED:
+        return _XTST
+    _XTST_TRIED = True
+    try:
+        name = ctypes.util.find_library("Xtst") or "libXtst.so.6"
+        xtst = ctypes.CDLL(name)
+        xtst.XTestFakeKeyEvent.argtypes = (ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong)
+        xtst.XTestFakeKeyEvent.restype = ctypes.c_int
+    except (OSError, AttributeError):
+        return None
+    _XTST = xtst
+    return _XTST
+
+
+def linux_tap_keysym(name: bytes) -> bool:
+    """Press and release one X11 keysym. Returns False when XTest is unavailable."""
+    if sys.platform == "win32" or not name:
+        return False
+    x11, _xext, dpy = _thread_display()
+    xtst = _load_xtst()
+    if x11 is None or xtst is None:
+        return False
+    try:
+        keysym = x11.XStringToKeysym(name)
+        code = x11.XKeysymToKeycode(dpy, keysym) if keysym else 0
+        if not code:
+            return False
+        xtst.XTestFakeKeyEvent(dpy, code, 1, 0)
+        xtst.XTestFakeKeyEvent(dpy, code, 0, 0)
+        x11.XFlush(dpy)
+        return True
+    except Exception:
+        return False
+
+
+def linux_type_ascii(text: str) -> bool:
+    """Type a short ASCII chat command. Slash uses the slash keysym."""
+    for char in text:
+        if char == "/":
+            key = b"slash"
+        elif "a" <= char <= "z" or "A" <= char <= "Z" or "0" <= char <= "9":
+            key = char.encode("ascii")
+        else:
+            return False
+        if not linux_tap_keysym(key):
+            return False
+    return True

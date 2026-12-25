@@ -16,7 +16,10 @@ from va_linux import (
     is_app_or_poe2_in_foreground_linux as _linux_is_app_or_poe2_in_foreground,
     is_ctrl_pressed_linux as _linux_is_ctrl_pressed,
     is_poe2_in_foreground_linux as _linux_is_poe2_in_foreground,
+    linux_tap_keysym as _linux_tap_keysym,
+    linux_type_ascii as _linux_type_ascii,
     make_linux_click_through as _linux_make_click_through,
+    set_linux_round_button as _linux_round_button,
 )
 
 
@@ -66,6 +69,12 @@ if _USER32 is not None:
     _USER32.GetAsyncKeyState.restype = ctypes.c_short
     _USER32.FindWindowW.argtypes = [_wintypes.LPCWSTR, _wintypes.LPCWSTR]
     _USER32.FindWindowW.restype = _wintypes.HWND
+    _USER32.SetWindowRgn.argtypes = [_wintypes.HWND, ctypes.c_void_p, _wintypes.BOOL]
+    _USER32.SetWindowRgn.restype = ctypes.c_int
+_GDI32 = ctypes.windll.gdi32 if sys.platform == "win32" else None
+if _GDI32 is not None:
+    _GDI32.CreateEllipticRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    _GDI32.CreateEllipticRgn.restype = ctypes.c_void_p
 _FG_CACHE = (None, 0.0, True)
 _APP_OR_POE2_FG_CACHE = (None, 0.0, False)
 _POE2_RUNNING_CACHE = (0.0, False)
@@ -499,6 +508,168 @@ def set_foreground_window(window_id):
         except Exception:
             return False
     return _linux_focus_window(window_id)
+
+
+_CHAT_OPEN_SECONDS = 0.18
+_CHAT_CONFIRM_SECONDS = 0.04
+_KEYEVENTF_KEYUP = 0x0002
+_KEYEVENTF_UNICODE = 0x0004
+_VK_RETURN = 0x0D
+_INPUT_KEYBOARD = 1
+_ULONG_PTR = ctypes.c_ulonglong if ctypes.sizeof(ctypes.c_void_p) == 8 else ctypes.c_ulong
+
+
+class _CHAT_KEYBDINPUT(ctypes.Structure):
+    _fields_ = (
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", _ULONG_PTR),
+    )
+
+
+class _CHAT_MOUSEINPUT(ctypes.Structure):
+    _fields_ = (
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", _ULONG_PTR),
+    )
+
+
+class _CHAT_HARDWAREINPUT(ctypes.Structure):
+    _fields_ = (
+        ("uMsg", ctypes.c_ulong),
+        ("wParamL", ctypes.c_ushort),
+        ("wParamH", ctypes.c_ushort),
+    )
+
+
+class _CHAT_INPUT_UNION(ctypes.Union):
+    _fields_ = (
+        ("ki", _CHAT_KEYBDINPUT),
+        ("mi", _CHAT_MOUSEINPUT),
+        ("hi", _CHAT_HARDWAREINPUT),
+    )
+
+
+class _CHAT_INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = (("type", ctypes.c_ulong), ("u", _CHAT_INPUT_UNION))
+
+
+if _USER32 is not None:
+    _USER32.SendInput.argtypes = [ctypes.c_uint, ctypes.POINTER(_CHAT_INPUT), ctypes.c_int]
+    _USER32.SendInput.restype = ctypes.c_uint
+
+
+def _chat_input_size_ok():
+    expected = 40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28
+    return ctypes.sizeof(_CHAT_INPUT) == expected
+
+
+def _chat_target_ready(game_window):
+    if is_poe2_in_foreground():
+        return True
+    if not game_window or not set_foreground_window(game_window):
+        return False
+    time.sleep(0.05)
+    return is_poe2_in_foreground()
+
+
+def _send_chat_inputs(events):
+    if _USER32 is None or not _chat_input_size_ok() or not events:
+        return False
+    batch = (_CHAT_INPUT * len(events))(*events)
+    try:
+        sent = _USER32.SendInput(len(events), batch, ctypes.sizeof(_CHAT_INPUT))
+    except Exception:
+        return False
+    return sent == len(events)
+
+
+def _chat_vk(vk, *, up):
+    event = _CHAT_INPUT(type=_INPUT_KEYBOARD)
+    event.ki = _CHAT_KEYBDINPUT(vk, 0, _KEYEVENTF_KEYUP if up else 0, 0, 0)
+    return event
+
+
+def _chat_unicode(char, *, up):
+    flags = _KEYEVENTF_UNICODE | (_KEYEVENTF_KEYUP if up else 0)
+    event = _CHAT_INPUT(type=_INPUT_KEYBOARD)
+    event.ki = _CHAT_KEYBDINPUT(0, ord(char), flags, 0, 0)
+    return event
+
+
+def _windows_tap_return():
+    return _send_chat_inputs((_chat_vk(_VK_RETURN, up=False), _chat_vk(_VK_RETURN, up=True)))
+
+
+def _windows_type_unicode(text):
+    events = []
+    for char in text:
+        events.append(_chat_unicode(char, up=False))
+        events.append(_chat_unicode(char, up=True))
+    return _send_chat_inputs(events)
+
+
+def send_chat_command(command, *, game_window=None):
+    """Press Enter, type a chat command, and press Enter again.
+
+    Keys go to Path of Exile 2 only. The pause after the first Enter gives chat
+    time to open, including when the game is hitching.
+    """
+    if not isinstance(command, str) or not command or any(ord(char) < 32 or ord(char) > 126 for char in command):
+        return False
+    if not _chat_target_ready(game_window):
+        return False
+    if sys.platform == "win32":
+        opened = _windows_tap_return()
+        type_text = _windows_type_unicode
+        confirm = _windows_tap_return
+    else:
+        opened = _linux_tap_keysym(b"Return")
+        type_text = _linux_type_ascii
+        confirm = lambda: _linux_tap_keysym(b"Return")
+    if not opened:
+        return False
+    time.sleep(_CHAT_OPEN_SECONDS)
+    if not is_poe2_in_foreground():
+        return False
+    if not type_text(command):
+        return False
+    time.sleep(_CHAT_CONFIRM_SECONDS)
+    if not is_poe2_in_foreground():
+        return False
+    return bool(confirm())
+
+
+def clip_round_overlay_button(window, diameter):
+    """Keep clicks on the round button and let the corners fall through to the game."""
+    diameter = int(diameter)
+    if diameter <= 0:
+        return False
+    if sys.platform != "win32":
+        return _linux_round_button(window, diameter)
+    if _USER32 is None:
+        return False
+    try:
+        window.update_idletasks()
+        hwnd = _USER32.GetAncestor(window.winfo_id(), 2) or window.winfo_id()
+        style = _USER32.GetWindowLongW(hwnd, -20)
+        # LAYERED, TOOLWINDOW, TOPMOST, NOACTIVATE. Not TRANSPARENT: that would ignore the click.
+        style = (style | 0x00080000 | 0x00000080 | 0x00000008 | 0x08000000) & ~0x00000020
+        _USER32.SetWindowLongW(hwnd, -20, style)
+        _USER32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0020)
+        region = _GDI32.CreateEllipticRgn(0, 0, diameter, diameter) if _GDI32 is not None else None
+        if region:
+            _USER32.SetWindowRgn(hwnd, region, True)
+        return True
+    except Exception:
+        return False
 
 
 def make_click_through(window, *, no_activate=False):

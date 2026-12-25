@@ -11,6 +11,9 @@ from typing import Iterable
 CAPTURED_ICON_SIZE = 64
 DEBUFF_MISS_GRACE = 0.20
 TEMPORAL_CHAINS = "Temporal Chains"
+# A badge shows one whole second. If OCR still reads that same second after this
+# much game time, the in-game timer has stopped and the overlay should stop too.
+_TIMER_STALL_SECONDS = 1.45
 
 
 @dataclass(frozen=True)
@@ -76,6 +79,8 @@ class _DebuffState:
     last_seen: float = 0.0
     missing_magnitude_reads: int = 0
     countdown_rate: float = 1.0
+    badge_since: float = 0.0
+    timer_frozen: bool = False
 
     def set_countdown_rate(self, rate: float, now: float) -> None:
         if self.deadline is not None and rate != self.countdown_rate:
@@ -89,21 +94,37 @@ class _DebuffState:
         self.last_seen = now
         seconds = observation.duration_seconds
         if seconds is not None:
+            same_badge = self.last_seconds is not None and seconds == self.last_seconds
+            if not same_badge:
+                self.badge_since = now
             latest = now + seconds / self.countdown_rate
-            if (
-                self.deadline is None
-                or self.last_seconds is None
-                or seconds > self.last_seconds
-            ):
-                self.deadline = latest
-                self.starting_seconds = max(1, seconds)
-            elif seconds < self.last_seconds:
-                # A lower badge can shorten the timer. Only a higher badge can extend it.
-                self.deadline = min(self.deadline, latest)
+            stalled = (
+                same_badge
+                and (now - self.badge_since) * self.countdown_rate > _TIMER_STALL_SECONDS
+            )
+            if stalled:
+                self.timer_frozen = True
+            else:
+                was_frozen = self.timer_frozen
+                self.timer_frozen = False
+                if (
+                    self.deadline is None
+                    or self.last_seconds is None
+                    or seconds > self.last_seconds
+                    or was_frozen
+                ):
+                    self.deadline = latest
+                    if self.last_seconds is None or seconds > self.last_seconds:
+                        self.starting_seconds = max(1, seconds)
+                elif seconds < self.last_seconds:
+                    # A lower badge can shorten the timer. Only a higher badge can extend it.
+                    self.deadline = min(self.deadline, latest)
             self.last_seconds = seconds
         elif not observation.timer_visible:
             self.deadline = None
             self.last_seconds = None
+            self.timer_frozen = False
+            self.badge_since = 0.0
 
         if observation.magnitude_percent is not None or observation.magnitude_flat is not None:
             self.magnitude_percent = observation.magnitude_percent
@@ -125,7 +146,12 @@ class _DebuffState:
         remaining_seconds = None
         duration_text = ""
         swipe_fraction = 0.0
-        if self.deadline is not None and (self.deadline > now or self.observation.duration_seconds is not None):
+        if self.timer_frozen and self.last_seconds is not None:
+            remaining_seconds = float(self.last_seconds)
+            swipe_fraction = min(1.0, remaining_seconds / self.starting_seconds)
+            minutes, secs = divmod(self.last_seconds, 60)
+            duration_text = f"{minutes}:{secs:02d}" if minutes else str(secs)
+        elif self.deadline is not None and (self.deadline > now or self.observation.duration_seconds is not None):
             remaining_seconds = max(0.0, (self.deadline - now) * self.countdown_rate)
             swipe_fraction = min(1.0, remaining_seconds / self.starting_seconds)
             seconds = math.ceil(round(remaining_seconds, 9))

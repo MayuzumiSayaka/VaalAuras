@@ -2140,6 +2140,7 @@ class CaptureWorker:
                 area_log = ClientAreaLog()
                 now = time.monotonic()
                 in_safe_area = area_log.in_safe_area(now)
+                area_name = area_log.area_name
                 load_revision = area_log.load_revision
                 character_menu_revision = area_log.character_menu_revision
                 death_revision = getattr(area_log, "death_revision", 0)
@@ -2166,7 +2167,7 @@ class CaptureWorker:
                 gray_candidate = gray_skill_bar = False
                 refresh_until = now + 2.0
                 watchdog = HudWatchdog(now)
-                self.messages.put(("safe_area", (stop_event, in_safe_area)))
+                self.messages.put(("safe_area", (stop_event, in_safe_area, area_name)))
                 self.messages.put(("status", "running"))
                 publish_resource_alerts()
                 all_stats_tuple = tuple(self.stats[n] for n in STAT_NAMES)
@@ -2249,7 +2250,7 @@ class CaptureWorker:
                     self.messages.put(("death_recap_saved", (stop_event, saved["id"], saved)))
 
                 def publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
-                                         fallback_groups, fallback, now):
+                                         fallback_groups, fallback, now, *, retain_when_empty=False):
                     if active_scans:
                         def effect_crop(frame, box):
                             if frame is None:
@@ -2289,6 +2290,9 @@ class CaptureWorker:
                             else:
                                 names = ", ".join(observation.name for observation in observations)
                                 message = f"{source} · {names or f'No {group} recognized'}"
+                            # A covered HUD has nothing to read. Keep the last timer until a real badge returns.
+                            if retain_when_empty and not observations:
+                                continue
                             if observations == ():
                                 if scan.empty_since is None:
                                     scan.empty_since = now
@@ -2321,6 +2325,29 @@ class CaptureWorker:
                             scan.last_sent_msg = message
                             scan.last_sent_at = now
                             scan.visible = True
+
+                def refresh_blocked_effect_timers(now):
+                    """Keep reading buff and debuff badges while a menu covers the rest of the HUD."""
+                    active = {}
+                    for group, scan in effect_scans.items():
+                        if (not self._tracks_effects(group) or scan.failed
+                                or now - scan.last_scan < EFFECT_SCAN_INTERVAL):
+                            continue
+                        if scan.detector is None:
+                            try:
+                                scan.detector = scan.detector_type(*EFFECT_CATALOGS[group], probe_ocr)
+                            except (OSError, ValueError):
+                                scan.failed = True
+                                continue
+                        active[group] = scan
+                    if not active:
+                        return
+                    x0, y0, x1, y1 = zip(*(scan.box for scan in active.values()))
+                    box = (min(x0), min(y0), max(x1), max(y1))
+                    frame = grab_screen_region(box)
+                    if frame is None:
+                        return
+                    publish_effect_scans(active, frame, "MSS", box, (), None, now, retain_when_empty=True)
 
                 def reconcile_right_stack_shift(candidates, frame, frame_box, now):
                     """Verify right-side HUD labels before accepting a right-side maximum change."""
@@ -2517,6 +2544,7 @@ class CaptureWorker:
                                 continue
 
                         if game_screens.blocked and probe_game_screens():
+                            refresh_blocked_effect_timers(time.monotonic())
                             watchdog.reset(started)
                             stop_event.wait(GAME_SCREEN_POLL_INTERVAL)
                             continue
@@ -2581,9 +2609,11 @@ class CaptureWorker:
                             missing_rescue_interval["left"] = 2.0
                             missing_rescue_interval["right"] = 2.0
                             right_label_check_interval = RESOURCE_LABEL_CHECK_INTERVAL
-                        if current_area is not in_safe_area:
+                        current_name = area_log.area_name
+                        if current_area is not in_safe_area or current_name != area_name:
                             in_safe_area = current_area
-                            self.messages.put(("safe_area", (stop_event, in_safe_area)))
+                            area_name = current_name
+                            self.messages.put(("safe_area", (stop_event, in_safe_area, area_name)))
 
                         skill_tracking_changed = False
                         if self._layout_version != last_layout_ver:
@@ -3031,6 +3061,7 @@ class CaptureWorker:
                             lower_box=grab_box,
                             screen_crops=screen_crops,
                         ):
+                            refresh_blocked_effect_timers(time.monotonic())
                             if perf_mon is not None:
                                 perf_mon.reset_live_fps()
                             watchdog.reset(time.monotonic())

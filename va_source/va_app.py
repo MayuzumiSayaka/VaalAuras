@@ -170,6 +170,7 @@ from va_sound_alerts import (
 from va_onboarding import FirstRunSetupDialog
 from va_theme import build_panel_sheen, render_modern_canvas_backdrop
 from va_tray import SystemTrayIcon, tray_supported
+from va_watchdog import hideout_button_area
 from va_updater import (
     UPDATE_CHECK_INTERVAL_SECONDS,
     check_for_update,
@@ -300,6 +301,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self.stats = {name: Stat(on_change=self._bump_stats_version) for name in STAT_NAMES}
         self.status = "stopped"
         self._in_safe_area = None
+        self._area_name = None
         self._skill_bar_gray = False
         self._overlay_visibility_override = None
         self._skill_cooldown_modifier_percent = 0.0
@@ -2053,6 +2055,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         return (self.overlay_test_mode or self.settings["show_overlay_in_hideouts"]
                 or not (self._in_safe_area is True or self._skill_bar_gray))
 
+    def _hideout_button_wanted(self, poe_in_fg):
+        return (bool(poe_in_fg) and self.layout_editor is None and not self._game_screen_open
+                and self.status in ("running", "warning")
+                and hideout_button_area(getattr(self, "_area_name", None)))
+
     def _toggle_overlay_visibility(self):
         if self.overlay is None or self.layout_editor is not None:
             return
@@ -2841,6 +2848,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._sound_alert_state.reset()
         self._calibration_notice_until = 0.0
         self._in_safe_area = None
+        self._area_name = None
         self._skill_bar_gray = False
         self._player_dead = False
         self._player_dead_at = 0.0
@@ -2930,6 +2938,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._sound_player.stop()
         self._calibration_notice_until = 0.0
         self.status = "stopped"
+        self._area_name = None
         self._game_screen_open = False
         self._player_dead = False
         self._player_dead_at = 0.0
@@ -3149,12 +3158,17 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     if stop_event is self.stop_event and not stop_event.is_set():
                         self._skill_bar_gray = gray
                 elif kind == "safe_area":
-                    stop_event, in_safe_area = value
+                    if isinstance(value, tuple) and len(value) == 3:
+                        stop_event, in_safe_area, area_name = value
+                    else:
+                        stop_event, in_safe_area = value
+                        area_name = getattr(self, "_area_name", None)
                     if stop_event is self.stop_event and not stop_event.is_set():
                         if perf_mon is not None and in_safe_area != self._in_safe_area:
                             note = {True: "Entered a hideout or town", False: "Entered a gameplay area"}
                             perf_mon.record_event("area", note.get(in_safe_area, "Current area unknown"))
                         self._in_safe_area = in_safe_area
+                        self._area_name = area_name
                         if in_safe_area is True:
                             self._player_dead = False
                             self._sound_alert_state.reset("buffs_missing")
@@ -3393,6 +3407,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     perf_mon.record_event("overlay", reason, status=self.status, foreground=poe_in_fg,
                                           safe_area=self._in_safe_area, gray_skill_bar=self._skill_bar_gray,
                                           visibility_override=override)
+            self._sync_hideout_button(self._hideout_button_wanted(poe_in_fg))
             if self.overlay is not None and self.layout_editor is None:
                 if death_recap_open or not requested or not (self.overlay_test_mode or live_gameplay):
                     self._hide_overlay()

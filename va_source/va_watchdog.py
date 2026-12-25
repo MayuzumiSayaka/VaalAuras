@@ -36,7 +36,41 @@ _TOWN_AREAS = frozenset({
     b"p3_town", b"the glade",
     b"g_endgame_town", b"the ziggurat refuge", b"ziggurat refuge",
 })
+# Ids recorded by Client.txt. The display names below cover the same places.
+# g3_10 is The Trial of Chaos; g3_10_airlock is The Temple of Chaos and stays out.
+_HIDEOUT_BUTTON_IDS = frozenset({
+    "abyss_hub",
+    "abyss_pinnacle",
+    "g2_13",
+    "g3_10",
+})
 _STEAM_LIBRARY_PATH = re.compile(r'^\s*"path"\s+"([^"]+)"', re.MULTILINE)
+
+
+def hideout_button_area(area):
+    """True in towns, the Well of Souls, both Trials, and the Ziggurat Refuge."""
+    if area is None:
+        return False
+    if isinstance(area, bytes):
+        text = area.decode("utf-8", "replace")
+    else:
+        text = str(area)
+    text = text.strip().lower()
+    if not text or "hideout" in text:
+        return False
+    if text.encode("utf-8") in _TOWN_AREAS or text in _HIDEOUT_BUTTON_IDS:
+        return True
+    if text.startswith("sanctum_"):
+        return True
+    return "well of souls" in text or "sekhema" in text or "trial of chaos" in text
+
+
+def _area_label(area, saw_menu):
+    if saw_menu or not area:
+        return None
+    if isinstance(area, bytes):
+        return area.decode("utf-8", "replace")
+    return str(area)
 
 
 def _steam_libraries(default_root):
@@ -113,6 +147,7 @@ class ClientAreaLog:
         self._offset = 0
         self._modified = None
         self._safe_area = self._pending_area = None
+        self._area_name = None
         self._next_poll = 0.0
         self.load_revision = self.character_menu_revision = self.death_revision = 0
         self.current_area_name = ""
@@ -121,12 +156,19 @@ class ClientAreaLog:
         self.area_entered_at = None
         self.last_death = None
 
+    @property
+    def area_name(self):
+        """Lowercase area id or display name from Client.txt, or None when unknown."""
+        return self._area_name
+
     @staticmethod
     def _last_area(log, end):
         suffix = b""
         trailing = True
         complete_end = end
         loaded_unknown = False
+        saw_menu = False
+        unknown_button_name = None
         area_name = ""
         area_id = ""
         area_level = None
@@ -152,6 +194,8 @@ class ClientAreaLog:
                             area_level = None
                         area_id = gen_m.group(2).decode("utf-8", "replace").strip()
                 match = _AREA_LINE.match(line)
+                if match is not None and _CHARACTER_MENU.fullmatch(match.group(2) or b""):
+                    saw_menu = True
                 if match is None:
                     continue
                 if not area_name:
@@ -162,15 +206,23 @@ class ClientAreaLog:
                 if event is None:
                     continue
                 safe, generated, loaded = event
+                button_name = _area_label(
+                    (match.group(1) or match.group(2) or match.group(3) or b"").strip().lower(),
+                    saw_menu,
+                )
                 if loaded_unknown:
                     # A generated area ID or town scene can identify a localized loading-screen name.
-                    return (False if loaded else safe), None, complete_end, area_name, area_id, area_level
+                    return (False if loaded else safe), None, complete_end, area_name, area_id, area_level, button_name
                 if loaded and not safe:
                     loaded_unknown = True
+                    unknown_button_name = button_name
                 else:
-                    return safe, safe if generated else None, complete_end, area_name, area_id, area_level
+                    return safe, safe if generated else None, complete_end, area_name, area_id, area_level, button_name
             end = start
-        return (False if loaded_unknown else None), None, complete_end, area_name, area_id, area_level
+        return (
+            (False if loaded_unknown else None), None, complete_end,
+            area_name, area_id, area_level, unknown_button_name,
+        )
 
     def in_safe_area(self, now):
         """Return True in a hideout or town, False in another area, or None if unknown."""
@@ -188,6 +240,7 @@ class ClientAreaLog:
         if latest is None:
             self._identity = None
             self._safe_area = self._pending_area = None
+            self._area_name = None
             return None
 
         path = latest[1]
@@ -199,8 +252,9 @@ class ClientAreaLog:
                         (status.st_size == self._offset and status.st_mtime_ns != self._modified)):
                     (
                         self._safe_area, self._pending_area, self._offset,
-                        area_name, area_id, area_level,
+                        area_name, area_id, area_level, button_name,
                     ) = self._last_area(log, status.st_size)
+                    self._area_name = button_name
                     if area_name:
                         self.current_area_name = area_name
                     if area_id:
@@ -246,6 +300,7 @@ class ClientAreaLog:
                             continue
                         if _CHARACTER_MENU.fullmatch(match.group(2) or b""):
                             self.character_menu_revision += 1
+                            self._area_name = None
                         scene_or_loaded = (match.group(2) or match.group(3) or b"").strip()
                         if scene_or_loaded and scene_or_loaded.lower() not in _TRANSIENT_SCENES:
                             self.current_area_name = scene_or_loaded.decode("utf-8", "replace")
@@ -253,6 +308,10 @@ class ClientAreaLog:
                         if event is None:
                             continue
                         safe, generated, loaded = event
+                        self._area_name = _area_label(
+                            (match.group(1) or match.group(2) or match.group(3) or b"").strip().lower(),
+                            False,
+                        )
                         if loaded:
                             self._safe_area = safe or self._pending_area is True
                             self._pending_area = None
@@ -267,6 +326,7 @@ class ClientAreaLog:
         except OSError:
             self._identity = None
             self._safe_area = self._pending_area = None
+            self._area_name = None
         return self._safe_area
 
 

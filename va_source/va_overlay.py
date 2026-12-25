@@ -3,6 +3,7 @@
 import ctypes
 import math
 import sys
+import threading
 import time
 import tkinter as tk
 from collections import OrderedDict
@@ -13,8 +14,11 @@ from typing import NamedTuple
 
 from PIL import Image, ImageChops, ImageColor, ImageDraw, ImageFilter, ImageOps
 
-from va_assets import open_asset_image
-from va_capture_backend import _open_mss, make_click_through, set_foreground_window
+from va_assets import open_asset_image, resolve_asset
+from va_capture_backend import (
+    _open_mss, clip_round_overlay_button, get_foreground_window, make_click_through, send_chat_command,
+    set_foreground_window,
+)
 from va_charms import CHARM_ART_SIZE, sample_charms
 from va_config import (
     DEFAULT_BADGE_OPACITY,
@@ -49,6 +53,8 @@ from va_config import (
     OVERFLOW_COLORS,
     FILL_TEXTURES,
     GLOBE_FLOW_MATERIALS,
+    APP_DIR,
+    DATA_DIR,
     LIFE_GLOBE_TEXTURE,
     MANA_ENERGY_TEXTURE,
     REFERENCE_SIZE,
@@ -104,6 +110,11 @@ _SWIPE_CACHE_MAX = CD_SWIPE_STEPS * 4
 _ICON_CACHE_MAX = 256
 _GLOW_CACHE_MAX = CD_GLOW_FRAMES * 4
 _CD_FONT_CACHE_MAX = 64
+_HIDEOUT_BUTTON_ART = "va_assets/va_artwork/hideout_button.png"
+# Slot on a 1920x1080 frame, under the minimap and left of the quest list.
+_HIDEOUT_BUTTON_REF_X = 1643
+_HIDEOUT_BUTTON_REF_Y = 250
+_HIDEOUT_BUTTON_REF_SIZE = 28
 
 
 def _tk_master(widget):
@@ -899,6 +910,48 @@ def _overlay_layer_plan(settings):
     return tuple((opacity, tuple(modules)) for opacity, modules in groupby(
         visible, key=lambda module: alpha.get(module, 100)
     )) or ((100, ()),)
+
+
+def _hideout_button_image(size, *, hover=False):
+    path = resolve_asset(_HIDEOUT_BUTTON_ART, APP_DIR, DATA_DIR)
+    if not path or size <= 0:
+        return None
+    try:
+        with open_asset_image(path) as source:
+            image = source.convert("RGBA").resize((size, size), Image.Resampling.LANCZOS)
+    except OSError:
+        return None
+    if hover:
+        pixels = image.load()
+        for y in range(size):
+            for x in range(size):
+                red, green, blue, alpha = pixels[x, y]
+                if alpha:
+                    pixels[x, y] = (
+                        min(255, int(red * 1.18)),
+                        min(255, int(green * 1.18)),
+                        min(255, int(blue * 1.18)),
+                        alpha,
+                    )
+    key = ImageColor.getrgb(KEY)
+    flat = Image.new("RGB", (size, size), key)
+    src = image.load()
+    out = flat.load()
+    for y in range(size):
+        for x in range(size):
+            red, green, blue, alpha = src[x, y]
+            if not alpha:
+                continue
+            blend = alpha / 255
+            color = (
+                int(red * blend + key[0] * (1 - blend)),
+                int(green * blend + key[1] * (1 - blend)),
+                int(blue * blend + key[2] * (1 - blend)),
+            )
+            if color == key:
+                color = (min(255, key[0] + 1), key[1], key[2])
+            out[x, y] = color
+    return flat
 
 
 class OverlayRenderer:
@@ -2366,7 +2419,136 @@ class OverlayRenderer:
                     missing.append(("cooldown_not_rendered", slot))
         incidents.observe_overlay(now, missing)
 
+    def _hideout_button_photo(self, size, hover):
+        cache = getattr(self, "_hideout_photos", None)
+        if cache is None:
+            cache = self._hideout_photos = {}
+        key = (size, bool(hover))
+        photo = cache.get(key)
+        if photo is None and ImageTk is not None:
+            image = _hideout_button_image(size, hover=bool(hover))
+            if image is not None:
+                photo = ImageTk.PhotoImage(image, master=_tk_master(getattr(self, "root", None)))
+                cache[key] = photo
+        return photo
+
+    def _set_hideout_button_hover(self, hover):
+        label = getattr(self, "_hideout_button_label", None)
+        size = getattr(label, "_photo_size", None) if label is not None else None
+        if not size:
+            return
+        photo = self._hideout_button_photo(size, hover)
+        if photo is None:
+            return
+        try:
+            label.configure(image=photo)
+        except tk.TclError:
+            pass
+
+    def _on_hideout_button(self, _event=None):
+        if getattr(self, "_hideout_command_busy", False):
+            return
+        self._hideout_command_busy = True
+        game_window = getattr(self, "_hideout_game_window", None)
+        threading.Thread(
+            target=self._send_hideout_command, args=(game_window,), name="va-hideout", daemon=True,
+        ).start()
+
+    def _send_hideout_command(self, game_window):
+        try:
+            send_chat_command("/hideout", game_window=game_window)
+        finally:
+            self._hideout_command_busy = False
+
+    def _hide_hideout_button(self, *, destroy=False):
+        window = getattr(self, "_hideout_button", None)
+        if window is None:
+            return
+        try:
+            if destroy:
+                window.destroy()
+                self._hideout_button = None
+                self._hideout_button_label = None
+                self._hideout_button_place = None
+            elif window.winfo_viewable():
+                window.withdraw()
+        except tk.TclError:
+            self._hideout_button = None
+            self._hideout_button_label = None
+
+    def _sync_hideout_button(self, visible):
+        if not visible or ImageTk is None:
+            self._hide_hideout_button()
+            return
+        try:
+            monitor = self._current_monitor()
+        except (OSError, tk.TclError):
+            self._hide_hideout_button()
+            return
+        if not monitor:
+            self._hide_hideout_button()
+            return
+        sx = monitor["width"] / REFERENCE_SIZE[0]
+        sy = monitor["height"] / REFERENCE_SIZE[1]
+        size = max(16, round(_HIDEOUT_BUTTON_REF_SIZE * sy))
+        x = int(monitor["left"] + round(_HIDEOUT_BUTTON_REF_X * sx))
+        y = int(monitor["top"] + round(_HIDEOUT_BUTTON_REF_Y * sy))
+        normal = self._hideout_button_photo(size, False)
+        if normal is None:
+            self._hide_hideout_button()
+            return
+        window = getattr(self, "_hideout_button", None)
+        created = window is None
+        if created:
+            window = tk.Toplevel(self.root)
+            window.withdraw()
+            window.overrideredirect(True)
+            try:
+                window.attributes("-topmost", True)
+                if sys.platform == "win32":
+                    window.attributes("-transparentcolor", KEY)
+            except tk.TclError:
+                pass
+            window.configure(bg=KEY)
+            label = tk.Label(window, image=normal, bg=KEY, bd=0, highlightthickness=0, cursor="hand2")
+            label.pack()
+            label.bind("<Button-1>", self._on_hideout_button)
+            label.bind("<Enter>", lambda _event: self._set_hideout_button_hover(True))
+            label.bind("<Leave>", lambda _event: self._set_hideout_button_hover(False))
+            self._hideout_button = window
+            self._hideout_button_label = label
+        else:
+            label = self._hideout_button_label
+        label._normal_photo = normal
+        if getattr(label, "_photo_size", None) != size:
+            try:
+                label.configure(image=normal)
+            except tk.TclError:
+                self._hide_hideout_button(destroy=True)
+                return
+        label._photo_size = size
+        place = (size, x, y)
+        try:
+            shown = bool(window.winfo_viewable())
+        except tk.TclError:
+            self._hide_hideout_button(destroy=True)
+            return
+        if created or not shown or getattr(self, "_hideout_button_place", None) != place:
+            try:
+                window.geometry(f"{size}x{size}+{x}+{y}")
+                window.deiconify()
+                window.attributes("-topmost", True)
+                window.lift()
+                window.update_idletasks()
+                clip_round_overlay_button(window, size)
+            except tk.TclError:
+                self._hide_hideout_button(destroy=True)
+                return
+            self._hideout_button_place = place
+        self._hideout_game_window = get_foreground_window()
+
     def _destroy_overlay(self):
+        self._hide_hideout_button(destroy=True)
         self._dismiss_cooldown_modifier_input()
         for window, canvas in getattr(self, "_overlay_surfaces", ()):
             _clear_globe_rims(canvas)
