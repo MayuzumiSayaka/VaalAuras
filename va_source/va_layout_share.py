@@ -4,18 +4,23 @@ import base64
 import binascii
 import json
 import math
+import re
 import zlib
 from copy import deepcopy
 
 from va_config import (
-    CUSTOM_EFFECT_BARS, CUSTOM_EFFECT_BARS_PER_KIND, DEFAULT_APP_THEME, DEFAULT_SETTINGS, EFFECT_GROUPS, EFFECT_SLOT_KEYS, ICON_SLOT_GROUPS,
+    BADGE_OPACITY_RANGE, CUSTOM_EFFECT_BARS, CUSTOM_EFFECT_BARS_PER_KIND, DEBUFF_LAYOUT_RANGES, DEFAULT_APP_THEME,
+    DEFAULT_SETTINGS, EFFECT_DISPLAY_MODES, EFFECT_GROUPS, EFFECT_SLOT_KEYS, ICON_SLOT_GROUPS,
     LAYOUT_CONFIG_MODULES, OVERLAY_ALPHA_MODULES, RESOURCE_BORDER_GLOW_KEYS, RESOURCE_CONDITIONAL_COLOR_KEYS,
-    STAT_NAMES, new_effect_bar, overlay_theme,
+    STAT_NAMES, TIMER_TEXT_RANGES, active_stack_bars, available_custom_effect_bar, effect_bar_label, new_effect_bar,
+    overlay_theme,
 )
-from va_layout_presets import BAR_SIZE_FIELDS, CHARM_LAYOUT_FIELDS, FLASK_LAYOUT_FIELDS, POSITION_FIELDS
+from va_debuff_rules import normalize_debuff_rules
+from va_layout_presets import BAR_SIZE_FIELDS, CHARM_LAYOUT_FIELDS, FLASK_LAYOUT_FIELDS, LAYOUT_SLOTS, POSITION_FIELDS, layout_slot_label
 
 
 PREFIX = "VaalAuras1:"
+BAR_PREFIX = "VaalAurasBar1:"
 MAX_SETTINGS_BYTES = 2 * 1024 * 1024
 MAX_CODE_LENGTH = len(PREFIX) + (MAX_SETTINGS_BYTES * 4 // 3) + 4096
 IMPORT_SECTIONS = ("bars", "skills", "buffs", "debuffs", "charms", "flasks", "positioning")
@@ -26,7 +31,7 @@ _OPTIONAL_KEYS = frozenset((
     "layout_specific_config", "perf_monitor", "death_recap", "combat_fade", "low_mana", "low_shield", "low_ward",
     "overlay_alpha", "hotkeys", "last_manual_update_check",
     "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
-    "resource_globe_single", "resource_globe_top", "show_skill_change_alerts",
+    "resource_globe_single", "resource_globe_top", "show_skill_change_alerts", "auto_switch_layout",
     *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS,
 ))
 
@@ -128,7 +133,7 @@ def select_layout_settings(current, incoming, sections):
                              "Ask the sender to remove the extras and export again.")
     incoming = deepcopy(incoming)
     for key in ("low_mana", "low_shield", "low_ward", "resource_display", "resource_globe_size", "resource_globe_order",
-                "resource_globe_texture", "show_skill_change_alerts"):
+                "resource_globe_texture", "show_skill_change_alerts", "auto_switch_layout"):
         incoming.setdefault(key, deepcopy(DEFAULT_SETTINGS[key]))
     incoming.setdefault("resource_globe_single", {})
     incoming.setdefault("resource_globe_top", {})
@@ -260,6 +265,12 @@ def _check_layout_settings(settings):
     _check_setting_types(settings, DEFAULT_SETTINGS)
     if "name" in settings and (not isinstance(settings["name"], str) or len(settings["name"]) > 64):
         raise ValueError("Invalid layout name in the layout code.")
+    if "skill_fingerprint" in settings:
+        fp = settings["skill_fingerprint"]
+        if (not isinstance(fp, dict) or len(fp) > 32
+                or any(not isinstance(k, str) or not isinstance(v, str) or len(k) > 32 or len(v) > 80
+                       for k, v in fp.items())):
+            raise ValueError("Invalid skill fingerprint in the layout code.")
     if "module_configs" in settings:
         mc = settings["module_configs"]
         if not isinstance(mc, dict) or any(k not in LAYOUT_CONFIG_MODULES or not isinstance(v, dict) for k, v in mc.items()):
@@ -315,3 +326,209 @@ def decode_layout(code):
             raise ValueError("This code contains an invalid saved layout.")
         _check_layout_settings(preset)
     return settings
+
+
+def encode_effect_bar(settings, group, *, name="") -> str:
+    """Encode a single Buff/Debuff bar (rules + style) into a compact shareable code."""
+    if group not in (*EFFECT_GROUPS, *CUSTOM_EFFECT_BARS):
+        raise ValueError("Select a buff or debuff bar to share.")
+    bar = settings.get(group)
+    if not isinstance(bar, dict):
+        raise ValueError("That effect bar is not configured.")
+    kind = bar.get("kind", group) if group in CUSTOM_EFFECT_BARS else group
+    if kind not in EFFECT_GROUPS:
+        raise ValueError("That custom bar has no active type.")
+    defaults = DEFAULT_SETTINGS[kind]
+    exported = {
+        "enabled": bool(bar.get("enabled", True)),
+        "show_swipe": bool(bar.get("show_swipe", True)),
+        "show_cd_text": bool(bar.get("show_cd_text", True)),
+        "display_mode": bar.get("display_mode", "Icons") if group in CUSTOM_EFFECT_BARS else "Icons",
+        "bar_color": bar.get("bar_color", ""),
+        "rules": normalize_debuff_rules(bar.get("rules")),
+    }
+    for field in (*DEBUFF_LAYOUT_RANGES, *TIMER_TEXT_RANGES, "badge_opacity"):
+        exported[field] = bar.get(field, defaults[field])
+    payload = {
+        "v": 1,
+        "kind": kind,
+        "name": (str(name).strip() or effect_bar_label(group, kind))[:48],
+        "bar": exported,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    if len(raw) > MAX_SETTINGS_BYTES:
+        raise ValueError("This bar configuration is too large to share.")
+    return BAR_PREFIX + base64.urlsafe_b64encode(zlib.compress(raw)).decode("ascii").rstrip("=")
+
+
+def decode_effect_bar(code: str) -> dict:
+    """Decode and validate a single-bar share code (`VaalAurasBar1:...`)."""
+    if len(code) > MAX_CODE_LENGTH:
+        raise ValueError("This share code is too large.")
+    compact = "".join(code.split())
+    if not compact.startswith(BAR_PREFIX):
+        raise ValueError("Paste a VaalAuras bar share code (starts with VaalAurasBar1:).")
+    encoded = compact[len(BAR_PREFIX):]
+    try:
+        compressed = base64.b64decode(encoded + "=" * (-len(encoded) % 4), altchars=b"-_", validate=True)
+        stream = zlib.decompressobj()
+        payload_bytes = stream.decompress(compressed, MAX_SETTINGS_BYTES + 1)
+        if len(payload_bytes) > MAX_SETTINGS_BYTES or not stream.eof or stream.unused_data:
+            raise ValueError("Invalid compressed bar")
+        data = json.loads(
+            payload_bytes,
+            parse_int=lambda text: _number(text, int),
+            parse_float=lambda text: _number(text, float),
+            parse_constant=lambda text: _number(text, float),
+        )
+    except (binascii.Error, zlib.error, ValueError, OverflowError, RecursionError) as error:
+        raise ValueError("This bar share code is incomplete or damaged. Copy the full code again.") from error
+
+    if not isinstance(data, dict) or data.get("v") != 1:
+        raise ValueError("This bar share code uses an unsupported format. Update VaalAuras or ask for a compatible export.")
+    kind = data.get("kind")
+    src = data.get("bar")
+    if kind not in EFFECT_GROUPS or not isinstance(src, dict):
+        raise ValueError("This bar share code is missing buff/debuff settings.")
+    cleaned = new_effect_bar(kind)
+    for field in ("enabled", "show_swipe", "show_cd_text"):
+        if isinstance(src.get(field), bool):
+            cleaned[field] = src[field]
+    cleaned["display_mode"] = src["display_mode"] if src.get("display_mode") in EFFECT_DISPLAY_MODES else "Icons"
+    bar_color = src.get("bar_color", "")
+    cleaned["bar_color"] = bar_color.lower() if isinstance(bar_color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", bar_color) else ""
+    ranges = {**DEBUFF_LAYOUT_RANGES, **TIMER_TEXT_RANGES, "badge_opacity": BADGE_OPACITY_RANGE}
+    for field, (low, high) in ranges.items():
+        if field in src:
+            try:
+                cleaned[field] = max(low, min(high, int(src[field])))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    cleaned["rules"] = normalize_debuff_rules(src.get("rules"))
+    raw_name = data.get("name", "")
+    clean_name = " ".join(str(raw_name).split())[:48] if isinstance(raw_name, str) else ""
+    return {"kind": kind, "name": clean_name or f"{kind[:-1].title()} bar", "bar": cleaned}
+
+
+def apply_imported_effect_bar(settings, bar_payload, *, target_group=None) -> str:
+    """Import a decoded single-bar payload into `target_group` or a free custom bar slot."""
+    kind = bar_payload["kind"]
+    incoming = deepcopy(bar_payload["bar"])
+    if target_group in EFFECT_GROUPS and target_group == kind:
+        dest = target_group
+    elif target_group in CUSTOM_EFFECT_BARS and settings[target_group].get("kind") in ("", kind):
+        dest = target_group
+    else:
+        dest = available_custom_effect_bar(settings, kind)
+        if dest is None:
+            raise ValueError(
+                f"All {CUSTOM_EFFECT_BARS_PER_KIND} custom {kind[:-1]} bar slots are already in use. "
+                "Delete one or select an existing bar before importing."
+            )
+    existing_positions = deepcopy(settings[dest].get("positions", {})) if settings[dest].get("kind", dest) == kind else {}
+    if dest in EFFECT_GROUPS:
+        # Preserve main bar display_mode and show_unconfigured flag while importing rules/style.
+        incoming["display_mode"] = "Icons"
+        incoming["show_unconfigured"] = settings[dest].get("show_unconfigured", True)
+        incoming.pop("kind", None)
+    else:
+        incoming["kind"] = kind
+    incoming["positions"] = existing_positions
+    incoming["enabled"] = True
+    settings[dest] = incoming
+    return dest
+
+
+def _sample_names(names, limit=5) -> str:
+    ordered = sorted(names, key=str.casefold)
+    if len(ordered) <= limit:
+        return ", ".join(ordered)
+    return f"{', '.join(ordered[:limit])} (+{len(ordered) - limit} more)"
+
+
+def summarize_share_code(code: str) -> dict:
+    """Return a user-friendly preview summary for either a full layout code or a single-bar code."""
+    compact = "".join(code.split())
+    if compact.startswith(BAR_PREFIX):
+        payload = decode_effect_bar(code)
+        kind = payload["kind"]
+        bar = payload["bar"]
+        rules = bar.get("rules", {})
+        mode = bar.get("display_mode", "Icons")
+        style = (f"{mode} · {bar['slot_count']} slots · {bar['bar_width']}×{bar['slot_size']}px"
+                 if mode == "Bars" else f"{mode} · {bar['slot_count']} slots · {bar['slot_size']}px")
+        lines = [
+            f"Rules ({len(rules)}): {_sample_names(rules) if rules else 'None'}",
+            f"Style: {style}",
+        ]
+        extras = []
+        sb_count = sum(1 for r in rules.values() if isinstance(r.get("stack_bar"), dict))
+        miss_count = sum(1 for r in rules.values() if r.get("show_when_missing"))
+        exp_count = sum(1 for r in rules.values() if r.get("expire_seconds"))
+        if sb_count:
+            extras.append(f"{sb_count} stack bar(s)")
+        if miss_count:
+            extras.append(f"{miss_count} missing alert(s)")
+        if exp_count:
+            extras.append(f"{exp_count} expiring flash(es)")
+        if extras:
+            lines.append(f"Extras: {', '.join(extras)}")
+        return {
+            "type": "effect_bar",
+            "kind": kind,
+            "title": f"Single {kind[:-1].title()} Bar — {payload['name']}",
+            "lines": lines,
+            "payload": payload,
+        }
+
+    loaded = decode_layout(code)
+    display = loaded.get("resource_display", DEFAULT_SETTINGS["resource_display"])
+    theme_name = loaded.get("overlay_graphics", DEFAULT_SETTINGS["overlay_graphics"])
+    skill_names = [s.get("name", "").strip() for s in loaded.get("skills", {}).get("slots", ())
+                   if isinstance(s, dict) and s.get("enabled", True) and s.get("name", "").strip()]
+    buff_rules = len(loaded.get("buffs", {}).get("rules", {}))
+    debuff_rules = len(loaded.get("debuffs", {}).get("rules", {}))
+    custom_buffs = custom_debuffs = prog_bars = 0
+    for grp in CUSTOM_EFFECT_BARS:
+        cb = loaded.get(grp)
+        if not isinstance(cb, dict):
+            continue
+        if cb.get("kind") == "buffs":
+            custom_buffs += 1
+            buff_rules += len(cb.get("rules", {}))
+        elif cb.get("kind") == "debuffs":
+            custom_debuffs += 1
+            debuff_rules += len(cb.get("rules", {}))
+        if cb.get("kind") in EFFECT_GROUPS and cb.get("display_mode") == "Bars":
+            prog_bars += 1
+    stack_count = len(active_stack_bars(loaded))
+    presets = loaded.get("layout_presets", {})
+    preset_labels = [layout_slot_label(slot, presets[slot]) for slot in LAYOUT_SLOTS if slot in presets]
+
+    lines = [
+        f"HUD: {display} display · {theme_name} theme",
+        f"Skills ({len(skill_names)}): {_sample_names(skill_names, 4) if skill_names else 'None'}",
+        (f"Effects: {buff_rules} buff rule(s)"
+         + (f" ({custom_buffs} custom bar)" if custom_buffs else "")
+         + f" · {debuff_rules} debuff rule(s)"
+         + (f" ({custom_debuffs} custom bar)" if custom_debuffs else "")),
+    ]
+    extras = []
+    if loaded.get("show_charms", True):
+        extras.append("Charms")
+    if loaded.get("show_flasks", True):
+        extras.append("Flasks")
+    if stack_count:
+        extras.append(f"{stack_count} stack bar(s)")
+    if prog_bars:
+        extras.append(f"{prog_bars} progress bar(s)")
+    if extras:
+        lines.append(f"Modules: {', '.join(extras)}")
+    if preset_labels:
+        lines.append(f"Saved layouts ({len(preset_labels)}): {_sample_names(preset_labels, 3)}")
+    return {
+        "type": "layout",
+        "title": "Full VaalAuras Layout",
+        "lines": lines,
+        "payload": loaded,
+    }

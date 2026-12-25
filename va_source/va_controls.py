@@ -102,9 +102,11 @@ from va_debuff_rules import (
     EXPIRE_SECONDS_RANGE,
     THRESHOLD_OP_LABELS,
     THRESHOLD_UNIT_LABELS,
+    build_starter_pack_rules,
     debuff_categories,
     debuff_damage_types,
     normalize_debuff_rules,
+    starter_rule_pack_names,
 )
 from va_hotkeys import HOTKEY_LABELS, hotkey_from_event, hotkey_label
 from va_hud_layout import (
@@ -2348,8 +2350,12 @@ class SettingsControls:
         add_button = self._button(row, "Add bar", add, compact=True)
         self._effect_add_buttons[kind] = add_button
         delete_button = self._button(row, "Delete bar", delete, compact=True)
-        add_button.pack(side="left", padx=(0, 5))
-        delete_button.pack(side="left")
+        share_button = self._button(row, "Share", lambda: self._open_bar_export(selected), compact=True)
+        import_button = self._button(row, "Import", lambda: self._open_bar_import(selected), compact=True)
+        add_button.pack(side="left", padx=(0, 4))
+        delete_button.pack(side="left", padx=(0, 4))
+        share_button.pack(side="left", padx=(0, 4))
+        import_button.pack(side="left")
         body.pack(fill="x")
         self._section_label(parent, f"Configured {kind.title()}")
         configured_list = tk.Frame(parent, bg=theme.panel)
@@ -2452,6 +2458,48 @@ class SettingsControls:
         self._build_timer_text_settings(parent, group, "Timer text")
         self._slider(parent, "Number box opacity", f"{group}.badge_opacity", *BADGE_OPACITY_RANGE, 1, "%")
         ui.rules_heading = self._section_label(parent, f"{singular.title()} rules")
+        pack_names = starter_rule_pack_names(kind)
+        if pack_names:
+            pack_var = tk.StringVar(value=pack_names[0])
+            self._label(parent, "Starter pack", theme.muted, 9).pack(anchor="w", pady=(2, 1))
+            pack_row = tk.Frame(parent, bg=theme.panel)
+            pack_row.pack(fill="x", pady=(0, 4))
+            pack_picker = ttk.Combobox(
+                pack_row, textvariable=pack_var, values=pack_names, state="readonly",
+                width=24, style="Vaal.TCombobox",
+            )
+            pack_picker.pack(side="left", fill="x", expand=True, padx=(0, 5))
+
+            def apply_starter_pack():
+                chosen = pack_var.get()
+                available = set(self._effect_catalog_icons.get(kind, ())) or None
+                buff_cats = _read_buff_categories() if kind == "buffs" else None
+                pack_rules = build_starter_pack_rules(kind, chosen, available_names=available, buff_categories=buff_cats)
+                if not pack_rules:
+                    return
+                existing = self.settings[group]["rules"]
+                added = 0
+                for eff_name, eff_rule in pack_rules.items():
+                    if eff_name not in existing:
+                        existing[eff_name] = eff_rule
+                        added += 1
+                self.settings[group]["rules"] = normalize_debuff_rules(existing)
+                self.settings[group]["enabled"] = True
+                if (sync_enabled := self._layout_controls.get(f"{group}.enabled")) is not None:
+                    sync_enabled(True)
+                self._select_catalog_effect(group)
+                self._refresh_configured_effects(kind)
+                self._appearance_changed()
+                self._refresh_preview()
+                bar_lbl = effect_bar_label(group, kind)
+                if added:
+                    self.detection_note.config(
+                        text=f"Applied '{chosen}' (+{added} rule{'s' if added != 1 else ''}) to {bar_lbl}."
+                    )
+                else:
+                    self.detection_note.config(text=f"All rules from '{chosen}' are already on {bar_lbl}.")
+
+            self._button(pack_row, "Apply", apply_starter_pack, compact=True).pack(side="right")
         if catalog_error is not None:
             self._label(parent, f"{singular.title()} catalog could not load: {catalog_error}", theme.red, 8,
                         wraplength=250, justify="left").pack(anchor="w")
@@ -2869,6 +2917,7 @@ class SettingsControls:
         self._section_label(parent, "Assignments")
         self._check(parent, "Auto-identify skills", "skills.auto_identify", nested=True)
         self._check(parent, "Show skill change alerts", "show_skill_change_alerts")
+        self._check(parent, "Auto-switch matching layout", "auto_switch_layout")
         glow_colors = tk.Frame(parent, bg=theme.panel)
         glow_colors.pack(fill="x")
         self._color_swatch(glow_colors, "early_glow", "Glow color", 0)
@@ -4016,7 +4065,9 @@ class SettingsControls:
                     self._skill_switch_signature = frozenset()
                     self._dismissed_skill_switches = set()
                 self._schedule_save()
-            elif key == "preview_snap":
+            elif key in ("preview_snap", "auto_switch_layout"):
+                if key == "auto_switch_layout" and not v:
+                    self._auto_switched_layout_sig = None
                 self._schedule_save()
             elif (key in ("show_text", "show_charms", "charms.empty_glow", "show_flasks", "flasks.show_text",
                           "flasks.low_glow", "show_divinity_wings", "combat_fade.enabled",

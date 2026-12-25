@@ -132,9 +132,13 @@ from va_hud_layout import (
 from va_layout_anchors import _group_rect, clean_anchors
 from va_layout_editor import LayoutEditor
 from va_layout_presets import (
-    LAYOUT_SLOTS, apply_layout, clean_layout_name, clean_module_configs, default_layout, layout_slot_label, layout_snapshot,
+    LAYOUT_SLOTS, apply_layout, clean_layout_name, clean_module_configs, clean_skill_fingerprint, default_layout,
+    layout_slot_label, layout_snapshot, match_layout_by_skills, skill_bar_fingerprint,
 )
-from va_layout_share import IMPORT_SECTIONS, copy_local_layout_sounds, decode_layout, encode_layout, select_layout_settings
+from va_layout_share import (
+    BAR_PREFIX, IMPORT_SECTIONS, apply_imported_effect_bar, copy_local_layout_sounds, decode_effect_bar,
+    decode_layout, encode_effect_bar, encode_layout, select_layout_settings, summarize_share_code,
+)
 from va_linux import toplevel_window_id as _linux_toplevel_window_id
 from va_overlay import ImageTk, OverlayRenderer, _animate_resource_textures, _create_resource_bar, _draw_divinity_wings, _update_resource_bar
 from va_perf_monitor import (
@@ -275,6 +279,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_switch_prompt = None
         self._skill_switch_signature = frozenset()
         self._dismissed_skill_switches = set()
+        self._auto_switched_layout_sig = None
         self._skill_rescan_request = None
         self._layout_version = 0
         self.stats = {name: Stat(on_change=self._bump_stats_version) for name in STAT_NAMES}
@@ -506,6 +511,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     )
                     if cleaned_mc:
                         snap["module_configs"] = cleaned_mc
+                    fp = clean_skill_fingerprint(preset.get("skill_fingerprint"))
+                    if not fp and cleaned_mc and isinstance(cleaned_mc.get("skills"), dict):
+                        fp = skill_bar_fingerprint(cleaned_mc["skills"].get("slots", ()))
+                    if fp:
+                        snap["skill_fingerprint"] = fp
                     settings["layout_presets"][slot] = snap
         self._settings_migrated = migrated
         return settings
@@ -767,7 +777,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     elif key == "combat_fade" and isinstance(value, dict):
                         settings[key] = clean_combat_fade(value)
                     elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
-                                 "preview_snap", "show_skill_change_alerts"):
+                                 "preview_snap", "show_skill_change_alerts", "auto_switch_layout"):
                         if isinstance(value, bool):
                             settings[key] = value
                     elif key in (*RESOURCE_CONDITIONAL_COLOR_KEYS, *RESOURCE_BORDER_GLOW_KEYS):
@@ -1492,9 +1502,71 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         menu.share_layout(code=code)
 
     def _open_layout_import(self, menu, source):
-        menu.share_layout(import_code=lambda code, sections: self._import_layout(code, sections, source=source))
+        menu.share_layout(
+            import_code=lambda code, sections: self._import_layout(code, sections, source=source),
+            preview_code=summarize_share_code,
+        )
+
+    def _open_bar_export(self, group):
+        menu = getattr(self, "_preview_layout_menu", None)
+        if menu is None:
+            return
+        kind = self.settings[group].get("kind", group) if group in CUSTOM_EFFECT_BARS else group
+        label = effect_bar_label(group, kind)
+        try:
+            code = encode_effect_bar(self.settings, group, name=label)
+        except ValueError as error:
+            menu.share_layout(
+                export_error=f"Could not share {label}. {error}",
+                title=f"Share {label}",
+                message="Copy this code to share this bar's rules and style.",
+            )
+            return
+        menu.share_layout(
+            code=code,
+            title=f"Share {label}",
+            message="Copy this code to share this bar's rules and style.",
+        )
+
+    def _open_bar_import(self, group):
+        menu = getattr(self, "_preview_layout_menu", None)
+        if menu is None:
+            return
+        target = group if group in CUSTOM_EFFECT_BARS else None
+        if target is not None:
+            kind = self.settings[target].get("kind", "")
+            msg = (f"Paste a bar share code to import into {effect_bar_label(target, kind)} "
+                   "(or a new bar if it is a different type).")
+        else:
+            msg = "Paste a bar share code to add it as a new custom buff or debuff bar."
+        menu.share_layout(
+            import_code=lambda code, _sections: self._import_effect_bar(code, target_group=target),
+            preview_code=summarize_share_code,
+            title="Import effect bar",
+            message=msg,
+            show_sections=False,
+        )
+
+    def _import_effect_bar(self, code, *, target_group=None):
+        payload = decode_effect_bar(code)
+        dest = apply_imported_effect_bar(self.settings, payload, target_group=target_group)
+        kind = payload["kind"]
+        self._save_settings()
+        selector = getattr(self, "_effect_bar_selectors", {}).get(kind)
+        if selector is not None:
+            selector(dest)
+        self._refresh_configured_effects(kind)
+        self._appearance_changed()
+        self._refresh_preview()
+        label = effect_bar_label(dest, kind)
+        rule_count = len(payload["bar"].get("rules", {}))
+        self.detection_note.config(text=f"Imported {label} ({rule_count} rule{'s' if rule_count != 1 else ''}).")
+        return dest
 
     def _import_layout(self, code, sections=IMPORT_SECTIONS, *, source=None):
+        if "".join(code.split()).startswith(BAR_PREFIX):
+            self._import_effect_bar(code)
+            return
         loaded = decode_layout(code)
         migrated = self._settings_migrated
         try:
@@ -1641,7 +1713,37 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 pass
         self._skill_switch_signature = frozenset()
         self._dismissed_skill_switches = set()
+        self._auto_switched_layout_sig = None
         self._skill_rescan_request = None
+
+    def _try_auto_switch_layout(self, matches):
+        if not self.settings.get("auto_switch_layout", False) or getattr(self, "_skill_bar_gray", False):
+            return False
+        presets = self.settings.get("layout_presets")
+        if not presets:
+            return False
+        matched_slot = match_layout_by_skills(
+            presets, matches, current_skills=self.settings["skills"]["slots"],
+        )
+        if matched_slot is None:
+            return False
+        sig = (matched_slot, tuple(sorted((k, _skill_name_key(v)) for k, v in matches.items() if v)))
+        if sig == getattr(self, "_auto_switched_layout_sig", None):
+            return False
+        layout = presets.get(matched_slot)
+        if layout is None:
+            return False
+        label = layout_slot_label(matched_slot, layout)
+        self._apply_saved_layout(layout)
+        # If this preset doesn't carry layout-specific skill bindings, sync detected skills to avoid re-triggering.
+        if match_layout_by_skills(presets, matches, current_skills=self.settings["skills"]["slots"]) == matched_slot:
+            self._apply_detected_skills(matches, clear_empty=True)
+        self._auto_switched_layout_sig = sig
+        if getattr(self, "detection_note", None) is not None:
+            self.detection_note.config(text=f"Auto-switched layout: {label}.")
+        if hasattr(self, "_show_hotkey_notice"):
+            self._show_hotkey_notice(f"Layout: {label}")
+        return True
 
     def _review_detected_skills(self, stop_event, matches):
         if (not self.settings["skills"]["auto_identify"] or getattr(self, "layout_editor", None) is not None
@@ -1652,6 +1754,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             # The open prompt was tied to the assignments before those slots filled.
             self._dismiss_skill_switch_prompt()
             self._skill_switch_signature = frozenset()
+        if self._try_auto_switch_layout(matches):
+            return
         if not self.settings["show_skill_change_alerts"]:
             if getattr(self, "_in_safe_area", None) is True or getattr(self, "_skill_bar_gray", False):
                 return
@@ -1764,7 +1868,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
 
         presets = self.settings["layout_presets"]
         labels = {layout_slot_label(slot, presets[slot]): slot for slot in LAYOUT_SLOTS if slot in presets}
-        selected = tk.StringVar(master=win, value=next(iter(labels), ""))
+        best_slot = match_layout_by_skills(presets, matches, current_skills=self.settings["skills"]["slots"])
+        default_label = (layout_slot_label(best_slot, presets[best_slot])
+                         if best_slot and best_slot in presets else next(iter(labels), ""))
+        selected = tk.StringVar(master=win, value=default_label)
 
         def switch_layout():
             slot = labels.get(selected.get())

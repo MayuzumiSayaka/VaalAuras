@@ -50,6 +50,92 @@ def clean_layout_name(name) -> str:
     return " ".join(name.split())[:MAX_LAYOUT_NAME_LENGTH]
 
 
+def _norm_skill_name(name) -> str:
+    if not isinstance(name, str):
+        return ""
+    key = " ".join(name.replace("_", " ").split()).casefold()
+    if key == "spirit of ngamahu":
+        return "spirits of ngamahu"
+    return "kelari's judgment" if key == "kelari's judgement" else key
+
+
+def clean_skill_fingerprint(raw) -> dict:
+    """Normalize a saved {detect_id: normalized_skill_name} fingerprint."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for detect_id, name in raw.items():
+        if not isinstance(detect_id, str) or not detect_id.strip():
+            continue
+        norm = _norm_skill_name(name)
+        if norm:
+            cleaned[detect_id.strip()] = norm
+        if len(cleaned) >= 32:
+            break
+    return cleaned
+
+
+def skill_bar_fingerprint(source) -> dict:
+    """Extract {detect_id: normalized_skill_name} from settings or a skill slots list."""
+    slots = source.get("skills", {}).get("slots", ()) if isinstance(source, dict) else (source or ())
+    fp = {}
+    for slot in slots:
+        if not isinstance(slot, dict) or not slot.get("enabled", True):
+            continue
+        detect_id = str(slot.get("detect_id") or slot.get("key") or "").strip()
+        name = _norm_skill_name(slot.get("name", ""))
+        if detect_id and name:
+            fp[detect_id] = name
+    return fp
+
+
+def _preset_fingerprint(preset) -> dict:
+    if not isinstance(preset, dict):
+        return {}
+    fp = clean_skill_fingerprint(preset.get("skill_fingerprint"))
+    if fp:
+        return fp
+    mc_skills = preset.get("module_configs", {}).get("skills")
+    if isinstance(mc_skills, dict) and isinstance(mc_skills.get("slots"), list):
+        return skill_bar_fingerprint(mc_skills["slots"])
+    return {}
+
+
+def match_layout_by_skills(presets, matches, *, current_skills=None):
+    """Return the unique saved layout slot whose skill fingerprint strongly matches detected skills."""
+    if not isinstance(presets, dict) or not isinstance(matches, dict):
+        return None
+    detected = {str(k).strip(): _norm_skill_name(v) for k, v in matches.items()
+                if isinstance(k, str) and k.strip() and _norm_skill_name(v)}
+    if not detected:
+        return None
+    current_fp = skill_bar_fingerprint(current_skills) if current_skills is not None else {}
+    current_matched = sum(1 for k, name in current_fp.items() if detected.get(k) == name)
+
+    best_slot = None
+    best_score = (0, 0.0)
+    tied = False
+    for slot in LAYOUT_SLOTS:
+        preset = presets.get(slot)
+        fp = _preset_fingerprint(preset)
+        if not fp:
+            continue
+        total = len(fp)
+        matched = sum(1 for k, name in fp.items() if detected.get(k) == name)
+        min_needed = 1 if total == 1 else 2
+        ratio = matched / total
+        if matched < min_needed or ratio < 0.6 or matched <= current_matched:
+            continue
+        score = (matched, ratio)
+        if score > best_score:
+            best_score = score
+            best_slot = slot
+            tied = False
+        elif score == best_score:
+            tied = True
+    return None if tied else best_slot
+
+
 def layout_slot_label(slot, preset=None) -> str:
     """Return the display label for a saved or empty layout slot."""
     name = clean_layout_name(preset.get("name", "")) if isinstance(preset, dict) else ""
@@ -475,6 +561,11 @@ def layout_snapshot(settings, *, include_custom=True, previous=None, name=None):
     resolved_name = clean_layout_name(previous.get("name", "") if isinstance(previous, dict) else "") if name is None else clean_layout_name(name)
     if resolved_name:
         layout["name"] = resolved_name
+    fp = skill_bar_fingerprint(settings)
+    if not fp and isinstance(previous, dict):
+        fp = _preset_fingerprint(previous)
+    if fp:
+        layout["skill_fingerprint"] = fp
     return deepcopy(layout)
 
 

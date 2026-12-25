@@ -188,38 +188,113 @@ class LayoutMenu:
         field.bind("<Escape>", lambda _event: self.dismiss() and "break")
         self._place(field)
 
-    def share_layout(self, *, code=None, import_code=None, export_error=None):
+    def share_layout(self, *, code=None, import_code=None, export_error=None,
+                     preview_code=None, title=None, message=None, show_sections=True, location=None):
         theme = self.theme
         exporting = import_code is None
-        self._start(*self.location)
+        loc = location or getattr(self, "location", None)
+        if loc is None:
+            loc = (max(24, (self.window.winfo_width() - 440) // 2),
+                   max(24, (self.window.winfo_height() - 320) // 2))
+        self._start(*loc)
         frame = self.frame
-        title = "Export layout" if exporting else "Import layout"
-        message = ("Copy this code to share your layout and settings." if exporting else
-                   "Paste a layout code and choose what to import.")
-        tk.Label(frame, text=title, bg=theme.panel, fg=theme.accent, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=5)
-        tk.Label(frame, text=message, bg=theme.panel, fg=theme.muted, wraplength=400, justify="left").pack(anchor="w", padx=5)
+        heading = title or ("Export layout" if exporting else "Import layout")
+        subtitle = message or ("Copy this code to share your layout and settings." if exporting else
+                               "Paste a layout or bar share code to preview and import.")
+        tk.Label(frame, text=heading, bg=theme.panel, fg=theme.accent, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=5)
+        tk.Label(frame, text=subtitle, bg=theme.panel, fg=theme.muted, wraplength=400, justify="left").pack(anchor="w", padx=5)
         field = tk.Text(frame, width=54, height=5, wrap="char", undo=not exporting, bg=theme.panel_2, fg=theme.text,
                         insertbackground=theme.text, font=("Consolas", 9), relief="flat", padx=5, pady=5)
         field.pack(fill="x", padx=5, pady=6)
         sections = {}
+        choices_wrap = None
+        detected_type = {"value": None}
+
+        preview_frame = preview_title = preview_body = None
+        if not exporting and preview_code is not None:
+            preview_frame = tk.Frame(frame, bg=theme.panel_2, padx=8, pady=6,
+                                     highlightbackground=theme.line, highlightthickness=1)
+            preview_title = tk.Label(preview_frame, text="", bg=theme.panel_2, fg=theme.accent,
+                                     font=("Segoe UI", 9, "bold"), anchor="w", justify="left")
+            preview_title.pack(anchor="w", fill="x")
+            preview_body = tk.Label(preview_frame, text="", bg=theme.panel_2, fg=theme.text,
+                                    font=("Segoe UI", 8), wraplength=386, anchor="w", justify="left")
+            preview_body.pack(anchor="w", fill="x", pady=(2, 0))
 
         def update_import_button():
-            submit_button.configure(state="normal" if any(choice.get() for choice in sections.values()) else "disabled")
+            if exporting:
+                return
+            if not show_sections or detected_type["value"] == "effect_bar":
+                has_text = bool(field.get("1.0", "end-1c").strip())
+                wrong_kind = (not show_sections and detected_type["value"] == "layout")
+                submit_button.configure(
+                    text="Import bar",
+                    state="normal" if (has_text and not wrong_kind) else "disabled",
+                )
+            else:
+                submit_button.configure(
+                    text="Import selected",
+                    state="normal" if any(choice.get() for choice in sections.values()) else "disabled",
+                )
 
-        if not exporting:
-            choices = tk.Frame(frame, bg=theme.panel)
-            choices.pack(fill="x", padx=5)
+        if not exporting and show_sections:
+            choices_wrap = tk.Frame(frame, bg=theme.panel)
+            choices_wrap.pack(fill="x", padx=5)
+            choices = tk.Frame(choices_wrap, bg=theme.panel)
+            choices.pack(fill="x")
             for index, section in enumerate(IMPORT_SECTIONS):
                 sections[section] = tk.BooleanVar(frame, value=True)
                 tk.Checkbutton(choices, text=section.title(), variable=sections[section], command=update_import_button,
                                bg=theme.panel, fg=theme.text, activebackground=theme.panel, activeforeground=theme.text,
                                selectcolor=theme.panel_2, anchor="w", relief="flat").grid(
                     row=index // 3, column=index % 3, padx=(0, 10), sticky="w")
-            tk.Label(frame, text="Positioning includes the overlay origin and placements for checked sections. "
+            tk.Label(choices_wrap, text="Positioning includes the overlay origin and placements for checked sections. "
                      "Selecting all sections also replaces setup and saved layouts.", bg=theme.panel, fg=theme.muted,
-                     wraplength=400, justify="left").pack(anchor="w", padx=5, pady=(3, 6))
+                     wraplength=400, justify="left").pack(anchor="w", pady=(3, 6))
         note = tk.Label(frame, text=export_error or "", bg=theme.panel, fg=theme.red if export_error else theme.muted,
                         wraplength=400, justify="left")
+
+        def refresh_preview(_event=None):
+            if exporting or preview_code is None or self.frame is None:
+                return
+            raw = field.get("1.0", "end-1c").strip()
+            if not raw:
+                detected_type["value"] = None
+                if preview_frame is not None and preview_frame.winfo_ismapped():
+                    preview_frame.pack_forget()
+                if choices_wrap is not None and not choices_wrap.winfo_ismapped():
+                    choices_wrap.pack(fill="x", padx=5, before=actions)
+                note.configure(text="", fg=theme.muted)
+                update_import_button()
+                return
+            try:
+                summary = preview_code(raw)
+            except ValueError as error:
+                detected_type["value"] = None
+                if preview_frame is not None and preview_frame.winfo_ismapped():
+                    preview_frame.pack_forget()
+                note.configure(text=str(error), fg=theme.muted)
+                update_import_button()
+                return
+            detected_type["value"] = summary.get("type")
+            if preview_frame is not None:
+                preview_title.configure(text=summary.get("title", "Preview"))
+                preview_body.configure(text="\n".join(summary.get("lines", ())))
+                if not preview_frame.winfo_ismapped():
+                    anchor_widget = choices_wrap if (choices_wrap is not None and choices_wrap.winfo_ismapped()) else actions
+                    preview_frame.pack(fill="x", padx=5, pady=(0, 6), before=anchor_widget)
+            if choices_wrap is not None:
+                if detected_type["value"] == "effect_bar":
+                    if choices_wrap.winfo_ismapped():
+                        choices_wrap.pack_forget()
+                elif not choices_wrap.winfo_ismapped():
+                    choices_wrap.pack(fill="x", padx=5, before=actions)
+            if not show_sections and detected_type["value"] == "layout":
+                note.configure(text="This is a full layout code. Use Layouts → Import layout to import it.", fg=theme.red)
+            else:
+                note.configure(text="", fg=theme.muted)
+            update_import_button()
+            self._place(field)
 
         def select_all(_event=None):
             field.tag_add("sel", "1.0", "end-1c")
@@ -241,10 +316,12 @@ class LayoutMenu:
 
         actions = tk.Frame(frame, bg=theme.panel)
         actions.pack(fill="x", padx=5)
-        submit_button = tk.Button(actions, text="Copy code" if exporting else "Import selected", command=submit,
+        submit_text = "Copy code" if exporting else ("Import selected" if show_sections else "Import bar")
+        submit_button = tk.Button(actions, text=submit_text, command=submit,
                                   bg=theme.primary, fg=theme.primary_fg, activebackground=theme.primary_hover,
                                   activeforeground=theme.primary_fg,
-                                  state="disabled" if export_error else "normal", relief="flat", padx=8, pady=4)
+                                  state="disabled" if (export_error or (not exporting and not show_sections)) else "normal",
+                                  relief="flat", padx=8, pady=4)
         submit_button.pack(side="left")
         tk.Button(actions, text="Close" if exporting else "Cancel", command=self.dismiss,
                   bg=theme.panel_3, fg=theme.text, activebackground=theme.btn_hover, activeforeground=theme.text,
@@ -252,6 +329,9 @@ class LayoutMenu:
         note.pack(anchor="w", padx=5)
         field.bind("<Control-a>", select_all)
         field.bind("<Escape>", lambda _event: self.dismiss() and "break")
+        if not exporting and preview_code is not None:
+            field.bind("<KeyRelease>", lambda _e: frame.after_idle(refresh_preview))
+            field.bind("<<Paste>>", lambda _e: frame.after_idle(refresh_preview))
         if exporting:
             field.insert("1.0", code or "")
             field.configure(state="disabled")

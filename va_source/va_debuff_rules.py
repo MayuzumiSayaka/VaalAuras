@@ -108,6 +108,116 @@ def debuff_damage_types(name):
     return tuple(damage for damage in DAMAGE_TYPES if name in DAMAGE_NAMES[damage])
 
 
+_SHRINE_FALLBACK = frozenset((
+    "Acceleration Shrine", "Arakaali Shrine", "Brutal Shrine", "Charged Shrine",
+    "Covetous Shrine", "Diamond Shrine", "Divine Shrine", "Echoing Shrine",
+    "Enduring Shrine", "Enlightening Shrine", "Freezing Shrine", "Gloom Shrine",
+    "Greed Shrine", "Hexing Shrine", "Impenetrable Shrine", "Lunaris Shrine",
+    "Meteoric Shrine", "Replenishing Shrine", "Resistance Shrine", "Seeking Shrine",
+    "Shrouded Shrine", "Skeletal Shrine", "Solaris Shrine", "Tempest Shrine",
+    "Thorned Shrine", "Tsoagoth Shrine",
+))
+
+_HERALD_FALLBACK = frozenset((
+    "Herald of Ash", "Herald of Blood", "Herald of Chayula",
+    "Herald of Ice", "Herald of Plague", "Herald of Thunder",
+    "Herald of the Royal Queen",
+))
+
+STARTER_RULE_PACKS = {
+    "debuffs": (
+        (
+            "Trial of the Sekhemas / Chaos",
+            CATEGORY_NAMES["Trials"],
+            {"display": "auto", "glow_enabled": True, "glow": "#ff674f", "glow_style": "Spin"},
+        ),
+        (
+            "Lethal DoTs & Ailments",
+            CATEGORY_NAMES["Damaging ailments"] | frozenset(("Corrupted Blood", "Shocked", "Frozen", "Petrified", "Pinned")),
+            {"display": "auto", "glow_enabled": True, "glow": "#ff4f4f", "glow_style": "Pulse"},
+        ),
+        (
+            "Curses & Exposure",
+            CATEGORY_NAMES["Curses"] | CATEGORY_NAMES["Exposure"],
+            {"display": "auto", "glow_enabled": True, "glow": "#c57bff", "glow_style": "Pulse"},
+        ),
+        (
+            "Boss & Encounter Effects",
+            CATEGORY_NAMES["Encounter effects"],
+            {"display": "auto", "glow_enabled": True, "glow": "#ff9b42", "glow_style": "Spin"},
+        ),
+        (
+            "Slows & Disables",
+            frozenset((
+                "Chilled", "Frozen", "Pinned", "Brutally Pinned", "Petrified", "Petrification",
+                "Hinder", "Maimed", "Temporal Chains", "Grasping Vines", "Binding Chains",
+                "Silence", "Dazed", "Bound", "Imprisoned", "Tarred Ground",
+            )),
+            {"display": "auto", "glow_enabled": True, "glow": "#58b7ff", "glow_style": "Pulse"},
+        ),
+    ),
+    "buffs": (
+        (
+            "Charges & Infusions",
+            frozenset((
+                "Endurance Charge", "Frenzy Charge", "Power Charge",
+                "Cold Infusion", "Fire Infusion", "Lightning Infusion", "Infusion", "Verisium Infusion",
+            )),
+            {"display": "auto"},
+        ),
+        (
+            "Combat Uptime (Offerings, Banners, Surge)",
+            frozenset((
+                "Arcane Surge", "Blood Rage", "Bone Offering", "Pain Offering", "Soul Offering",
+                "Defiance Banner", "Dread Banner", "War Banner", "Charged Staff", "Eternal Rage",
+            )),
+            {"display": "auto", "expire_seconds": 3.0},
+        ),
+        (
+            "Shrines",
+            "category:Shrine",
+            {"display": "auto", "expire_seconds": 5.0},
+        ),
+        (
+            "Heralds & Auras",
+            "category:Herald|Aura",
+            {"display": "auto"},
+        ),
+    ),
+}
+
+
+def starter_rule_pack_names(kind: str) -> tuple[str, ...]:
+    return tuple(name for name, _source, _template in STARTER_RULE_PACKS.get(kind, ()))
+
+
+def build_starter_pack_rules(kind: str, pack_name: str, *, available_names=None, buff_categories=None) -> dict:
+    """Build normalized effect rules for a named 1-click starter pack."""
+    for name, source, template in STARTER_RULE_PACKS.get(kind, ()):
+        if name != pack_name:
+            continue
+        if isinstance(source, str) and source.startswith("category:"):
+            wanted_tags = set(source.split(":", 1)[1].split("|"))
+            names = set()
+            if isinstance(buff_categories, dict):
+                for eff_name, tags in buff_categories.items():
+                    if wanted_tags & set(tags):
+                        names.add(eff_name)
+            if not names:
+                if "Shrine" in wanted_tags:
+                    names = set(_SHRINE_FALLBACK)
+                elif "Herald" in wanted_tags:
+                    names = set(_HERALD_FALLBACK)
+        else:
+            names = set(source)
+        if available_names is not None:
+            allowed = set(available_names)
+            names = {eff for eff in names if eff in allowed}
+        raw = {eff: dict(template) for eff in sorted(names, key=str.casefold)}
+        return normalize_debuff_rules(raw)
+    return {}
+
+
 def effect_matches_threshold(effect, rule) -> bool:
     """Evaluate a rule's optional stack/percent threshold against a TrackedDebuff/DebuffObservation."""
     if not isinstance(rule, dict):
