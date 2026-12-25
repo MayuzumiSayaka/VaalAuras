@@ -50,6 +50,7 @@ from va_config import (
     MANA_ENERGY_TEXTURE,
     REFERENCE_SIZE,
     RESOURCE_BORDER_GLOW_KEYS,
+    RESOURCE_GLOW_KEYS,
     RESOURCE_ORNAMENT_BARS,
     SAMPLE_VALUES,
     TIMER_TEXT_RANGES,
@@ -61,7 +62,14 @@ from va_config import (
     resource_globe_members,
     skill_name_key,
 )
-from va_debuff_rules import DEBUFF_SLOTS, place_debuffs
+from va_debuff_rules import (
+    DEBUFF_SLOTS,
+    DEFAULT_EXPIRING_GLOW,
+    DEFAULT_MISSING_GLOW,
+    effect_is_expiring,
+    effect_matches_threshold,
+    place_debuffs,
+)
 from va_debuff_tracking import CAPTURED_ICON_SIZE, TrackedDebuff
 from va_effect_glow import (
     DEFAULT_GLOW_STYLE, EFFECT_GLOW_FPS, configured_glow_style, effect_glow_image, ready_glow_image,
@@ -299,7 +307,7 @@ def _create_resource_bar(canvas, name, rect, settings, sx, sy, border_color="#00
     skin = _overlay_skin(canvas, rect, theme, "resource" if endcaps else "resource_border",
                          radius=radius, selection=selection)
     glow_item = (canvas.create_image(x, y, anchor="nw", state="hidden")
-                 if name in RESOURCE_ORNAMENT_BARS and ImageTk is not None else None)
+                 if name in RESOURCE_GLOW_KEYS and ImageTk is not None else None)
     text_id = label_style = None
     if settings["show_text"]:
         anchor = BAR_TEXT_ANCHORS[style["text_alignment"]]
@@ -331,17 +339,22 @@ def _resource_fill_key(settings, name, current, maximum, frac):
     if current is not None and maximum and maximum > 0:
         if name == "life" and settings.get("show_low_life_color", True) and frac < settings["low_life"]:
             color_key = "life_low"
-        elif name == "mana" and settings.get("show_low_mana_color", True) and frac <= settings["low_mana"]:
-            color_key = "mana_low"
-        elif (name in ("rage", "darkness") and settings.get(f"show_full_{name}_color", True)
+        elif (name in ("mana", "shield", "ward") and settings.get(f"show_low_{name}_color", True)
+              and frac <= settings[f"low_{name}"]):
+            color_key = f"{name}_low"
+        elif (name in ("rage", "darkness", "valour") and settings.get(f"show_full_{name}_color", True)
               and current >= maximum):
             color_key = f"{name}_full"
     return color_key
 
 
 def _resource_low_glow(settings, name, current, maximum):
-    return (settings.get(f"{name}_low_glow", False) and current is not None and maximum is not None
-            and maximum > 0 and current / maximum <= settings[f"low_{name}"])
+    setting = RESOURCE_GLOW_KEYS.get(name)
+    if not setting or not settings.get(setting, False) or current is None or maximum is None or maximum <= 0:
+        return False
+    if name == "valour":
+        return current >= maximum
+    return current / maximum <= settings[f"low_{name}"]
 
 
 def _resource_label(settings, name, current, maximum, ratio):
@@ -483,7 +496,7 @@ def _create_resource_globe(canvas, rect, settings, sy, members, border_color, av
     photo = ImageTk.PhotoImage(shell, master=_tk_master(canvas))
     item = canvas.create_image(x, y, image=photo, anchor="nw")
     glows = {}
-    for name in RESOURCE_ORNAMENT_BARS:
+    for name in RESOURCE_GLOW_KEYS:
         if name in masks:
             mask = masks[name]
             rim = ImageChops.subtract(mask.filter(ImageFilter.MaxFilter(5)), mask)
@@ -758,13 +771,13 @@ def _update_resource_bar(canvas, name, info, values, settings):
 
 def _animate_resource_glows(canvas, bars, values, settings, phase):
     active = False
-    glows = {name: bars[name] for name in RESOURCE_ORNAMENT_BARS if name in bars and not bars[name].get("globe")}
+    glows = {name: bars[name] for name in RESOURCE_GLOW_KEYS if name in bars and not bars[name].get("globe")}
     for view in bars.values():
         glows.update(view.get("glows", ()))
     for name, info in glows.items():
         if info.get("glow_item") is None:
             continue
-        setting = f"{name}_low_glow"
+        setting = RESOURCE_GLOW_KEYS[name]
         current, maximum = values.get(name, (None, None))
         low = _resource_low_glow(settings, name, current, maximum)
         key = (settings["colors"][setting], phase) if low else None
@@ -850,6 +863,8 @@ class _EffectSlotView(NamedTuple):
     glow_style: str = DEFAULT_GLOW_STYLE
     name: str = ""
     automatic: bool = False
+    dim: bool = False
+    fast_glow: bool = False
 
 
 def _format_skill_cooldown(remaining, settings):
@@ -1221,38 +1236,82 @@ class OverlayRenderer:
 
     def _effect_views(self, *, sample=False, include_examples=True):
         views = []
+        in_combat_area = (
+            getattr(self, "_in_safe_area", None) is not True
+            and not getattr(self, "_skill_bar_gray", False)
+        )
         for group, kind in effect_bars(self.settings):
             cfg = self.settings[group]
             if not cfg["enabled"]:
                 continue
             rules = cfg["rules"]
-            active = (self._sample_effects(kind, rules, include_examples=include_examples and group == kind)
-                      if sample else self._effect_trackers[kind].current())
+            active = list(
+                self._sample_effects(kind, rules, include_examples=include_examples and group == kind)
+                if sample else self._effect_trackers[kind].current()
+            )
             if group == kind:
                 assigned = {name for custom, _ in effect_bars(self.settings, kind)
                             if custom != kind and self.settings[custom]["enabled"]
                             for name, rule in self.settings[custom]["rules"].items()
                             if rule.get("display") in (*DEBUFF_SLOTS, "auto") or
-                            (rule.get("display") != "hidden" and rule.get("glow_enabled"))}
-                active = (view for view in active if view.name not in assigned or view.name in rules)
+                            (rule.get("display") != "hidden" and (
+                                rule.get("glow_enabled") or rule.get("show_when_missing")
+                                or rule.get("expire_seconds") or rule.get("threshold_op")
+                            ))}
+                active = [view for view in active if view.name not in assigned or view.name in rules]
+
+            missing_names = set()
+            if kind == "buffs" and (sample or in_combat_area):
+                present = {view.name for view in active}
+                icons = getattr(self, "_effect_catalog_icons", {}).get("buffs", {})
+                for name, rule in rules.items():
+                    if rule.get("show_when_missing") and rule.get("display") != "hidden":
+                        if sample and name in present:
+                            missing_names.add(name)
+                        elif not sample and name not in present and name in icons:
+                            missing_names.add(name)
+                            active.append(TrackedDebuff(
+                                name=name, icon_path=icons[name], source_slot=99,
+                                duration_text="", remaining_seconds=None, swipe_fraction=0.0,
+                                magnitude_percent=None, timer_visible=False,
+                            ))
+
             show_unconfigured = group == kind and cfg["show_unconfigured"]
             for slot, view in place_debuffs(active, rules, show_unconfigured, cfg["slot_count"]):
                 rule = rules.get(view.name, {})
-                style = configured_glow_style(rule, rule.get("glow_enabled"))
-                glow = rule.get("glow", EFFECT_GLOW_COLORS[kind]) if style != "Off" else ""
+                is_missing = view.name in missing_names
+                is_expiring = (not is_missing) and effect_is_expiring(view, rule)
+                base_style = configured_glow_style(rule, rule.get("glow_enabled"))
+                threshold_ok = sample or effect_matches_threshold(view, rule)
+                if is_missing:
+                    style = DEFAULT_GLOW_STYLE if base_style == "Off" else base_style
+                    glow = rule.get("glow", DEFAULT_MISSING_GLOW)
+                elif is_expiring:
+                    style = DEFAULT_GLOW_STYLE if base_style == "Off" else base_style
+                    glow = rule.get("glow", DEFAULT_EXPIRING_GLOW)
+                elif base_style != "Off" and threshold_ok:
+                    style = base_style
+                    glow = rule.get("glow", EFFECT_GLOW_COLORS[kind])
+                else:
+                    style = "Off"
+                    glow = ""
                 views.append((EFFECT_SLOT_KEYS[group][slot], _EffectSlotView(
                     artwork=view.icon_path or view.icon_rgb,
-                    swipe=math.ceil(view.swipe_fraction * CD_SWIPE_STEPS) if cfg["show_swipe"] else 0,
-                    timer=view.duration_text if cfg["show_cd_text"] else "",
-                    percent=view.magnitude_text, glow=glow, glow_style=style,
+                    swipe=0 if is_missing else (math.ceil(view.swipe_fraction * CD_SWIPE_STEPS) if cfg["show_swipe"] else 0),
+                    timer="" if is_missing else (view.duration_text if cfg["show_cd_text"] else ""),
+                    percent="" if is_missing else view.magnitude_text,
+                    glow=glow, glow_style=style,
                     name=view.name,
                     automatic=rule.get("display") != slot,
+                    dim=is_missing,
+                    fast_glow=is_expiring,
                 )))
         return tuple(views)
 
     def _sample_effects(self, group, rules, *, include_examples):
         names = [name for name, rule in rules.items()
-                 if rule.get("display") in (*DEBUFF_SLOTS, "auto") or rule.get("glow_enabled")]
+                 if rule.get("display") in (*DEBUFF_SLOTS, "auto") or rule.get("glow_enabled")
+                 or rule.get("show_when_missing") or rule.get("expire_seconds") or rule.get("threshold_op")]
         if group == "buffs":
             examples = {"Freezing Mark": (10, None, None), "Scavenged Plating": (8, None, 2), "Guard": (4, None, 242)}
         else:
@@ -1279,6 +1338,7 @@ class OverlayRenderer:
             frame = canvas.create_rectangle(x, y, x + w - 1, y + h - 1, fill="#24191c",
                                             outline=outline, state="normal" if preview else "hidden")
             icon = canvas.create_image(x + 1, y + 1, anchor="nw", state="hidden")
+            glow_item = canvas.create_image(x + 1, y + 1, anchor="nw", state="hidden") if ImageTk is not None else None
             skin = _overlay_skin(canvas, (x, y, w, h), theme, "charm", visible=preview)
             if skin and preview and key in self._selected_effect_slots:
                 canvas.create_rectangle(x, y, x + w - 1, y + h - 1, outline=GOLD_HI)
@@ -1286,7 +1346,8 @@ class OverlayRenderer:
             font = ("Segoe UI", -max(7, round(h * 0.33) - 2), "bold")
             shadow = canvas.create_text(tx + 1, ty + 1, fill="#08070a", font=font, state="hidden")
             counter = canvas.create_text(tx, ty, fill=GOLD_HI, font=font, state="hidden")
-            slots.append({"frame": frame, "icon": icon, "shadow": shadow, "counter": counter,
+            slots.append({"frame": frame, "icon": icon, "glow_item": glow_item, "glow_key": None, "glow_photo": None,
+                          "shadow": shadow, "counter": counter, "depleted": False,
                           "size": h - 2, "view": None, "preview": preview, "skin": skin})
         return slots
 
@@ -1325,6 +1386,7 @@ class OverlayRenderer:
             else:
                 slot.pop("artwork_key", None)
             slot["photo"] = photo
+            slot["depleted"] = bool(view and depleted)
             canvas.itemconfigure(slot["frame"], state="normal" if slot["preview"] else state)
             canvas.itemconfigure(slot["icon"], image=photo or "", state=state if photo else "hidden")
             if slot.get("skin"):
@@ -1365,6 +1427,7 @@ class OverlayRenderer:
             kind = "flask_horizontal" if horizontal else "flask"
             skin = _overlay_skin(canvas, (x, y, w, h), skin_theme, kind, visible=preview,
                                  radius=radius, selection=selection)
+            glow_item = canvas.create_image(x, y, anchor="nw", state="hidden") if ImageTk is not None else None
             shadow_id = text_id = None
             if cfg.get("show_text", False):
                 px = (max(6, min(round(h * 0.62), w // 3)) if horizontal
@@ -1374,19 +1437,23 @@ class OverlayRenderer:
                 shadow_id = canvas.create_text(tx + 1, ty + 1, fill="#08070a", font=font, state="hidden")
                 text_id = canvas.create_text(tx, ty, fill="#ffecd1" if skin else "#ffffff", font=font, state="hidden")
             bars.append({
-                "index": index, "key": key, "color_key": f"flask_{slot_name}",
+                "index": index, "key": key, "color_key": f"flask_{slot_name}", "rect": (x, y, w, h),
                 "frame": frame, "track": track, "fill_id": fill_id, "fill_rect": fill_rect,
-                "radius": fill_radius, "skin": skin, "shadow_id": shadow_id, "text_id": text_id,
+                "radius": fill_radius, "bar_radius": radius, "skin": skin,
+                "glow_item": glow_item, "glow_key": None, "glow_photo": None, "low": False,
+                "shadow_id": shadow_id, "text_id": text_id,
                 "preview": preview, "last_state": None, "horizontal": horizontal,
             })
         return bars
 
     def _update_flask_bars(self, canvas, bars, views):
         colors = self.settings["colors"]
+        low_threshold = float(self.settings["flasks"].get("low_threshold", 0.25))
         for info in bars:
             index = info["index"]
             view = views[index] if index < len(views) else None
             fill = max(0.0, min(1.0, float(view.fill))) if view is not None else None
+            info["low"] = bool(view is not None and fill is not None and fill <= low_threshold)
             color = colors[info["color_key"]]
             state_key = (fill, color)
             if state_key == info["last_state"]:
@@ -1590,7 +1657,8 @@ class OverlayRenderer:
         active = False
         for info in slots.values():
             view = info["view"]
-            key = ((info["size"], view.glow, phase, view.glow_style)
+            frame_idx = (phase * 2) % 84 if view.fast_glow else phase
+            key = ((info["size"], view.glow, frame_idx, view.glow_style)
                    if view.glow and ImageTk is not None else None)
             active |= key is not None
             if key == info.get("glow_key"):
@@ -1606,6 +1674,61 @@ class OverlayRenderer:
                     _lru_put(cache, key, photo, _EFFECT_GLOW_CACHE_MAX)
             info["glow_key"], info["glow_photo"] = key, photo
             canvas.itemconfigure(info["glow"], image=photo or "", state="normal" if photo else "hidden")
+        return active
+
+    def _animate_utility_glows(self, canvas, charms, flasks, phase):
+        if canvas is None or ImageTk is None:
+            return False
+        active = False
+        charm_glow_on = bool(self.settings.get("charms", {}).get("empty_glow", False))
+        charm_color = self.settings["colors"].get("charm_empty_glow", "#ff5b45")
+        for slot in charms or ():
+            item = slot.get("glow_item")
+            if item is None:
+                continue
+            key = (slot["size"], charm_color, phase, DEFAULT_GLOW_STYLE) if (charm_glow_on and slot.get("depleted")) else None
+            active |= key is not None
+            if key == slot.get("glow_key"):
+                continue
+            photo = None
+            if key is not None:
+                cache = self._effect_glow_photos
+                photo = _lru_get(cache, key)
+                if photo is None:
+                    size, color, frame, style = key
+                    image = effect_glow_image(size, size, ImageColor.getrgb(color), frame, style)
+                    photo = ImageTk.PhotoImage(image, master=_tk_master(canvas))
+                    _lru_put(cache, key, photo, _EFFECT_GLOW_CACHE_MAX)
+            slot["glow_key"], slot["glow_photo"] = key, photo
+            canvas.itemconfigure(item, image=photo or "", state="normal" if photo else "hidden")
+
+        flask_glow_on = bool(self.settings.get("flasks", {}).get("low_glow", False))
+        flask_color = self.settings["colors"].get("flask_low_glow", "#ff5b45")
+        for info in flasks or ():
+            item = info.get("glow_item")
+            if item is None:
+                continue
+            key = (flask_color, phase) if (flask_glow_on and info.get("low")) else None
+            active |= key is not None
+            previous = info.get("glow_key")
+            if key == previous:
+                continue
+            info["glow_key"] = key
+            if key is None:
+                canvas.itemconfigure(item, state="hidden")
+                continue
+            _, _, width, height = info["rect"]
+            image = resource_glow_image(width, height, info["bar_radius"], ImageColor.getrgb(key[0]),
+                                        phase, framed=bool(info["skin"]))
+            if info["glow_photo"] is None:
+                info["glow_photo"] = ImageTk.PhotoImage(image, master=_tk_master(canvas))
+                canvas.itemconfigure(item, image=info["glow_photo"])
+            else:
+                info["glow_photo"].paste(image)
+                if hasattr(canvas, "invalidate_photo"):
+                    canvas.invalidate_photo(info["glow_photo"])
+            if previous is None:
+                canvas.itemconfigure(item, state="normal")
         return active
 
     def _update_effect_slots(self, canvas, slots, views):
@@ -1624,7 +1747,7 @@ class OverlayRenderer:
             previous_artwork, previous_step, previous_timer, previous_percent = info["view"][:4]
             opacity_changed = info.get("badge_opacity") != opacity
             size = info["size"]
-            if artwork != previous_artwork:
+            if artwork != previous_artwork or view.dim != info["view"].dim:
                 inset = 0
                 if info["skin"] and self.settings[group].get("kind", group) == "debuffs":
                     captured = isinstance(artwork, bytes)
@@ -1643,7 +1766,7 @@ class OverlayRenderer:
                     icon = ImageTk.PhotoImage(image.resize((icon_size, icon_size), Image.Resampling.LANCZOS),
                                               master=_tk_master(canvas))
                 else:
-                    icon = self._get_hud_icon(artwork, size)
+                    icon = self._get_hud_icon(artwork, size, dim=view.dim)
                 info["icon_photo"] = icon
                 canvas.itemconfigure(info["icon"], image=icon or "", state="normal" if icon else "hidden")
                 canvas.itemconfigure(info["frame"], state="normal" if icon or info["preview"] else "hidden")
@@ -1968,6 +2091,9 @@ class OverlayRenderer:
         active = False
         for module, items in cache.get("effect_modules", {}).items():
             active |= self._animate_canvas_effect_glows(cache["canvases"][module], items, phase)
+        utility_canvas = cache.get("canvases", {}).get("utility")
+        if utility_canvas is not None:
+            active |= self._animate_utility_glows(utility_canvas, cache.get("charms"), cache.get("flasks"), phase)
         return active
 
     def _effect_module(self, slot):
@@ -2086,15 +2212,16 @@ class OverlayRenderer:
     def _sample_resource_values(self):
         values = SAMPLE_VALUES.copy()
         globes = self.settings.get("resource_display") == "Globe"
-        for name in RESOURCE_ORNAMENT_BARS:
-            if self.settings.get(f"{name}_low_glow") or (globes and self.settings.get(f"show_low_{name}_color", True)):
+        for name in ("life", "mana", "shield", "ward"):
+            glow_key = RESOURCE_GLOW_KEYS.get(name)
+            if (glow_key and self.settings.get(glow_key)) or (globes and self.settings.get(f"show_low_{name}_color", True)):
                 _, maximum = values[name]
                 values[name] = int(maximum * self.settings[f"low_{name}"] * 0.78), maximum
-        if globes:
-            for name in ("rage", "darkness"):
-                if self.settings.get(f"show_full_{name}_color", True):
-                    maximum = values[name][1]
-                    values[name] = maximum, maximum
+        for name in ("rage", "darkness", "valour"):
+            glow_key = RESOURCE_GLOW_KEYS.get(name)
+            if (glow_key and self.settings.get(glow_key)) or (globes and self.settings.get(f"show_full_{name}_color", True)):
+                maximum = values[name][1]
+                values[name] = maximum, maximum
         return values
 
     def _render_resource_bar_effects(self, phase):

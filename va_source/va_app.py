@@ -96,6 +96,7 @@ from va_config import (
     exerted_counter_config,
     normalize_detection_system,
 )
+from va_charms import charm_name_from_artwork
 from va_controls import SettingsControls
 from va_death_recap import DeathRecapStore, normalize_death_recap_settings
 from va_death_recap_ui import DeathRecapWindow
@@ -397,10 +398,15 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         return (self._tracks_sound(group) and self.status in ("running", "warning")
                 and not self._calibration_only and not self._game_screen_open)
 
-    def _play_sound_alert(self, group, key):
+    def _play_sound_alert(self, group, key, *, preview=False):
         sound = self.settings["sound_alerts"].get(group, {}).get(key)
         if not sound:
             return
+        if not preview:
+            state = getattr(self, "_sound_alert_state", None)
+            cooldown = float(sound.get("cooldown", 0.0) or 0.0)
+            if state is not None and not state.can_play(group, key, cooldown, time.monotonic()):
+                return
         filename = sound.get("file")
         path = Path(filename) if filename else self._sound_presets.get(sound["preset"])
         try:
@@ -415,6 +421,20 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                       exception=type(error).__name__)
         else:
             self._sound_alert_notice.set("")
+
+    def _effect_rules_map(self, kind):
+        merged = {}
+        for group, _ in effect_bars(self.settings, kind):
+            if not self.settings[group].get("enabled", True):
+                continue
+            for name, rule in self.settings[group].get("rules", {}).items():
+                if name not in merged:
+                    merged[name] = dict(rule)
+                else:
+                    for field in ("threshold_op", "threshold_value", "threshold_unit", "expire_seconds", "show_when_missing"):
+                        if field in rule and field not in merged[name]:
+                            merged[name][field] = rule[field]
+        return merged
 
     def _emit_sound_alerts(self, group, keys):
         if keys and is_poe2_in_foreground():
@@ -583,6 +603,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                 ):
                                     settings[key][field] = value[field]
                             settings[key]["rules"] = normalize_debuff_rules(value.get("rules"))
+                        elif key == "charms":
+                            if isinstance(value.get("empty_glow"), bool):
+                                settings[key]["empty_glow"] = value["empty_glow"]
                         elif key == "flasks":
                             if value.get("border") in ("Rounded", "Square"):
                                 settings[key]["border"] = value["border"]
@@ -591,6 +614,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                 settings[key]["orientation"] = orientation
                             if isinstance(value.get("show_text"), bool):
                                 settings[key]["show_text"] = value["show_text"]
+                            if isinstance(value.get("low_glow"), bool):
+                                settings[key]["low_glow"] = value["low_glow"]
+                            if "low_threshold" in value:
+                                try:
+                                    settings[key]["low_threshold"] = max(0.0, min(0.5, float(value["low_threshold"])))
+                                except (TypeError, ValueError, OverflowError):
+                                    pass
                         ranges = (CHARM_LAYOUT_RANGES if key == "charms"
                                   else FLASK_LAYOUT_RANGES if key == "flasks"
                                   else {**DEBUFF_LAYOUT_RANGES, **TIMER_TEXT_RANGES, "badge_opacity": BADGE_OPACITY_RANGE})
@@ -724,7 +754,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     elif key in (*RESOURCE_CONDITIONAL_COLOR_KEYS, *RESOURCE_BORDER_GLOW_KEYS):
                         if isinstance(value, bool):
                             settings[key] = value
-                    elif key == "low_mana":
+                    elif key in ("low_mana", "low_shield", "low_ward"):
                         try:
                             settings[key] = max(0.05, min(0.95, float(value)))
                         except (TypeError, ValueError, OverflowError):
@@ -2762,6 +2792,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             note = {True: "Entered a hideout or town", False: "Entered a gameplay area"}
                             perf_mon.record_event("area", note.get(in_safe_area, "Current area unknown"))
                         self._in_safe_area = in_safe_area
+                        if in_safe_area is True:
+                            self._sound_alert_state.reset("buffs_missing")
                 elif kind == "game_screen":
                     stop_event, screen_open = value
                     if stop_event is self.stop_event and not stop_event.is_set():
@@ -2796,12 +2828,20 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 elif kind == "charms":
                     stop_event, views = value
                     if stop_event is self.stop_event and not stop_event.is_set():
+                        if self._live_sound_alerts("charms_empty"):
+                            self._emit_sound_alerts(
+                                "charms_empty",
+                                self._sound_alert_state.empty_charms(views, resolve_name=charm_name_from_artwork),
+                            )
                         self._charm_views = views
                 elif kind == "flasks":
                     stop_event, views = value
                     if stop_event is self.stop_event and not stop_event.is_set():
                         if self._live_sound_alerts("flasks"):
                             self._emit_sound_alerts("flasks", self._sound_alert_state.full_flasks(views))
+                        if self._live_sound_alerts("flasks_low"):
+                            low_thr = float(self.settings["flasks"].get("low_threshold", 0.25))
+                            self._emit_sound_alerts("flasks_low", self._sound_alert_state.low_flasks(views, low_thr))
                         if views != self._flask_views:
                             self._flask_views = views
                 elif kind == "gc_collect":
@@ -2851,9 +2891,31 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             self._sound_alert_state.reset(kind)
                         elif observations is not None:
                             tracker.update(observations, now=captured_at)
+                            current_views = tracker.current(captured_at)
+                            rules_map = self._effect_rules_map(kind)
                             if self._live_sound_alerts(kind):
-                                gained = self._sound_alert_state.gained_effects(kind, tracker.current(captured_at))
+                                gained = self._sound_alert_state.gained_effects(kind, current_views, rules=rules_map)
                                 self._emit_sound_alerts(kind, gained)
+                            if kind == "buffs":
+                                if self._live_sound_alerts("buffs_lost"):
+                                    lost = self._sound_alert_state.lost_effects("buffs", current_views)
+                                    self._emit_sound_alerts("buffs_lost", lost)
+                                if self._live_sound_alerts("buffs_expiring"):
+                                    exp_thresholds = {
+                                        name: r["expire_seconds"] for name, r in rules_map.items()
+                                        if r.get("expire_seconds")
+                                    }
+                                    expiring = self._sound_alert_state.expiring_effects(
+                                        "buffs", current_views, thresholds=exp_thresholds,
+                                    )
+                                    self._emit_sound_alerts("buffs_expiring", expiring)
+                                if self._live_sound_alerts("buffs_missing"):
+                                    watched = tuple(self.settings["sound_alerts"].get("buffs_missing", ()))
+                                    in_combat = (self._in_safe_area is not True and not self._skill_bar_gray)
+                                    missing = self._sound_alert_state.missing_effects(
+                                        "buffs", current_views, watched, active_area=in_combat,
+                                    )
+                                    self._emit_sound_alerts("buffs_missing", missing)
                         if kind == "debuffs":
                             rate = tracker.temporal_chains_rate()
                             for effect_tracker in self._effect_trackers.values():
@@ -2888,6 +2950,15 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             glow_tick_ms = round(CD_GLOW_FRAME_SECONDS * 1000)
             effect_glow_tick_ms = round(1000 / EFFECT_GLOW_FPS)
             now_tick = time.monotonic()
+            if self._live_sound_alerts("buffs_expiring"):
+                buff_rules = self._effect_rules_map("buffs")
+                exp_thresholds = {
+                    name: r["expire_seconds"] for name, r in buff_rules.items() if r.get("expire_seconds")
+                }
+                expiring = self._sound_alert_state.expiring_effects(
+                    "buffs", self._effect_trackers["buffs"].current(now_tick), thresholds=exp_thresholds,
+                )
+                self._emit_sound_alerts("buffs_expiring", expiring)
             phase = effect_glow_frame(now_tick)
             if not preview_visible:
                 preview_glow = False

@@ -43,6 +43,27 @@ def _icon_paths():
     return {entry["name"]: asset_join(root, entry["icon"]) for entry in entries}
 
 
+def charm_catalog_names():
+    """Return sorted charm names from charms.json."""
+    try:
+        return tuple(sorted(_icon_paths().keys(), key=str.casefold))
+    except (OSError, ValueError):
+        return ()
+
+
+def charm_name_from_artwork(artwork):
+    """Map a CharmView.artwork path back to its catalog name, or '' if unmatched."""
+    if not isinstance(artwork, str) or not artwork:
+        return ""
+    try:
+        for name, path in _icon_paths().items():
+            if path == artwork:
+                return name
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 @lru_cache(maxsize=1)
 def sample_charms():
     paths = _icon_paths()

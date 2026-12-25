@@ -84,11 +84,15 @@ from va_config import (
     exerted_counter_config,
     overlay_theme,
 )
+from va_charms import charm_catalog_names
 from va_debuff_detection import BuffDetector, DebuffDetector
 from va_debuff_rules import (
     DAMAGE_TYPES,
     DEBUFF_CATEGORIES,
     DEBUFF_SLOTS,
+    EXPIRE_SECONDS_RANGE,
+    THRESHOLD_OP_LABELS,
+    THRESHOLD_UNIT_LABELS,
     debuff_categories,
     debuff_damage_types,
     normalize_debuff_rules,
@@ -107,7 +111,16 @@ from va_overlay import ImageTk, _resource_overflow_color
 from va_perf_monitor import PERF_OVERLAY_POSITIONS
 from va_skills import _GLORY_SKILLS, _skill_name_key, detect_skill_keybinds
 from va_effect_glow import DEFAULT_GLOW_STYLE, GLOW_STYLES, configured_glow_style
-from va_sound_alerts import DEFAULT_ALERT_VOLUME, FLASK_TARGETS, RESOURCE_SOUND_STATS, SOUND_EVENTS, sound_presets
+from va_sound_alerts import (
+    BUFF_SOUND_GROUPS,
+    CHARM_ANY_TARGET,
+    DEFAULT_ALERT_VOLUME,
+    FLASK_TARGETS,
+    MAX_ALERT_COOLDOWN,
+    RESOURCE_SOUND_STATS,
+    SOUND_EVENTS,
+    sound_presets,
+)
 from va_theme import (
     AppTheme,
     SmoothCanvasScroller,
@@ -1494,24 +1507,35 @@ class SettingsControls:
         self._check(parent, "Show resource values", "show_text")
         self._slider(parent, "Low life threshold", "low_life", 0.05, 0.95, 0.05, "%")
         self._slider(parent, "Low mana threshold", "low_mana", 0.05, 0.95, 0.05, "%")
+        self._slider(parent, "Low Energy Shield threshold", "low_shield", 0.05, 0.95, 0.05, "%")
+        self._slider(parent, "Low Ward threshold", "low_ward", 0.05, 0.95, 0.05, "%")
         self._section_label(parent, "Colors")
         color_grid = tk.Frame(parent, bg=theme.panel)
         color_grid.pack(fill="x")
         for index, (color, label, toggle) in enumerate((
             ("life_low", "Low life", "show_low_life_color"),
             ("mana_low", "Low mana", "show_low_mana_color"),
+            ("shield_low", "Low shield", "show_low_shield_color"),
+            ("ward_low", "Low ward", "show_low_ward_color"),
             ("rage_full", "Full Rage", "show_full_rage_color"),
             ("darkness_full", "Full Darkness", "show_full_darkness_color"),
+            ("valour_full", "Full Valour", "show_full_valour_color"),
         )):
             self._color_swatch(color_grid, color, label, index, toggle=toggle)
-        self._color_swatch(color_grid, "bg", "Bar background", 4)
-        self._section_label(parent, "Low resource border glow")
+        self._color_swatch(color_grid, "bg", "Bar background", 7)
+        self._section_label(parent, "Resource border glow")
         self._check(parent, "Glow on low life", "life_low_glow")
         self._check(parent, "Glow on low mana", "mana_low_glow")
+        self._check(parent, "Glow on low Energy Shield", "shield_low_glow")
+        self._check(parent, "Glow on low Ward", "ward_low_glow")
+        self._check(parent, "Glow on full Valour", "valour_full_glow")
         glow_grid = tk.Frame(parent, bg=theme.panel)
         glow_grid.pack(fill="x")
         self._color_swatch(glow_grid, "life_low_glow", "Life glow", 0)
         self._color_swatch(glow_grid, "mana_low_glow", "Mana glow", 1)
+        self._color_swatch(glow_grid, "shield_low_glow", "Shield glow", 2)
+        self._color_swatch(glow_grid, "ward_low_glow", "Ward glow", 3)
+        self._color_swatch(glow_grid, "valour_full_glow", "Valour glow", 4)
         self.bar_controls = tk.Frame(parent, bg=theme.panel)
         self.bar_controls.pack(fill="x")
         self._bar_visibility_vars = {name: tk.BooleanVar() for name in STAT_NAMES}
@@ -1854,9 +1878,14 @@ class SettingsControls:
         self._build_flask_settings(parent)
 
     def _build_charm_settings(self, parent):
+        theme = self._app_theme()
         self._check(parent, "Show charms", "show_charms")
+        self._check(parent, "Glow when charm empty", "charms.empty_glow", nested=True)
         for label, field in (("Icon size", "slot_size"), ("Spacing", "gap")):
             self._slider(parent, label, f"charms.{field}", *CHARM_LAYOUT_RANGES[field], 1, " px")
+        charm_colors = tk.Frame(parent, bg=theme.panel)
+        charm_colors.pack(fill="x")
+        self._color_swatch(charm_colors, "charm_empty_glow", "Empty glow", 0)
         self._button(parent, "Reset charm positions", lambda: self._reset_effect_positions("charms"),
                      compact=True).pack(anchor="w", pady=(8, 6))
 
@@ -1864,6 +1893,8 @@ class SettingsControls:
         theme = self._app_theme()
         self._check(parent, "Show flasks", "show_flasks")
         self._check(parent, "Show percentage", "flasks.show_text", nested=True)
+        self._check(parent, "Glow on low flask", "flasks.low_glow", nested=True)
+        self._slider(parent, "Low flask threshold", "flasks.low_threshold", 0.0, 0.50, 0.05, "%")
         border = tk.StringVar(value=self.settings["flasks"].get("border", "Rounded"))
 
         def change_border():
@@ -1888,6 +1919,7 @@ class SettingsControls:
         color_grid.pack(fill="x")
         self._color_swatch(color_grid, "flask_life", "Life flask", 0)
         self._color_swatch(color_grid, "flask_mana", "Mana flask", 1)
+        self._color_swatch(color_grid, "flask_low_glow", "Low glow", 2)
         self._button(parent, "Reset flask positions", lambda: self._reset_effect_positions("flasks"),
                      compact=True).pack(anchor="w", pady=(8, 6))
 
@@ -1901,9 +1933,11 @@ class SettingsControls:
         search = tk.StringVar()
         sound = tk.StringVar()
         volume = tk.DoubleVar(value=DEFAULT_ALERT_VOLUME)
+        cooldown_var = tk.StringVar(value="0")
         options = {}
         presets = {}
         flask_names = {key: name for name, key in FLASK_TARGETS.items()}
+        charm_names = {"Any Charm": CHARM_ANY_TARGET, **{name: name for name in charm_catalog_names()}}
 
         def assigned_skills(group):
             return {key: name for slot in self.settings["skills"]["slots"]
@@ -1932,6 +1966,9 @@ class SettingsControls:
             volume.set(level)
             volume_label.configure(text=f"{level}%" if reference else "")
             volume_slider.configure(state="normal" if reference else "disabled")
+            cd_val = reference.get("cooldown", 0.0)
+            cooldown_var.set(f"{cd_val:g}" if cd_val else "0")
+            cooldown_spin.configure(state="normal" if reference else "disabled")
             self._sound_presets = presets
 
         def set_sound(group, key, reference):
@@ -1947,6 +1984,8 @@ class SettingsControls:
                 previous = targets.get(key, {})
                 if "volume" in previous:
                     reference = {**reference, "volume": previous["volume"]}
+                if "cooldown" in previous:
+                    reference = {**reference, "cooldown": previous["cooldown"]}
                 targets[key] = reference
             else:
                 targets.pop(key, None)
@@ -1970,6 +2009,26 @@ class SettingsControls:
             if targets[key].get("volume", DEFAULT_ALERT_VOLUME) != level:
                 targets[key] = {**targets[key], "volume": level}
                 self._schedule_save()
+
+        def change_cooldown(_event=None):
+            group, key = selection()
+            targets = self.settings["sound_alerts"].get(group, {})
+            if key not in targets:
+                return
+            try:
+                cd_val = round(max(0.0, min(MAX_ALERT_COOLDOWN, float(cooldown_var.get().strip() or 0))), 1)
+            except ValueError:
+                cd_val = targets[key].get("cooldown", 0.0)
+            cooldown_var.set(f"{cd_val:g}" if cd_val else "0")
+            updated = dict(targets[key])
+            if cd_val > 0:
+                updated["cooldown"] = cd_val
+            else:
+                updated.pop("cooldown", None)
+            if updated != targets[key]:
+                targets[key] = updated
+                self._schedule_save()
+                show_saved_alerts()
 
         def choose_sound():
             selected = sound.get()
@@ -2000,16 +2059,28 @@ class SettingsControls:
             group = SOUND_EVENTS[event.get()]
             if group in ("skills", "glory"):
                 options_by_name = {name: key for key, name in assigned_skills(group).items()}
+            elif group in BUFF_SOUND_GROUPS and "buffs" in self._effect_sound_names:
+                options_by_name = self._effect_sound_names["buffs"].copy()
+                saved = self.settings["sound_alerts"].get(group, {})
+                for key in saved.keys() - options_by_name.values():
+                    options_by_name[key] = key
             elif group in self._effect_sound_names:
                 options_by_name = self._effect_sound_names[group].copy()
                 saved = self.settings["sound_alerts"].get(group, {})
                 for key in saved.keys() - options_by_name.values():
                     options_by_name[key] = key
+            elif group in ("flasks", "flasks_low"):
+                options_by_name = FLASK_TARGETS
+            elif group == "charms_empty":
+                options_by_name = charm_names.copy()
+                saved = self.settings["sound_alerts"].get(group, {})
+                for key in saved.keys() - options_by_name.values():
+                    options_by_name[key] = key
             else:
-                options_by_name = FLASK_TARGETS if group == "flasks" else {BAR_LABELS[group]: group}
+                options_by_name = {BAR_LABELS[group]: group}
             query = search.get().strip().casefold()
             options.clear()
-            for name in sorted(options_by_name, key=str.casefold):
+            for name in sorted(options_by_name, key=lambda n: (n != "Any Charm", n.casefold())):
                 if query in name.casefold():
                     options[name] = options_by_name[name]
             target_picker.configure(values=tuple(options), state="readonly" if options else "disabled")
@@ -2021,11 +2092,18 @@ class SettingsControls:
             target.set("")
             search.set("")
             group = SOUND_EVENTS[event.get()]
-            search_entry.configure(state="normal" if group in ("skills", "glory", "buffs", "debuffs") else "disabled")
+            searchable = ("skills", "glory", *BUFF_SOUND_GROUPS, "debuffs", "charms_empty")
+            search_entry.configure(state="normal" if group in searchable else "disabled")
             help_text = {
                 "glory": "Assign a Glory skill in Skills. The sound plays when it reaches 100% Glory.",
                 "life": "Uses the Low life threshold setting in Bars.",
                 "mana": "Uses the Low mana threshold setting in Bars.",
+                "shield": "Uses the Low Energy Shield threshold setting in Bars.",
+                "ward": "Uses the Low Ward threshold setting in Bars.",
+                "flasks_low": "Uses the Low flask threshold setting in Utility.",
+                "buffs_expiring": "Uses the buff's 'Flash when expiring' seconds (or 3s by default).",
+                "buffs_missing": "Plays in combat areas when the selected buff is not active (silent in hideouts).",
+                "charms_empty": "Plays when a charm's charges drop to 0.",
             }.get(group)
             if help_text:
                 note.configure(text=help_text)
@@ -2060,14 +2138,18 @@ class SettingsControls:
                     available = not skill_event or key in skills
                     if skill_event:
                         name = skills.get(key) or self.skill_catalog.names.get(key, key)
-                    elif group == "flasks":
+                    elif group in ("flasks", "flasks_low"):
                         name = flask_names[key]
+                    elif group == "charms_empty":
+                        name = "Any Charm" if key == CHARM_ANY_TARGET else key
                     elif group in RESOURCE_SOUND_STATS:
                         name = BAR_LABELS[key]
                     else:
                         name = key
                     filename = reference.get("preset") or Path(reference["file"]).name
-                    details = f"{event_name} · {filename}" if available else f"Unassigned in Skills · {filename}"
+                    cd_tag = f" · {reference['cooldown']:g}s CD" if reference.get("cooldown") else ""
+                    details = (f"{event_name} · {filename}{cd_tag}" if available
+                               else f"Unassigned in Skills · {filename}{cd_tag}")
                     if available:
                         self._configured_alert_row(saved_list, name, details, "Edit",
                                                    lambda event=event_name, key=key: edit_alert(event, key))
@@ -2093,11 +2175,24 @@ class SettingsControls:
         volume_slider = ttk.Scale(volume_row, from_=0, to=DEFAULT_ALERT_VOLUME, orient="horizontal",
                                   variable=volume, command=change_volume, style="Vaal.Horizontal.TScale", length=150)
         volume_slider.pack(side="right", fill="x", expand=True, padx=(8, 3))
+        cd_row = self._field(panel, "Cooldown (s)")
+        self._label(cd_row, "s", theme.muted, 8).pack(side="right", padx=(4, 0))
+        cooldown_spin = tk.Spinbox(
+            cd_row, from_=0.0, to=60.0, increment=0.5, textvariable=cooldown_var, width=6,
+            bg=theme.panel_2, fg=theme.text, buttonbackground=theme.panel_3,
+            insertbackground=theme.text, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
+            font=("Segoe UI", 9), command=change_cooldown,
+        )
+        cooldown_spin.bind("<FocusOut>", change_cooldown)
+        cooldown_spin.bind("<Return>", change_cooldown)
+        cooldown_spin.pack(side="right")
         row = tk.Frame(panel, bg=theme.panel)
         row.pack(fill="x", pady=(4, 8))
         browse = self._button(row, "Browse .ogg", browse_sound, compact=True)
         browse.pack(side="left", padx=(0, 6))
-        preview = self._button(row, "Preview sound", lambda: self._play_sound_alert(*selection()), compact=True)
+        preview = self._button(row, "Preview sound",
+                               lambda: self._play_sound_alert(*selection(), preview=True), compact=True)
         preview.pack(side="left")
         note = self._label(panel, "", theme.muted, 8, wraplength=250, justify="left")
         self._sound_alert_notice = tk.StringVar()
@@ -2262,6 +2357,15 @@ class SettingsControls:
                 glow = configured_glow_style(rule, rule.get("glow_enabled"))
                 if glow != "Off":
                     details.append(glow)
+                if rule.get("show_when_missing"):
+                    details.append("Missing")
+                if rule.get("expire_seconds"):
+                    details.append(f"≤{rule['expire_seconds']:g}s")
+                if rule.get("threshold_op"):
+                    op_lbl = next((lbl for lbl, op in THRESHOLD_OP_LABELS.items() if op == rule["threshold_op"]),
+                                  rule["threshold_op"])
+                    unit_s = "%" if rule.get("threshold_unit") == "percent" else ""
+                    details.append(f"{op_lbl}{rule.get('threshold_value', 0)}{unit_s}")
                 rows.append((name, group, " · ".join(details)))
         if not rows:
             self._label(parent, f"No configured {kind}.", self._app_theme().muted, 9).pack(anchor="w")
@@ -2349,6 +2453,77 @@ class SettingsControls:
         ))
         ui.glow_color = self._button(row, "Color", lambda: self._choose_effect_glow(group), compact=True)
         ui.glow_color.pack(side="right")
+
+        ui.show_missing = tk.BooleanVar(value=False)
+        ui.show_missing_chk = None
+        if not is_debuff:
+            ui.show_missing_chk = self._themed_checkbox(
+                parent, "Show when missing (in combat)", ui.show_missing,
+                lambda: self._save_effect_rule(group, show_when_missing=bool(ui.show_missing.get())),
+            )
+            ui.show_missing_chk.pack(anchor="w", pady=(1, 2))
+
+        ui.expire_var = tk.StringVar(value="0")
+        exp_row = self._field(parent, "Flash when expiring ≤")
+        self._label(exp_row, "s", theme.muted, 8).pack(side="right", padx=(4, 0))
+
+        def commit_expire(_event=None):
+            try:
+                sec = round(max(0.0, min(EXPIRE_SECONDS_RANGE[1], float(ui.expire_var.get().strip() or 0))), 1)
+            except ValueError:
+                sec = 0.0
+            ui.expire_var.set(f"{sec:g}" if sec else "0")
+            self._save_effect_rule(group, expire_seconds=sec)
+
+        ui.expire_spin = tk.Spinbox(
+            exp_row, from_=0.0, to=EXPIRE_SECONDS_RANGE[1], increment=0.5, textvariable=ui.expire_var, width=5,
+            bg=theme.panel_2, fg=theme.text, buttonbackground=theme.panel_3,
+            insertbackground=theme.text, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
+            font=("Segoe UI", 9), command=commit_expire,
+        )
+        ui.expire_spin.bind("<FocusOut>", commit_expire)
+        ui.expire_spin.bind("<Return>", commit_expire)
+        ui.expire_spin.pack(side="right")
+
+        ui.thr_op = tk.StringVar(value="Off")
+        ui.thr_val = tk.StringVar(value="0")
+        ui.thr_unit = tk.StringVar(value="Auto")
+        thr_row = tk.Frame(parent, bg=theme.panel)
+        thr_row.pack(fill="x", pady=(2, 4))
+        self._label(thr_row, "Threshold", theme.text, 9).pack(side="left")
+
+        def commit_threshold(_event=None):
+            op = THRESHOLD_OP_LABELS.get(ui.thr_op.get(), "")
+            try:
+                val = max(0, min(999_999, int(ui.thr_val.get().strip() or 0)))
+            except ValueError:
+                val = 0
+            unit = THRESHOLD_UNIT_LABELS.get(ui.thr_unit.get(), "auto")
+            self._save_effect_rule(group, threshold_op=op, threshold_value=val, threshold_unit=unit)
+
+        ui.thr_unit_picker = ttk.Combobox(
+            thr_row, textvariable=ui.thr_unit, values=tuple(THRESHOLD_UNIT_LABELS),
+            state="readonly", width=6, style="Vaal.TCombobox",
+        )
+        ui.thr_unit_picker.pack(side="right", padx=(3, 0))
+        ui.thr_unit_picker.bind("<<ComboboxSelected>>", commit_threshold)
+        ui.thr_val_entry = tk.Entry(
+            thr_row, textvariable=ui.thr_val, width=5, bg=theme.panel_2, fg=theme.text,
+            insertbackground=theme.text, relief="flat", bd=0, justify="center",
+            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
+            font=("Segoe UI", 9),
+        )
+        ui.thr_val_entry.pack(side="right", padx=(3, 0))
+        ui.thr_val_entry.bind("<FocusOut>", commit_threshold)
+        ui.thr_val_entry.bind("<Return>", commit_threshold)
+        ui.thr_op_picker = ttk.Combobox(
+            thr_row, textvariable=ui.thr_op, values=tuple(THRESHOLD_OP_LABELS),
+            state="readonly", width=4, style="Vaal.TCombobox",
+        )
+        ui.thr_op_picker.pack(side="right", padx=(4, 0))
+        ui.thr_op_picker.bind("<<ComboboxSelected>>", commit_threshold)
+
         ui.rule_note = self._label(parent, "", theme.muted, 8, wraplength=250, justify="left")
         ui.search.trace_add("write", lambda *_: self._filter_effect_catalog(group))
         self._filter_effect_catalog(group)
@@ -2416,6 +2591,21 @@ class SettingsControls:
                                        activeforeground=ink, state="normal" if name else "disabled")
         for event in ("<Enter>", "<Leave>"):
             ui.glow_color.bind(event, lambda _event: ui.glow_color.config(bg=color))
+        if ui.show_missing_chk is not None:
+            ui.show_missing.set(bool(rule.get("show_when_missing", False)))
+            ui.show_missing_chk.config(state="normal" if name else "disabled")
+        exp_val = rule.get("expire_seconds", 0)
+        ui.expire_var.set(f"{exp_val:g}" if exp_val else "0")
+        ui.expire_spin.config(state="normal" if name else "disabled")
+        op_code = rule.get("threshold_op", "")
+        ui.thr_op.set(next((lbl for lbl, code in THRESHOLD_OP_LABELS.items() if code == op_code), "Off"))
+        ui.thr_val.set(str(rule.get("threshold_value", 0)) if op_code else "")
+        unit_code = rule.get("threshold_unit", "auto")
+        ui.thr_unit.set(next((lbl for lbl, code in THRESHOLD_UNIT_LABELS.items() if code == unit_code), "Auto"))
+        ui.thr_op_picker.config(state="readonly" if name else "disabled")
+        thr_active = bool(name and op_code)
+        ui.thr_val_entry.config(state="normal" if thr_active else "disabled")
+        ui.thr_unit_picker.config(state="readonly" if thr_active else "disabled")
         aliases = sorted(alias for alias, canonical in ui.aliases.items()
                          if canonical == name and alias != selected)
         note = ""
@@ -3690,7 +3880,8 @@ class SettingsControls:
                 self._schedule_save()
             elif key == "preview_snap":
                 self._schedule_save()
-            elif (key in ("show_text", "show_charms", "show_flasks", "flasks.show_text", "show_divinity_wings",
+            elif (key in ("show_text", "show_charms", "charms.empty_glow", "show_flasks", "flasks.show_text",
+                          "flasks.low_glow", "show_divinity_wings",
                           "skills.show_cd_text", "skills.cd_whole_seconds", "skills.auto_identify",
                           "skills.separate_slots", "skills.show_key_text")
                   or key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS)
@@ -3759,7 +3950,8 @@ class SettingsControls:
                 self._select_catalog_effect(group)
             if (group in ICON_SLOT_KEYS or group == "overlay_alpha"
                     or key.startswith(("skills.cd_text_", "skills.key_text_"))
-                    or key in ("low_life", "low_mana", "resource_globe_size")):
+                    or key in ("low_life", "low_mana", "low_shield", "low_ward",
+                               "flasks.low_threshold", "resource_globe_size")):
                 self._appearance_changed()
                 if key == "resource_globe_size":
                     self._refresh_preview()
@@ -3776,7 +3968,8 @@ class SettingsControls:
 
         def display(value):
             v = float(value)
-            if key in ("low_life", "low_mana"): return f"{round(v * 100)}%"
+            if key in ("low_life", "low_mana", "low_shield", "low_ward", "flasks.low_threshold"):
+                return f"{round(v * 100)}%"
             if key == "poll_delay": return f"{v:.2f} s"
             if key.endswith((".cd_text_size", ".key_text_size")) and not v: return "Auto"
             return f"{int(round(v))}{suffix}"

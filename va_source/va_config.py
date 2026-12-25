@@ -70,9 +70,18 @@ RESOURCE_GLOBE_POSITIONS = {"life": ("left", "right", "top"), "mana": ("left", "
 RESOURCE_GLOBE_TRIM = 0.07
 RESOURCE_GLOBE_ARC_HEIGHT = 0.12
 RESOURCE_ORNAMENT_BARS = ("life", "mana")
-RESOURCE_BORDER_GLOW_KEYS = tuple(f"{name}_low_glow" for name in RESOURCE_ORNAMENT_BARS)
+RESOURCE_LOW_THRESHOLD_STATS = ("life", "mana", "shield", "ward")
+RESOURCE_GLOW_KEYS = {
+    "life": "life_low_glow",
+    "mana": "mana_low_glow",
+    "shield": "shield_low_glow",
+    "ward": "ward_low_glow",
+    "valour": "valour_full_glow",
+}
+RESOURCE_BORDER_GLOW_KEYS = tuple(RESOURCE_GLOW_KEYS.values())
 RESOURCE_CONDITIONAL_COLOR_KEYS = (
     "show_low_life_color", "show_low_mana_color", "show_full_rage_color", "show_full_darkness_color",
+    "show_low_shield_color", "show_low_ward_color", "show_full_valour_color",
 )
 REQUIRED = ("life", "shield", "ward", "mana", "rage")
 SIDE_ORDER = {
@@ -403,10 +412,11 @@ DEFAULT_SETTINGS = {
     "preview_snap": True,
     "show_skill_change_alerts": True,
     "show_charms": True,
-    "charms": {"slot_size": 38, "gap": 1, "positions": {}},
+    "charms": {"slot_size": 38, "gap": 1, "empty_glow": False, "positions": {}},
     "show_flasks": True,
     "flasks": {"width": 21, "height": 51, "gap": 1, "border": "Square",
-               "orientation": "Horizontal", "show_text": False, "positions": {}},
+               "orientation": "Horizontal", "show_text": False,
+               "low_threshold": 0.25, "low_glow": False, "positions": {}},
     "overlay_alpha": dict.fromkeys(OVERLAY_ALPHA_MODULES, 100),
     "show_overlay_in_hideouts": False,
     "remembered_locations": {name: dict(anchor) for name, anchor in DEFAULT_RESOURCE_ANCHORS.items()},
@@ -422,6 +432,8 @@ DEFAULT_SETTINGS = {
     "low_life": 0.35,
     **dict.fromkeys(RESOURCE_CONDITIONAL_COLOR_KEYS, True),
     "low_mana": 0.35,
+    "low_shield": 0.35,
+    "low_ward": 0.35,
     **dict.fromkeys(RESOURCE_BORDER_GLOW_KEYS, False),
     "sound_alerts": {},
     "poll_delay": DEFAULT_POLL_DELAY,
@@ -476,13 +488,16 @@ DEFAULT_SETTINGS = {
     "layout_specific_config": dict(DEFAULT_LAYOUT_SPECIFIC_CONFIG),
     "colors": {
         "life": BAR_COLORS["life"], "life_low": "#ff6b45", "life_low_glow": "#ff0600",
-        "shield": BAR_COLORS["shield"], "ward": BAR_COLORS["ward"],
+        "shield": BAR_COLORS["shield"], "shield_low": "#ff6b9d", "shield_low_glow": "#65e9ff",
+        "ward": BAR_COLORS["ward"], "ward_low": "#b8a8ff", "ward_low_glow": "#74a9ff",
         "mana": BAR_COLORS["mana"], "mana_low": "#62c9ff", "mana_low_glow": "#50b0ff",
         "spirit": BAR_COLORS["spirit"],
         "rage": BAR_COLORS["rage"], "rage_full": "#ffd165",
         "darkness": BAR_COLORS["darkness"], "darkness_full": "#ca87ff",
-        "valour": BAR_COLORS["valour"], "corrupted blood": BAR_COLORS["corrupted blood"],
+        "valour": BAR_COLORS["valour"], "valour_full": "#ffe47a", "valour_full_glow": "#ffd165",
+        "corrupted blood": BAR_COLORS["corrupted blood"],
         "flask_life": "#c83b35", "flask_mana": "#3868e8",
+        "flask_low_glow": "#ff5b45", "charm_empty_glow": "#ff5b45",
         "bg": "#17151c", "line": "#09080c", "early_glow": "#5000ff",
     },
     "skills": {

@@ -104,7 +104,7 @@ from va_resources import (
     _resource_scan_ink,
     _small_resource_max_change,
 )
-from va_sound_alerts import RESOURCE_SOUND_STATS, cooldown_swipe_finished
+from va_sound_alerts import BUFF_SOUND_GROUPS, RESOURCE_SOUND_STATS, cooldown_swipe_finished
 from va_skills import (
     _GLORY_SKILLS, _SkillGloryTracker, _SkillSwipeTracker, _auto_skill_regions,
     _has_skill_artwork_detail, _is_empty_skill_slot, _skill_artwork_roi, _skill_counts_in_frame, _skill_exerted_in_frame,
@@ -440,7 +440,11 @@ class CaptureWorker:
         return bool(self.settings["sound_alerts"].get(group))
 
     def _tracks_effects(self, group):
-        return (self._tracks_sound(group) or effect_capture_enabled(self.settings, group)
+        sound_active = (
+            any(self._tracks_sound(g) for g in BUFF_SOUND_GROUPS)
+            if group == "buffs" else self._tracks_sound(group)
+        )
+        return (sound_active or effect_capture_enabled(self.settings, group)
                 or (group == "debuffs" and effect_capture_enabled(self.settings, "buffs")))
 
     def _tracks_resource(self, name, visibility):
@@ -2840,13 +2844,14 @@ class CaptureWorker:
                         now = time.monotonic()
                         probe_capture = resume_pending or now - last_capture_check >= strip_refresh_interval
                         lower_box = active_grab_box
-                        charms_enabled = self.settings.get("show_charms", True)
+                        charm_alerts = self._tracks_sound("charms_empty")
+                        charms_enabled = self.settings.get("show_charms", True) or charm_alerts
                         if not charms_enabled and charm_views:
                             charm_detector.clear()
                             charm_views = ()
                             self.messages.put(("charms", (stop_event, charm_views)))
                         scan_charms = charms_enabled and now - last_charm_scan >= CHARM_SCAN_INTERVAL
-                        flask_alerts = self._tracks_sound("flasks")
+                        flask_alerts = self._tracks_sound("flasks") or self._tracks_sound("flasks_low")
                         flasks_enabled = self.settings.get("show_flasks", True) or flask_alerts
                         if not flasks_enabled and flask_views:
                             flask_detector.clear()

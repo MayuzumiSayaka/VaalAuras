@@ -8,7 +8,14 @@ from va_effect_glow import GLOW_STYLES, configured_glow_style
 DEFAULT_EFFECT_SLOT_COUNT = 8
 DEBUFF_SLOTS = tuple(str(number) for number in range(1, 25))
 DEFAULT_DEBUFF_GLOW = "#ff674f"
+DEFAULT_EXPIRING_GLOW = "#ffbe44"
+DEFAULT_MISSING_GLOW = "#ff674f"
 DAMAGE_TYPES = ("Physical", "Fire", "Cold", "Lightning", "Chaos")
+THRESHOLD_OPS = ("", ">=", "<=", "=")
+THRESHOLD_OP_LABELS = {"Off": "", "≥": ">=", "≤": "<=", "=": "="}
+THRESHOLD_UNITS = ("auto", "stacks", "percent")
+THRESHOLD_UNIT_LABELS = {"Auto": "auto", "Stacks": "stacks", "%": "percent"}
+EXPIRE_SECONDS_RANGE = (0.0, 30.0)
 
 # Names match the bundled icon catalog. Effects can appear in several filters.
 # Sources: https://poe2db.tw/us/Debuffs, https://poe2db.tw/us/Buff and the linked effect definitions.
@@ -101,6 +108,47 @@ def debuff_damage_types(name):
     return tuple(damage for damage in DAMAGE_TYPES if name in DAMAGE_NAMES[damage])
 
 
+def effect_matches_threshold(effect, rule) -> bool:
+    """Evaluate a rule's optional stack/percent threshold against a TrackedDebuff/DebuffObservation."""
+    if not isinstance(rule, dict):
+        return True
+    op = rule.get("threshold_op")
+    if op not in (">=", "<=", "="):
+        return True
+    target = rule.get("threshold_value")
+    if target is None:
+        return True
+    unit = rule.get("threshold_unit", "auto")
+    flat = getattr(effect, "magnitude_flat", None)
+    pct = getattr(effect, "magnitude_percent", None)
+    if unit == "stacks":
+        value = flat
+    elif unit == "percent":
+        value = pct
+    else:
+        value = flat if flat is not None else pct
+    if value is None:
+        return False
+    if op == ">=":
+        return value >= target
+    if op == "<=":
+        return value <= target
+    return value == target
+
+
+def effect_is_expiring(effect, rule) -> bool:
+    """Return True when a timed effect is within its rule's expiring-soon threshold."""
+    if not isinstance(rule, dict):
+        return False
+    limit = rule.get("expire_seconds")
+    if not limit or limit <= 0:
+        return False
+    remaining = getattr(effect, "remaining_seconds", None)
+    if remaining is None:
+        remaining = getattr(effect, "duration_seconds", None)
+    return remaining is not None and 0 < remaining <= limit
+
+
 def normalize_debuff_rules(value):
     """Validate saved rules and keep each numbered slot exclusive."""
     if not isinstance(value, dict):
@@ -125,6 +173,26 @@ def normalize_debuff_rules(value):
             rule["glow_enabled"] = True
             if data.get("glow_style") in GLOW_STYLES:
                 rule["glow_style"] = style
+        if data.get("show_when_missing") is True:
+            rule["show_when_missing"] = True
+        if "expire_seconds" in data:
+            try:
+                sec = round(float(data["expire_seconds"]), 1)
+                if 0.0 < sec <= EXPIRE_SECONDS_RANGE[1]:
+                    rule["expire_seconds"] = sec
+            except (TypeError, ValueError, OverflowError):
+                pass
+        op = data.get("threshold_op")
+        if op in (">=", "<=", "="):
+            try:
+                val = max(0, min(999_999, int(data.get("threshold_value", 0))))
+            except (TypeError, ValueError, OverflowError):
+                val = 0
+            rule["threshold_op"] = op
+            rule["threshold_value"] = val
+            unit = data.get("threshold_unit", "auto")
+            if unit in THRESHOLD_UNITS and unit != "auto":
+                rule["threshold_unit"] = unit
         if rule:
             rules[name] = rule
     return rules
@@ -144,7 +212,9 @@ def place_debuffs(active, rules, show_unconfigured, slot_count=DEFAULT_EFFECT_SL
         if display in DEBUFF_SLOTS:
             if display in slots:
                 pinned.setdefault(display, effect)
-        elif show_unconfigured or display == "auto" or rule.get("glow_enabled"):
+        elif (show_unconfigured or display == "auto" or rule.get("glow_enabled")
+              or rule.get("show_when_missing") or rule.get("expire_seconds")
+              or rule.get("threshold_op")):
             automatic.append(effect)
     free = (slot for slot in slots if slot not in reserved)
     pinned.update(zip(free, automatic))

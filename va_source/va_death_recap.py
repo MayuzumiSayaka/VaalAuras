@@ -975,10 +975,20 @@ class DeathRecapRecorder:
         for view in (views or ()):
             if view is None:
                 continue
+            charges = getattr(view, "charges", None)
+            if isinstance(charges, (tuple, list)) and len(charges) == 2:
+                cur, mx = charges[0], charges[1]
+            else:
+                cur = getattr(view, "current", None)
+                mx = getattr(view, "maximum", None)
+            name = getattr(view, "name", "")
+            if not name:
+                from va_charms import charm_name_from_artwork
+                name = charm_name_from_artwork(getattr(view, "artwork", ""))
             new_state.append({
-                "name": getattr(view, "name", ""),
-                "current": getattr(view, "current", None),
-                "maximum": getattr(view, "maximum", None),
+                "name": name,
+                "current": cur,
+                "maximum": mx,
             })
         with self._lock:
             old_by_name = {item["name"]: item for item in self._charm_state if item["name"]}

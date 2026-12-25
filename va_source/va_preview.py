@@ -723,13 +723,14 @@ class LayoutPreview:
         utility_canvas = canvases["utility"]
         self._update_charm_slots(utility_canvas, self._preview_charms, sample_charms() if sample else self._charm_views)
         self._update_flask_bars(utility_canvas, self._preview_flasks, sample_flasks() if sample else self._flask_views)
+        utility_active = self._animate_utility_glows(utility_canvas, self._preview_charms, self._preview_flasks, glow_phase)
         bars_active = _animate_resource_glows(
             canvases["bars"], self._preview_bar_views, values, self.settings, glow_phase
         )
         textures_active = _animate_resource_textures(canvases["bars"], self._preview_bar_views, now, glow_phase=glow_phase)
         for layer in self._preview_alpha_layers.values():
             layer.paint(width, height)
-        return effects_active or bars_active or textures_active
+        return effects_active or utility_active or bars_active or textures_active
 
     def _preview_hit(self, event, rects):
         for name, (x, y, w, h) in reversed(tuple(rects.items())):

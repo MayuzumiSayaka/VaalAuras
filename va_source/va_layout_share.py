@@ -23,7 +23,8 @@ EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "icons_per_row", "column_ga
                            "cd_text_x", "cd_text_y")
 _OPTIONAL_KEYS = frozenset((
     "show_flasks", "flasks", "sound_alerts", "detection_system", "gpu_device", "app_theme",
-    "layout_specific_config", "perf_monitor", "death_recap", "low_mana", "overlay_alpha", "hotkeys", "last_manual_update_check",
+    "layout_specific_config", "perf_monitor", "death_recap", "low_mana", "low_shield", "low_ward",
+    "overlay_alpha", "hotkeys", "last_manual_update_check",
     "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
     "resource_globe_single", "resource_globe_top", "show_skill_change_alerts",
     *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS,
@@ -122,7 +123,7 @@ def select_layout_settings(current, incoming, sections):
             raise ValueError(f"This layout has more than {CUSTOM_EFFECT_BARS_PER_KIND} custom {kind[:-1]} bars. "
                              "Ask the sender to remove the extras and export again.")
     incoming = deepcopy(incoming)
-    for key in ("low_mana", "resource_display", "resource_globe_size", "resource_globe_order",
+    for key in ("low_mana", "low_shield", "low_ward", "resource_display", "resource_globe_size", "resource_globe_order",
                 "resource_globe_texture", "show_skill_change_alerts"):
         incoming.setdefault(key, deepcopy(DEFAULT_SETTINGS[key]))
     incoming.setdefault("resource_globe_single", {})
@@ -134,8 +135,12 @@ def select_layout_settings(current, incoming, sections):
         incoming["bar_visibility"].setdefault(key, DEFAULT_SETTINGS["bar_visibility"][key])
         incoming["bar_styles"].setdefault(key, deepcopy(DEFAULT_SETTINGS["bar_styles"][key]))
         incoming["colors"].setdefault(key, DEFAULT_SETTINGS["colors"][key])
-    for key in ("mana_low", "rage_full", "darkness_full", *RESOURCE_BORDER_GLOW_KEYS):
+    for key in ("mana_low", "shield_low", "ward_low", "rage_full", "darkness_full", "valour_full",
+                "flask_low_glow", "charm_empty_glow", *RESOURCE_BORDER_GLOW_KEYS):
         incoming["colors"].setdefault(key, DEFAULT_SETTINGS["colors"][key])
+    incoming["charms"].setdefault("empty_glow", False)
+    incoming["flasks"].setdefault("low_threshold", DEFAULT_SETTINGS["flasks"]["low_threshold"])
+    incoming["flasks"].setdefault("low_glow", False)
     if sections == supported:
         for key in ("monitor", "poll_delay", "skipped_update_version"):
             incoming[key] = current.get(key, DEFAULT_SETTINGS[key])
@@ -163,12 +168,14 @@ def select_layout_settings(current, incoming, sections):
             settings[field] = incoming[field]
 
     if "bars" in sections:
-        for field in ("show_text", "show_divinity_wings", "low_life", "low_mana", "bar_visibility", "resource_display",
+        for field in ("show_text", "show_divinity_wings", "low_life", "low_mana", "low_shield", "low_ward",
+                      "bar_visibility", "resource_display",
                       "resource_globe_order", "resource_globe_texture", "resource_globe_single", "resource_globe_top",
                       *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS):
             settings[field] = incoming[field]
         settings["colors"].update({key: color for key, color in incoming["colors"].items()
-                                   if key not in ("early_glow", "flask_life", "flask_mana")})
+                                   if key not in ("early_glow", "flask_life", "flask_mana",
+                                                  "flask_low_glow", "charm_empty_glow")})
         for name, style in incoming["bar_styles"].items():
             settings["bar_styles"][name] = _section_settings(settings["bar_styles"][name], style,
                                                             BAR_SIZE_FIELDS, positioning)
@@ -197,12 +204,13 @@ def select_layout_settings(current, incoming, sections):
     if "charms" in sections:
         settings["show_charms"] = incoming["show_charms"]
         settings["charms"] = _section_settings(settings["charms"], incoming["charms"], CHARM_LAYOUT_FIELDS, positioning)
+        settings["colors"]["charm_empty_glow"] = incoming["colors"]["charm_empty_glow"]
     if "flasks" in sections:
         settings["show_flasks"] = incoming["show_flasks"]
         settings["flasks"] = _section_settings(settings["flasks"], incoming["flasks"],
                                                tuple(field for field in FLASK_LAYOUT_FIELDS if field != "orientation"),
                                                positioning)
-        for key in ("flask_life", "flask_mana"):
+        for key in ("flask_life", "flask_mana", "flask_low_glow"):
             settings["colors"][key] = incoming["colors"][key]
 
     custom_targets = _merge_custom_bars(settings, incoming, sections, positioning)

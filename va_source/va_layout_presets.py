@@ -27,8 +27,8 @@ LAYOUT_FIELDS = (*POSITION_FIELDS, "bar_visibility", "bar_order_left", "bar_orde
                  "bar_positions", "layout_anchors", *RESOURCE_DISPLAY_FIELDS)
 BAR_SIZE_FIELDS = ("height", "fixed_width")
 BAR_COLOR_KEYS = (*STAT_NAMES, *RESOURCE_BORDER_GLOW_KEYS, "life_low", "mana_low",
-                  "rage_full", "darkness_full", "bg", "line")
-FLASK_COLOR_KEYS = ("flask_life", "flask_mana")
+                  "shield_low", "ward_low", "rage_full", "darkness_full", "valour_full", "bg", "line")
+FLASK_COLOR_KEYS = ("flask_life", "flask_mana", "flask_low_glow", "charm_empty_glow")
 SKILL_LAYOUT_FIELDS = (
     "enabled", "separate_slots", "slot_size", "gap",
     "cd_text_size", "cd_text_x", "cd_text_y",
@@ -114,6 +114,8 @@ def _capture_module_config(settings, module, *, include_custom=True):
             "low_life": float(settings.get("low_life", DEFAULT_SETTINGS["low_life"])),
             **{key: settings.get(key, True) for key in RESOURCE_CONDITIONAL_COLOR_KEYS},
             "low_mana": float(settings.get("low_mana", DEFAULT_SETTINGS["low_mana"])),
+            "low_shield": float(settings.get("low_shield", DEFAULT_SETTINGS["low_shield"])),
+            "low_ward": float(settings.get("low_ward", DEFAULT_SETTINGS["low_ward"])),
             **{key: bool(settings.get(key)) for key in RESOURCE_BORDER_GLOW_KEYS},
             "show_divinity_wings": bool(settings.get("show_divinity_wings", True)),
             "bar_styles": deepcopy(settings["bar_styles"]),
@@ -123,8 +125,11 @@ def _capture_module_config(settings, module, *, include_custom=True):
         return {
             "show_charms": bool(settings.get("show_charms", True)),
             "show_flasks": bool(settings.get("show_flasks", True)),
+            "charm_empty_glow": bool(settings["charms"].get("empty_glow", False)),
             "flask_border": settings["flasks"].get("border", DEFAULT_SETTINGS["flasks"]["border"]),
             "flask_show_text": bool(settings["flasks"].get("show_text", False)),
+            "flask_low_threshold": float(settings["flasks"].get("low_threshold", DEFAULT_SETTINGS["flasks"]["low_threshold"])),
+            "flask_low_glow": bool(settings["flasks"].get("low_glow", False)),
             "colors": {k: settings["colors"][k] for k in FLASK_COLOR_KEYS if k in settings["colors"]},
         }
     if module == "sounds":
@@ -280,11 +285,12 @@ def clean_module_configs(raw, *, migrate_fill_defaults=False) -> dict:
             }
             cleaned[module].update({key: src[key] for key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS)
                                     if isinstance(src.get(key), bool)})
-            if "low_mana" in src:
-                try:
-                    cleaned[module]["low_mana"] = max(0.05, min(0.95, float(src["low_mana"])))
-                except (TypeError, ValueError, OverflowError):
-                    pass
+            for low_key in ("low_mana", "low_shield", "low_ward"):
+                if low_key in src:
+                    try:
+                        cleaned[module][low_key] = max(0.05, min(0.95, float(src[low_key])))
+                    except (TypeError, ValueError, OverflowError):
+                        pass
         elif module == "utility":
             colors = {}
             raw_colors = src.get("colors")
@@ -294,11 +300,18 @@ def clean_module_configs(raw, *, migrate_fill_defaults=False) -> dict:
                     if isinstance(val, str) and _HEX_COLOR_RE.match(val):
                         colors[key] = val
             border = src.get("flask_border")
+            try:
+                low_flask = max(0.0, min(0.5, float(src.get("flask_low_threshold", DEFAULT_SETTINGS["flasks"]["low_threshold"]))))
+            except (TypeError, ValueError, OverflowError):
+                low_flask = DEFAULT_SETTINGS["flasks"]["low_threshold"]
             cleaned[module] = {
                 "show_charms": bool(src.get("show_charms", True)),
                 "show_flasks": bool(src.get("show_flasks", True)),
+                "charm_empty_glow": bool(src.get("charm_empty_glow", False)),
                 "flask_border": border if border in ("Rounded", "Square") else DEFAULT_SETTINGS["flasks"]["border"],
                 "flask_show_text": bool(src.get("flask_show_text", False)),
+                "flask_low_threshold": low_flask,
+                "flask_low_glow": bool(src.get("flask_low_glow", False)),
                 "colors": colors,
             }
         elif module == "sounds":
@@ -384,8 +397,8 @@ def _apply_module_config(settings, module, config, *, include_custom=True):
             skills["exerted_counters"] = clean_exerted_counters(config.get("exerted_counters"))
     elif module == "bars":
         settings["show_text"] = bool(config.get("show_text", True))
-        settings["low_life"] = float(config.get("low_life", settings["low_life"]))
-        settings["low_mana"] = float(config.get("low_mana", settings["low_mana"]))
+        for low_key in ("low_life", "low_mana", "low_shield", "low_ward"):
+            settings[low_key] = float(config.get(low_key, settings[low_key]))
         settings.update({key: config[key] for key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS)
                          if key in config})
         settings["show_divinity_wings"] = bool(config.get("show_divinity_wings", True))
@@ -398,9 +411,15 @@ def _apply_module_config(settings, module, config, *, include_custom=True):
     elif module == "utility":
         settings["show_charms"] = bool(config.get("show_charms", True))
         settings["show_flasks"] = bool(config.get("show_flasks", True))
+        if "charm_empty_glow" in config:
+            settings["charms"]["empty_glow"] = bool(config["charm_empty_glow"])
         if config.get("flask_border") in ("Rounded", "Square"):
             settings["flasks"]["border"] = config["flask_border"]
         settings["flasks"]["show_text"] = bool(config.get("flask_show_text", False))
+        if "flask_low_threshold" in config:
+            settings["flasks"]["low_threshold"] = float(config["flask_low_threshold"])
+        if "flask_low_glow" in config:
+            settings["flasks"]["low_glow"] = bool(config["flask_low_glow"])
         for key, color in config.get("colors", {}).items():
             if key in FLASK_COLOR_KEYS:
                 settings["colors"][key] = color
