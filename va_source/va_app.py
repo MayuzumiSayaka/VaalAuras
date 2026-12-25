@@ -73,6 +73,7 @@ from va_config import (
     FOREGROUND_POLL_INTERVAL,
     CUSTOM_EFFECT_BARS,
     effect_bar_label,
+    effect_bars,
     effect_capture_enabled,
     ICON_SLOT_GROUPS,
     ICON_SLOT_KEYS,
