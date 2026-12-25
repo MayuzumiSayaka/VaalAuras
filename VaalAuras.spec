@@ -44,6 +44,7 @@ hiddenimports = [
     "onnxruntime",
     "PIL.ImageTk",
     "va_assets",
+    "va_boss_tracking",
     "va_death_recap",
     "va_death_recap_ui",
     "va_gpu_backend",

@@ -1,0 +1,589 @@
+"""Top-center Boss HP Culling Strike & Boss Debuff/Ailment uptime tracking."""
+
+from dataclasses import dataclass
+import math
+import re
+
+import cv2
+import numpy as np
+
+from va_debuff_detection import DebuffDetector, _art_signature, _normalize_artwork
+from va_debuff_rules import CATEGORY_NAMES
+
+
+BOSS_SCAN_INTERVAL = 0.10
+BOSS_CULL_THRESHOLD_RANGE = (5, 50)
+BOSS_DROP_COOLDOWN_RANGE = (0.0, 30.0)
+BOSS_ICON_SIZE_RANGE = (20, 64)
+
+_CURSES_AND_EXPOSURE = tuple(sorted(CATEGORY_NAMES["Curses"] | CATEGORY_NAMES["Exposure"], key=str.casefold))
+_AILMENTS_AND_BREAKS = (
+    "Armour Break",
+    "Bleeding",
+    "Chilled",
+    "Critical Weakness",
+    "Electrified",
+    "Frozen",
+    "Fully Broken Armour",
+    "Ignited",
+    "Impaled",
+    "Pinned",
+    "Poisoned",
+    "Shocked",
+    "Withered",
+)
+
+DEFAULT_BOSS_DEBUFF_WATCH = tuple(sorted(set(_CURSES_AND_EXPOSURE) | set(_AILMENTS_AND_BREAKS), key=str.casefold))
+
+BOSS_DEBUFF_PRESETS = {
+    "Curses & Exposure": _CURSES_AND_EXPOSURE,
+    "Ailments & Breaks": _AILMENTS_AND_BREAKS,
+    "Defaults": DEFAULT_BOSS_DEBUFF_WATCH,
+}
+
+DEFAULT_BOSS_TRACKING = {
+    "enabled": False,
+    "cull_enabled": True,
+    "cull_threshold": 10,
+    "cull_glow": True,
+    "cull_glow_color": "#ff3b3b",
+    "cull_sound": True,
+    "cull_sound_preset": "Alarm.ogg",
+    "debuffs_enabled": True,
+    "debuff_drop_sound": True,
+    "debuff_drop_preset": "Chime.ogg",
+    "debuff_drop_cooldown": 2.0,
+    "debuff_show_overlay": True,
+    "debuff_icon_size": 32,
+    "watched_debuffs": list(DEFAULT_BOSS_DEBUFF_WATCH),
+}
+
+_HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+_HUD_HEIGHT = 1080.0
+
+
+def normalize_boss_tracking(raw) -> dict:
+    """Validate and normalize persisted boss_tracking settings."""
+    cfg = {**DEFAULT_BOSS_TRACKING, "watched_debuffs": list(DEFAULT_BOSS_DEBUFF_WATCH)}
+    if not isinstance(raw, dict):
+        return cfg
+    for flag in (
+        "enabled", "cull_enabled", "cull_glow", "cull_sound",
+        "debuffs_enabled", "debuff_drop_sound", "debuff_show_overlay",
+    ):
+        if isinstance(raw.get(flag), bool):
+            cfg[flag] = raw[flag]
+    for field, (low, high) in (
+        ("cull_threshold", BOSS_CULL_THRESHOLD_RANGE),
+        ("debuff_icon_size", BOSS_ICON_SIZE_RANGE),
+    ):
+        if field in raw:
+            try:
+                cfg[field] = max(low, min(high, int(raw[field])))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    if "debuff_drop_cooldown" in raw:
+        try:
+            val = float(raw["debuff_drop_cooldown"])
+            if math.isfinite(val):
+                lo, hi = BOSS_DROP_COOLDOWN_RANGE
+                cfg["debuff_drop_cooldown"] = round(max(lo, min(hi, val)), 1)
+        except (TypeError, ValueError, OverflowError):
+            pass
+    color = raw.get("cull_glow_color")
+    if isinstance(color, str) and _HEX_COLOR_RE.match(color):
+        cfg["cull_glow_color"] = color.lower()
+    for preset_key in ("cull_sound_preset", "debuff_drop_preset"):
+        val = raw.get(preset_key)
+        if isinstance(val, str) and val.lower().endswith(".ogg") and "/" not in val and "\\" not in val and "\0" not in val:
+            cfg[preset_key] = val
+    if "watched_debuffs" in raw and isinstance(raw["watched_debuffs"], (list, tuple, set)):
+        cleaned = []
+        seen = set()
+        for item in raw["watched_debuffs"]:
+            if isinstance(item, str):
+                name = item.strip()
+                if name and name not in seen:
+                    seen.add(name)
+                    cleaned.append(name)
+        cfg["watched_debuffs"] = sorted(cleaned, key=str.casefold)
+    return cfg
+
+
+def boss_frame_capture_box(monitor_width: int, monitor_height: int) -> tuple[int, int, int, int]:
+    """Return top-center (x0, y0, x1, y1) ROI covering PoE2's boss HP bar and debuff row."""
+    scale = monitor_height / _HUD_HEIGHT
+    cx = monitor_width / 2.0
+    x0 = max(0, round(cx - 420.0 * scale))
+    x1 = min(monitor_width, round(cx + 420.0 * scale))
+    y0 = max(0, round(28.0 * scale))
+    y1 = min(monitor_height, round(195.0 * scale))
+    return (x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))
+
+
+@dataclass(frozen=True)
+class BossDebuffObs:
+    name: str
+    icon_path: str
+    center_x: float = 0.0
+    score: float = 1.0
+
+
+@dataclass(frozen=True)
+class BossObservation:
+    boss_present: bool
+    hp_pct: float | None = None
+    debuffs: tuple[BossDebuffObs, ...] = ()
+    bar_rect: tuple[int, int, int, int] | None = None
+
+
+@dataclass(frozen=True)
+class BossEvent:
+    boss_present: bool
+    hp_pct: float | None
+    in_cull_range: bool
+    cull_triggered: bool
+    active_debuffs: tuple[tuple[str, str], ...]
+    dropped_debuffs: tuple[str, ...]
+    gained_debuffs: tuple[str, ...]
+
+
+class BossFrameDetector:
+    """Locate PoE2's top-center boss HP bar (fill %) and match status icons beneath it."""
+
+    def __init__(self, icons_dir=None, list_path=None):
+        self._icons: tuple[tuple[str, str], ...] = ()
+        self._features = None
+        self._features_t = None
+        self._colors = None
+        self._last_bar_rect = None
+        if icons_dir and list_path:
+            self._load_catalog(icons_dir, list_path)
+
+    def _load_catalog(self, icons_dir, list_path):
+        entries, _aliases = DebuffDetector.load_icons(icons_dir, list_path)
+        self._icons = tuple((name, path) for name, path, _ in entries)
+        signatures = [sig for _, _, sig in entries]
+        if signatures:
+            self._features, self._colors = _normalize_artwork(signatures)
+            self._features_t = np.ascontiguousarray(self._features.T)
+
+    @staticmethod
+    def _crimson_and_track_masks(bgr: np.ndarray):
+        """Classify crimson boss HP fill pixels and dark depleted HP track pixels."""
+        b = bgr[:, :, 0].astype(np.int16)
+        g = bgr[:, :, 1].astype(np.int16)
+        r = bgr[:, :, 2].astype(np.int16)
+        max_gb = np.maximum(g, b)
+        crimson = (r >= 85) & ((r - max_gb) >= 34) & (r * 10 >= max_gb * 14)
+        max_rgb = np.maximum(r, max_gb)
+        dark_track = (max_rgb <= 54) & (np.abs(r - g) <= 22) & (np.abs(g - b) <= 22)
+        return crimson, dark_track
+
+    def detect_bar(self, frame: np.ndarray, scale: float):
+        """Detect centered boss HP bar and return (present, hp_pct, (x0, y0, x1, y1))."""
+        if frame is None or frame.ndim != 3 or frame.shape[2] < 3 or not frame.size:
+            return False, None, None
+        h, w = frame.shape[:2]
+        if w < 120 or h < 36:
+            return False, None, None
+
+        # Search upper portion of the capture box where the boss HP bar sits.
+        search_y0 = max(2, int(round(h * 0.06)))
+        search_y1 = min(h - 4, int(round(h * 0.58)))
+        if search_y1 - search_y0 < 8:
+            return False, None, None
+        band = frame[search_y0:search_y1, :, :3]
+        crimson, dark_track = self._crimson_and_track_masks(band)
+        bar_mask = crimson | dark_track
+
+        min_w = max(120, int(round(200.0 * scale)))
+        max_w = min(w - 4, int(round(780.0 * scale)))
+        cx = w / 2.0
+        center_tol = max(18.0, 36.0 * scale)
+
+        # Find contiguous vertical row band whose rows contain a centered bar span.
+        row_spans = []
+        for ry in range(bar_mask.shape[0]):
+            row = bar_mask[ry]
+            if int(row.sum()) < min_w:
+                row_spans.append(None)
+                continue
+            # Longest contiguous run (bridging <=3px highlight/notch gaps).
+            padded = np.concatenate(([0], row.astype(np.uint8), [0]))
+            diff = np.diff(padded)
+            starts = np.flatnonzero(diff == 1)
+            ends = np.flatnonzero(diff == -1)
+            # Keep tight 1px gap tolerance so the ornate 2px+ boss frame cleanly separates
+            # the dark bar interior from dark dungeon backgrounds outside the bar.
+            merged = []
+            for s, e in zip(starts, ends):
+                if merged and s - merged[-1][1] <= 1:
+                    merged[-1] = (merged[-1][0], int(e))
+                else:
+                    merged.append((int(s), int(e)))
+            best = None
+            for s, e in merged:
+                span_w = e - s
+                if min_w <= span_w <= max_w and abs((s + e) * 0.5 - cx) <= center_tol:
+                    # Must have either some crimson HP or previously locked dark boss track.
+                    red_px = int(crimson[ry, s:e].sum())
+                    if red_px >= max(3, int(round(3 * scale))) or self._last_bar_rect is not None:
+                        if best is None or span_w > (best[1] - best[0]):
+                            best = (s, e)
+            # Also check pure crimson span directly (100% HP boss bar where left/right border is subtle).
+            if best is None and int(crimson[ry].sum()) >= min_w:
+                cpad = np.concatenate(([0], crimson[ry].astype(np.uint8), [0]))
+                cdiff = np.diff(cpad)
+                for s, e in zip(np.flatnonzero(cdiff == 1), np.flatnonzero(cdiff == -1)):
+                    span_w = int(e - s)
+                    if min_w <= span_w <= max_w and abs((s + e) * 0.5 - cx) <= center_tol:
+                        if best is None or span_w > (best[1] - best[0]):
+                            best = (int(s), int(e))
+            row_spans.append(best)
+
+        min_h = max(6, int(round(7.0 * scale)))
+        max_h = max(min_h + 4, int(round(26.0 * scale)))
+        best_group = None
+        ry = 0
+        while ry < len(row_spans):
+            if row_spans[ry] is None:
+                ry += 1
+                continue
+            start = ry
+            while ry < len(row_spans) and row_spans[ry] is not None:
+                ry += 1
+            gh = ry - start
+            if min_h <= gh <= max_h:
+                lefts = [row_spans[i][0] for i in range(start, ry)]
+                rights = [row_spans[i][1] for i in range(start, ry)]
+                x0 = int(np.median(lefts))
+                x1 = int(np.median(rights))
+                span_w = x1 - x0
+                if min_w <= span_w <= max_w:
+                    sub_c = crimson[start:ry, x0:x1]
+                    sub_t = dark_track[start:ry, x0:x1]
+                    coverage = float((sub_c | sub_t).mean())
+                    red_frac = float(sub_c.mean())
+                    if coverage >= 0.72 and (red_frac >= 0.008 or self._last_bar_rect is not None):
+                        score = span_w * coverage + red_frac * 200.0
+                        if best_group is None or score > best_group[0]:
+                            best_group = (score, x0, search_y0 + start, x1, search_y0 + ry)
+
+        if best_group is None:
+            return False, None, None
+
+        _, bx0, by0, bx1, by1 = best_group
+        # Check horizontal border contrast just above/below the bar so flat dark screens don't match.
+        bar_h = by1 - by0
+        inner_top = by0 + max(1, bar_h // 4)  # lower 75% avoids thin cyan ES top overlay
+        inner_bot = max(inner_top + 1, by1 - 1)
+        inner_bgr = frame[inner_top:inner_bot, bx0:bx1, :3]
+        inner_crimson, inner_dark = self._crimson_and_track_masks(inner_bgr)
+        if float((inner_crimson | inner_dark).mean()) < 0.70:
+            return False, None, None
+        # Require either visible crimson fill OR clear frame border brightness above/below dark track.
+        has_red = float(inner_crimson.mean()) >= 0.005
+        if not has_red:
+            above = frame[max(0, by0 - 3):by0, bx0:bx1, :3]
+            below = frame[by1:min(h, by1 + 3), bx0:bx1, :3]
+            edge_luma = max(
+                float(above.mean()) if above.size else 0.0,
+                float(below.mean()) if below.size else 0.0,
+            )
+            if edge_luma < 38.0:
+                return False, None, None
+
+        # Measure left-to-right crimson fill percentage.
+        col_red = inner_crimson.mean(axis=0) >= 0.35
+        span = max(1, bx1 - bx0)
+        # Smooth with a 3-pixel majority window to survive single-pixel sparkles/notches.
+        if span >= 5:
+            kernel = np.ones(3, dtype=np.int16)
+            smooth = np.convolve(col_red.astype(np.int16), kernel, mode="same") >= 2
+        else:
+            smooth = col_red
+
+        # Walk from left edge allowing tiny <=3px gaps (damage flash / phase notch).
+        fill_end = 0
+        gap = 0
+        max_gap = max(3, int(round(4 * scale)))
+        for idx, is_red in enumerate(smooth):
+            if is_red:
+                fill_end = idx + 1
+                gap = 0
+            else:
+                gap += 1
+                if gap > max_gap and fill_end > 0:
+                    break
+                if idx > max(12, int(round(14 * scale))) and fill_end == 0:
+                    break
+        hp_pct = round(max(0.0, min(100.0, (fill_end / span) * 100.0)), 1)
+        bar_rect = (bx0, by0, bx1, by1)
+        self._last_bar_rect = bar_rect
+        return True, hp_pct, bar_rect
+
+    def detect_debuffs(self, frame: np.ndarray, bar_rect, scale: float, *, watched=None) -> tuple[BossDebuffObs, ...]:
+        """Match status/ailment icons directly below the boss HP bar against the debuff catalog."""
+        if (self._features_t is None or frame is None or bar_rect is None
+                or frame.ndim != 3 or frame.shape[2] < 3):
+            return ()
+        h, w = frame.shape[:2]
+        bx0, _by0, bx1, by1 = bar_rect
+        strip_y0 = min(h - 1, by1 + max(1, int(round(2.0 * scale))))
+        strip_y1 = min(h, by1 + max(24, int(round(68.0 * scale))))
+        strip_x0 = max(0, bx0 - int(round(24.0 * scale)))
+        strip_x1 = min(w, bx1 + int(round(24.0 * scale)))
+        if strip_y1 - strip_y0 < 16 or strip_x1 - strip_x0 < 20:
+            return ()
+
+        strip_rgb = cv2.cvtColor(frame[strip_y0:strip_y1, strip_x0:strip_x1, :3], cv2.COLOR_BGR2RGB)
+        sh, sw = strip_rgb.shape[:2]
+        # Candidate icon box sizes under PoE2 boss HP bar (~26..40px at 1080p).
+        icon_sizes = tuple(dict.fromkeys(
+            max(16, int(round(sz * scale))) for sz in (28.0, 32.0, 36.0)
+            if int(round(sz * scale)) <= sh and int(round(sz * scale)) <= sw
+        ))
+        if not icon_sizes:
+            return ()
+
+        # Find active icon-like x-columns by looking for non-flat foreground regions (edges / contrast).
+        gray = cv2.cvtColor(strip_rgb, cv2.COLOR_RGB2GRAY)
+        gx = np.abs(cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3))
+        gy = np.abs(cv2.Sobel(gray, cv2.CV_16S, 0, 1, ksize=3))
+        edge_energy = (gx + gy).mean(axis=0)
+        active_cols = edge_energy >= 18.0
+        if not active_cols.any():
+            return ()
+
+        # Gather horizontal candidate centers along active spans with a compact stride.
+        primary_size = icon_sizes[len(icon_sizes) // 2]
+        stride = max(4, primary_size // 5)
+        y_candidates = tuple(dict.fromkeys(
+            max(0, min(sh - primary_size, int(round(y_off * scale))))
+            for y_off in (2.0, 6.0, 10.0, 14.0)
+        ))
+
+        watched_set = set(watched) if watched else None
+        raw_hits = []
+        samples = []
+        meta = []
+        for size in icon_sizes:
+            max_y = sh - size
+            ys = tuple(dict.fromkeys(min(max_y, y) for y in y_candidates if y <= max_y))
+            for y in ys:
+                x = 0
+                while x + size <= sw:
+                    if active_cols[x:x + size].mean() >= 0.35:
+                        sig = _art_signature(strip_rgb, (x, y, x + size, y + size))
+                        samples.append(sig)
+                        meta.append((x + size * 0.5, size))
+                    x += stride
+
+        if not samples:
+            return ()
+
+        features, colors = _normalize_artwork(samples)
+        scores = features @ self._features_t
+        n_icons = len(self._icons)
+        if scores.shape[1] > n_icons:
+            scores = scores[:, :n_icons]
+        best_idx = np.argmax(scores, axis=1)
+        best_scores = scores[np.arange(len(samples)), best_idx]
+
+        for i, score in enumerate(best_scores):
+            if score < 0.78:
+                continue
+            idx = int(best_idx[i])
+            name, path = self._icons[idx]
+            if watched_set is not None and name not in watched_set:
+                continue
+            # Verify mean RGB color agreement to eliminate false shape-only matches.
+            color_dist = float(np.linalg.norm(colors[i] - self._colors[idx]))
+            if color_dist > 0.32:
+                continue
+            # Ensure a clear margin over the runner-up template.
+            row_scores = scores[i]
+            if n_icons > 1:
+                top2 = np.partition(row_scores, -2)[-2:]
+                if float(top2[1] - top2[0]) < 0.06 and score < 0.88:
+                    continue
+            cx_pos, sz = meta[i]
+            raw_hits.append((float(score), strip_x0 + cx_pos, sz, name, path))
+
+        if not raw_hits:
+            return ()
+
+        # Non-maximum suppression along X so each boss icon slot emits once.
+        raw_hits.sort(key=lambda item: item[0], reverse=True)
+        accepted = []
+        for score, cx_pos, sz, name, path in raw_hits:
+            if any(abs(cx_pos - ox) < max(sz, osz) * 0.65 for _, ox, osz, _, _ in accepted):
+                continue
+            accepted.append((score, cx_pos, sz, name, path))
+
+        # Order left-to-right and deduplicate by name (keeping strongest score).
+        accepted.sort(key=lambda item: item[1])
+        dedup = {}
+        order = []
+        for score, cx_pos, _sz, name, path in accepted:
+            if name not in dedup or score > dedup[name].score:
+                if name not in dedup:
+                    order.append(name)
+                dedup[name] = BossDebuffObs(name=name, icon_path=path, center_x=cx_pos, score=score)
+        return tuple(dedup[name] for name in order)
+
+    def scan(self, frame: np.ndarray, monitor_width: int, monitor_height: int, *,
+             detect_debuffs: bool = True, watched=None) -> BossObservation:
+        scale = monitor_height / _HUD_HEIGHT
+        if scale <= 0:
+            return BossObservation(False)
+        present, hp_pct, bar_rect = self.detect_bar(frame, scale)
+        if not present:
+            self._last_bar_rect = None
+            return BossObservation(False)
+        debuffs = (
+            self.detect_debuffs(frame, bar_rect, scale, watched=watched)
+            if detect_debuffs else ()
+        )
+        return BossObservation(True, hp_pct, debuffs, bar_rect)
+
+
+class BossTracker:
+    """Temporal state machine for boss Culling Strike range & debuff drop-off reminders."""
+
+    def __init__(self, *, confirm_seconds: float = 0.20, drop_grace_seconds: float = 0.35,
+                 boss_absence_grace: float = 0.90, cull_rearm_absence: float = 3.0):
+        self._confirm_seconds = confirm_seconds
+        self._drop_grace_seconds = drop_grace_seconds
+        self._boss_absence_grace = boss_absence_grace
+        self._cull_rearm_absence = cull_rearm_absence
+        self.clear()
+
+    def clear(self):
+        self._boss_present = False
+        self._present_streak = 0
+        self._last_boss_seen = -math.inf
+        self._hp_pct = None
+        self._cull_streak = 0
+        self._cull_fired = False
+        self._debuffs = {}  # name -> {"icon_path": str, "first_seen": float, "last_seen": float, "confirmed": bool}
+        self._last_drop_alert = {}
+
+    def update(self, obs: BossObservation, cfg: dict, now: float) -> BossEvent:
+        if not cfg.get("enabled", False):
+            self.clear()
+            return BossEvent(False, None, False, False, (), (), ())
+
+        if obs.boss_present:
+            gap_since_last = now - self._last_boss_seen
+            if self._last_boss_seen > -math.inf and gap_since_last >= self._cull_rearm_absence:
+                self._cull_fired = False
+                self._cull_streak = 0
+                self._debuffs.clear()
+            self._present_streak += 1
+            self._last_boss_seen = now
+            if self._present_streak >= 2:
+                self._boss_present = True
+            if obs.hp_pct is not None:
+                self._hp_pct = obs.hp_pct
+                threshold = float(cfg.get("cull_threshold", 10))
+                if not self._boss_present and cfg.get("cull_enabled", True) and 0.5 <= obs.hp_pct <= threshold:
+                    self._cull_streak = 1
+        else:
+            self._present_streak = 0
+            absence = now - self._last_boss_seen
+            if absence >= self._boss_absence_grace:
+                # Boss died or disengaged — reset active debuffs silently (no drop-off spam).
+                self._boss_present = False
+                self._hp_pct = None
+                self._cull_streak = 0
+                self._debuffs.clear()
+            if absence >= self._cull_rearm_absence:
+                self._cull_fired = False
+
+        if not self._boss_present:
+            return BossEvent(False, None, False, False, (), (), ())
+
+        # 1. Culling Strike Range evaluation
+        cull_triggered = False
+        in_cull = False
+        threshold = float(cfg.get("cull_threshold", 10))
+        if cfg.get("cull_enabled", True) and self._hp_pct is not None:
+            if 0.5 <= self._hp_pct <= threshold:
+                self._cull_streak += 1
+                in_cull = self._cull_streak >= 2
+                if in_cull and not self._cull_fired:
+                    self._cull_fired = True
+                    cull_triggered = True
+            else:
+                self._cull_streak = 0
+                if self._hp_pct > threshold + 6.0:
+                    self._cull_fired = False
+
+        # 2. Boss Debuff / Ailment Uptime & Drop-Off Detection
+        dropped = []
+        gained = []
+        if cfg.get("debuffs_enabled", True):
+            watched = set(cfg.get("watched_debuffs", ()))
+            seen_now = {}
+            for item in obs.debuffs:
+                if watched and item.name not in watched:
+                    continue
+                seen_now[item.name] = item.icon_path
+
+            for name, icon_path in seen_now.items():
+                entry = self._debuffs.get(name)
+                if entry is None:
+                    confirmed = self._confirm_seconds <= 0.0
+                    self._debuffs[name] = {
+                        "icon_path": icon_path,
+                        "first_seen": now,
+                        "last_seen": now,
+                        "confirmed": confirmed,
+                    }
+                    if confirmed:
+                        gained.append(name)
+                else:
+                    entry["last_seen"] = now
+                    if icon_path:
+                        entry["icon_path"] = icon_path
+                    if not entry["confirmed"] and (now - entry["first_seen"]) >= self._confirm_seconds:
+                        entry["confirmed"] = True
+                        gained.append(name)
+
+            boss_alive = self._hp_pct is None or self._hp_pct > 1.5
+            cooldown = float(cfg.get("debuff_drop_cooldown", 2.0))
+            for name in tuple(self._debuffs):
+                if name in seen_now:
+                    continue
+                entry = self._debuffs[name]
+                missing_for = now - entry["last_seen"]
+                if not entry["confirmed"]:
+                    if missing_for >= self._drop_grace_seconds:
+                        del self._debuffs[name]
+                    continue
+                if missing_for >= self._drop_grace_seconds:
+                    del self._debuffs[name]
+                    if boss_alive:
+                        prev_alert = self._last_drop_alert.get(name, -math.inf)
+                        if (now - prev_alert) >= cooldown:
+                            self._last_drop_alert[name] = now
+                            dropped.append(name)
+        else:
+            self._debuffs.clear()
+
+        active = tuple(
+            (name, entry["icon_path"])
+            for name, entry in self._debuffs.items()
+            if entry["confirmed"]
+        )
+        return BossEvent(
+            boss_present=True,
+            hp_pct=self._hp_pct,
+            in_cull_range=in_cull,
+            cull_triggered=cull_triggered,
+            active_debuffs=active,
+            dropped_debuffs=tuple(sorted(dropped, key=str.casefold)),
+            gained_debuffs=tuple(sorted(gained, key=str.casefold)),
+        )

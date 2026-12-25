@@ -29,9 +29,14 @@ SOUND_EVENTS = {
     "Full Rage": "rage",
     "Full Darkness": "darkness",
     "Full Valour": "valour",
+    "Boss in Culling Strike range": "boss_cull",
+    "Boss debuff dropped": "boss_debuffs_lost",
+    "Boss debuff applied": "boss_debuffs_gained",
 }
 RESOURCE_SOUND_STATS = ("life", "mana", "shield", "ward", "rage", "darkness", "valour")
 BUFF_SOUND_GROUPS = ("buffs", "buffs_expiring", "buffs_lost", "buffs_missing")
+BOSS_DEBUFF_SOUND_GROUPS = ("boss_debuffs_lost", "boss_debuffs_gained")
+BOSS_ANY_DEBUFF_TARGET = "any"
 FLASK_TARGETS = {"Life Flask": "life", "Mana Flask": "mana"}
 CHARM_ANY_TARGET = "any"
 DEFAULT_ALERT_VOLUME = 100
@@ -64,6 +69,8 @@ def normalize_sound_alerts(value):
             if group in ("flasks", "flasks_low") and target not in FLASK_TARGETS.values():
                 continue
             if group in RESOURCE_SOUND_STATS and target != group:
+                continue
+            if group == "boss_cull" and target != "boss_cull":
                 continue
             if group == "glory" and target not in _GLORY_SKILLS:
                 continue

@@ -1850,6 +1850,131 @@ class OverlayRenderer:
                 canvas.itemconfigure(item, state="normal")
         return active
 
+    def _create_boss_cull_badge(self, canvas, rect, offset_x, offset_y, *, preview=False):
+        if canvas is None or rect is None:
+            return None
+        x, y, w, h = rect
+        x, y = x + offset_x, y + offset_y
+        cfg = self.settings.get("boss_tracking", {})
+        color = cfg.get("cull_glow_color", "#ff3b3b")
+        selected = preview and "boss_cull" in self._selected_effect_slots
+        state = "normal" if preview else "hidden"
+        frame = canvas.create_rectangle(
+            x, y, x + w - 1, y + h - 1, fill="#1d0d10",
+            outline=GOLD_HI if selected else color, width=2 if selected else 1, state=state,
+        )
+        glow_item = canvas.create_image(x, y, anchor="nw", state="hidden") if ImageTk is not None else None
+        px = max(9, min(18, round(h * 0.56)))
+        font = ("Segoe UI", -px, "bold")
+        cx, cy = x + w / 2, y + h / 2
+        shadow = canvas.create_text(cx + 1, cy + 1, text="", fill="#000000", font=font, state=state)
+        label = canvas.create_text(cx, cy, text="", fill="#ffdede", font=font, state=state)
+        return {
+            "rect": (x, y, w, h), "frame": frame, "glow_item": glow_item,
+            "glow_key": None, "glow_photo": None, "shadow": shadow, "label": label,
+            "active": False, "color": color, "preview": preview, "last_state": None,
+        }
+
+    def _update_boss_cull_badge(self, canvas, info, hp_pct):
+        if canvas is None or info is None:
+            return
+        cfg = self.settings.get("boss_tracking", {})
+        color = cfg.get("cull_glow_color", "#ff3b3b")
+        threshold = int(cfg.get("cull_threshold", 10))
+        visible = info["preview"] or hp_pct is not None
+        info["active"] = bool(visible)
+        info["color"] = color
+        text = (f"CULL  {hp_pct:.0f}%" if hp_pct is not None else f"CULL ≤{threshold}%") if visible else ""
+        state_key = (visible, text, color)
+        if state_key == info["last_state"]:
+            return
+        info["last_state"] = state_key
+        vis = "normal" if visible else "hidden"
+        canvas.itemconfigure(info["frame"], state=vis)
+        canvas.itemconfigure(info["shadow"], text=text, state=vis)
+        canvas.itemconfigure(info["label"], text=text, state=vis)
+
+    def _animate_boss_cull_glow(self, canvas, info, phase):
+        if canvas is None or info is None or ImageTk is None:
+            return False
+        item = info.get("glow_item")
+        if item is None:
+            return False
+        key = (info["color"], phase) if info.get("active") else None
+        if key == info.get("glow_key"):
+            return key is not None
+        info["glow_key"] = key
+        if key is None:
+            canvas.itemconfigure(item, state="hidden")
+            return False
+        _, _, width, height = info["rect"]
+        image = resource_glow_image(width, height, 0, ImageColor.getrgb(key[0]), (phase * 2) % 84, framed=False)
+        if info["glow_photo"] is None:
+            info["glow_photo"] = ImageTk.PhotoImage(image, master=_tk_master(canvas))
+            canvas.itemconfigure(item, image=info["glow_photo"], state="normal")
+        else:
+            info["glow_photo"].paste(image)
+            if hasattr(canvas, "invalidate_photo"):
+                canvas.invalidate_photo(info["glow_photo"])
+            canvas.itemconfigure(item, state="normal")
+        return True
+
+    def _sample_boss_debuffs(self):
+        icons = getattr(self, "_effect_catalog_icons", {}).get("debuffs", {})
+        watched = self.settings.get("boss_tracking", {}).get("watched_debuffs", ())
+        candidates = ("Conductivity", "Fire Exposure", "Shocked", "Armour Break", *watched)
+        picked = []
+        seen = set()
+        for name in candidates:
+            if name in seen or name not in icons:
+                continue
+            seen.add(name)
+            picked.append((name, icons[name]))
+            if len(picked) >= 3:
+                break
+        return tuple(picked)
+
+    def _create_boss_debuff_row(self, canvas, rect, offset_x, offset_y, *, preview=False):
+        if canvas is None or rect is None:
+            return None
+        x, y, w, h = rect
+        x, y = x + offset_x, y + offset_y
+        selected = preview and "boss_debuffs" in self._selected_effect_slots
+        slots = []
+        count = 6
+        gap = max(2, round((w - count * h) / max(1, count - 1))) if w > count * h else 2
+        icon_size = max(1, h - 2)
+        for idx in range(count):
+            sx = x + idx * (h + gap)
+            frame = canvas.create_rectangle(
+                sx, y, sx + h - 1, y + h - 1, fill="#24191c",
+                outline=GOLD_HI if selected else "#905a52", state="normal" if preview else "hidden",
+            )
+            img_item = canvas.create_image(sx + 1, y + 1, anchor="nw", state="hidden")
+            slots.append({"frame": frame, "icon": img_item, "size": icon_size, "artwork": None, "photo": None})
+        return {"rect": (x, y, w, h), "slots": slots, "preview": preview, "last_views": None}
+
+    def _update_boss_debuff_row(self, canvas, info, views):
+        if canvas is None or info is None:
+            return
+        views = tuple(views or ())
+        if views == info["last_views"]:
+            return
+        info["last_views"] = views
+        for idx, slot in enumerate(info["slots"]):
+            if idx < len(views):
+                _name, path = views[idx]
+                if path != slot["artwork"]:
+                    slot["artwork"] = path
+                    slot["photo"] = self._get_hud_icon(path, slot["size"])
+                canvas.itemconfigure(slot["frame"], state="normal")
+                canvas.itemconfigure(slot["icon"], image=slot["photo"] or "", state="normal" if slot["photo"] else "hidden")
+            else:
+                slot["artwork"] = None
+                slot["photo"] = None
+                canvas.itemconfigure(slot["frame"], state="normal" if info["preview"] else "hidden")
+                canvas.itemconfigure(slot["icon"], image="", state="hidden")
+
     def _update_effect_slots(self, canvas, slots, views):
         placed = dict(views)
         empty = _EffectSlotView()
@@ -2283,6 +2408,7 @@ class OverlayRenderer:
         utility_canvas = cache.get("canvases", {}).get("utility")
         if utility_canvas is not None:
             active |= self._animate_utility_glows(utility_canvas, cache.get("charms"), cache.get("flasks"), phase)
+            active |= self._animate_boss_cull_glow(utility_canvas, cache.get("boss_cull"), phase)
         return active
 
     def _effect_module(self, slot):
@@ -2319,10 +2445,12 @@ class OverlayRenderer:
                         if key.startswith("exerted:") and alpha["skills"]}
         stack_bars = {key: rect for key, rect in icons.items()
                       if (parsed := parse_stack_bar_key(key)) is not None and alpha[parsed[0]]}
+        boss_widgets = {key: icons[key] for key in ("boss_cull", "boss_debuffs") if key in icons and alpha["utility"]}
         left, top, right, bottom = 0, 0, 1, 1
         wings = divinity_wing_layout(self.settings, bars, sx, sy)
         globe_members = resource_globe_members(self.settings)
-        for x, y, w, h in (*charms.values(), *flasks.values(), *exerted_bars.values(), *stack_bars.values(), *(rect for _, rect in wings)):
+        for x, y, w, h in (*charms.values(), *flasks.values(), *exerted_bars.values(), *stack_bars.values(),
+                           *boss_widgets.values(), *(rect for _, rect in wings)):
             left, top = min(left, x), min(top, y)
             right, bottom = max(right, x + w), max(bottom, y + h)
         for name, (x, y, w, h) in bars.items():
@@ -2377,7 +2505,7 @@ class OverlayRenderer:
                         _, sy0, _, sh0 = slots[sid]
                         top = min(top, sy0 - max(12, round(sh0 * 0.44)))
 
-        return sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, (left - 2, top - 2, right - left + 4, bottom - top + 4)
+        return sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, (left - 2, top - 2, right - left + 4, bottom - top + 4)
 
     def _apply_overlay_geometry(self):
         if self.overlay is None:
@@ -2445,7 +2573,7 @@ class OverlayRenderer:
         appearance_changed = cache["ui_key"] != ui_key
         if appearance_changed:
             cache["ui_key"] = ui_key
-            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, bounds = self._overlay_scene(monitor, hidden_bars)
+            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, bounds = self._overlay_scene(monitor, hidden_bars)
             left, top, width, height = bounds
             cfg = self.settings["skills"]
             flask_cfg = self.settings["flasks"]
@@ -2461,7 +2589,9 @@ class OverlayRenderer:
                 plan,
                 sx, sy, left, top, width, height, tuple(bars.items()), tuple(slots.items()), tuple(effects.items()),
                 tuple(charms.items()), tuple(flasks.items()), tuple(exerted_bars.items()), exerted_sig,
-                tuple(stack_bars.items()),
+                tuple(stack_bars.items()), tuple(boss_widgets.items()),
+                self.settings.get("boss_tracking", {}).get("cull_glow_color"),
+                self.settings.get("boss_tracking", {}).get("cull_threshold"),
                 flask_cfg.get("border"), flask_cfg.get("show_text"),
                 flask_cfg.get("orientation"),
                 wings, globe_members,
@@ -2545,6 +2675,8 @@ class OverlayRenderer:
                 utility_canvas = canvases.get("utility")
                 cache["charms"] = self._create_charm_slots(utility_canvas, charms, -left, -top)
                 cache["flasks"] = self._create_flask_bars(utility_canvas, flasks, -left, -top, sx, sy)
+                cache["boss_cull"] = self._create_boss_cull_badge(utility_canvas, boss_widgets.get("boss_cull"), -left, -top)
+                cache["boss_debuffs"] = self._create_boss_debuff_row(utility_canvas, boss_widgets.get("boss_debuffs"), -left, -top)
                 cache["shape_charms"] = tuple((x - left, y - top, w, h) for x, y, w, h in charms.values())
                 cache["shape_flasks"] = tuple(
                     (flasks[key][0] - left, flasks[key][1] - top, flasks[key][2], flasks[key][3])
@@ -2609,6 +2741,15 @@ class OverlayRenderer:
         utility_canvas = canvases.get("utility")
         self._update_charm_slots(utility_canvas, cache["charms"], charm_views)
         self._update_flask_bars(utility_canvas, cache["flasks"], flask_views)
+        boss_cull_pct = (
+            float(self.settings.get("boss_tracking", {}).get("cull_threshold", 10))
+            if self.overlay_test_mode else getattr(self, "_boss_cull_view", None)
+        )
+        boss_debuff_views = (
+            self._sample_boss_debuffs() if self.overlay_test_mode else getattr(self, "_boss_debuff_views", ())
+        )
+        self._update_boss_cull_badge(utility_canvas, cache.get("boss_cull"), boss_cull_pct)
+        self._update_boss_debuff_row(utility_canvas, cache.get("boss_debuffs"), boss_debuff_views)
 
         if sys.platform != "win32":
             shapes = {canvas: list(rects) for canvas, rects in cache["shape_static"].items()}
@@ -2625,6 +2766,10 @@ class OverlayRenderer:
                 shapes[utility_canvas].extend(
                     rect for rect, view in zip(cache["shape_flasks"], flask_views) if view is not None
                 )
+                if cache.get("boss_cull") is not None and boss_cull_pct is not None:
+                    shapes[utility_canvas].append(cache["boss_cull"]["rect"])
+                if cache.get("boss_debuffs") is not None and boss_debuff_views:
+                    shapes[utility_canvas].append(cache["boss_debuffs"]["rect"])
             for window, canvas in self._overlay_surfaces:
                 shape = tuple(shapes[canvas])
                 if shape != cache["linux_shapes"].get(canvas):

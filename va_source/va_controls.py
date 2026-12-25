@@ -93,6 +93,13 @@ from va_config import (
     exerted_counter_config,
     overlay_theme,
 )
+from va_boss_tracking import (
+    BOSS_CULL_THRESHOLD_RANGE,
+    BOSS_DEBUFF_PRESETS,
+    BOSS_DROP_COOLDOWN_RANGE,
+    BOSS_ICON_SIZE_RANGE,
+    normalize_boss_tracking,
+)
 from va_charms import charm_catalog_names
 from va_debuff_detection import BuffDetector, DebuffDetector
 from va_debuff_rules import (
@@ -123,6 +130,8 @@ from va_perf_monitor import PERF_OVERLAY_POSITIONS
 from va_skills import _GLORY_SKILLS, _skill_name_key, detect_skill_keybinds
 from va_effect_glow import DEFAULT_GLOW_STYLE, GLOW_STYLES, configured_glow_style
 from va_sound_alerts import (
+    BOSS_ANY_DEBUFF_TARGET,
+    BOSS_DEBUFF_SOUND_GROUPS,
     BUFF_SOUND_GROUPS,
     CHARM_ANY_TARGET,
     DEFAULT_ALERT_VOLUME,
@@ -1896,6 +1905,8 @@ class SettingsControls:
         self._build_charm_settings(parent)
         self._section_label(parent, "Flasks")
         self._build_flask_settings(parent)
+        self._section_label(parent, "Boss Tracking")
+        self._build_boss_tracking_settings(parent)
 
     def _build_charm_settings(self, parent):
         theme = self._app_theme()
@@ -1942,6 +1953,148 @@ class SettingsControls:
         self._color_swatch(color_grid, "flask_low_glow", "Low glow", 2)
         self._button(parent, "Reset flask positions", lambda: self._reset_effect_positions("flasks"),
                      compact=True).pack(anchor="w", pady=(8, 6))
+
+    def _build_boss_tracking_settings(self, parent):
+        theme = self._app_theme()
+        cfg = self.settings["boss_tracking"] = normalize_boss_tracking(self.settings.get("boss_tracking"))
+        sound_files = tuple(sorted(sound_presets(DATA_DIR, APP_DIR), key=str.casefold)) or ("Alarm.ogg", "Chime.ogg")
+
+        self._check(parent, "Enable top-center boss tracking", "boss_tracking.enabled", nested=True)
+
+        self._section_label(parent, "Culling Strike Range")
+        self._check(parent, "Enable Culling Strike alert", "boss_tracking.cull_enabled", nested=True)
+        self._slider(parent, "Cull threshold", "boss_tracking.cull_threshold", *BOSS_CULL_THRESHOLD_RANGE, 1, "%")
+        self._check(parent, "Show pulsing CULL badge", "boss_tracking.cull_glow", nested=True)
+        cull_color_row = self._field(parent, "Cull badge color")
+
+        def pick_cull_color():
+            cur = self.settings["boss_tracking"].get("cull_glow_color", "#ff3b3b")
+            picked = ask_themed_color(
+                self.root, initial_color=cur, title="Boss Cull badge color",
+                theme=self._app_theme(), style_window=self._style_windows_title_bar,
+            )
+            if picked:
+                self.settings["boss_tracking"]["cull_glow_color"] = picked.lower()
+                cull_color_btn.configure(bg=picked, activebackground=picked)
+                self._appearance_changed()
+                self._refresh_preview()
+
+        cur_cull_col = cfg.get("cull_glow_color", "#ff3b3b")
+        cull_color_btn = tk.Button(
+            cull_color_row, bg=cur_cull_col, activebackground=cur_cull_col, width=4, height=1,
+            relief="flat", bd=0, cursor="hand2", command=pick_cull_color,
+            highlightthickness=1, highlightbackground=theme.line,
+        )
+        cull_color_btn.pack(side="right")
+
+        self._check(parent, "Play sound in cull range", "boss_tracking.cull_sound", nested=True)
+        cull_snd_var = tk.StringVar(value=cfg.get("cull_sound_preset", "Alarm.ogg"))
+        cull_snd_row = self._field(parent, "Cull sound")
+        cull_snd_combo = ttk.Combobox(
+            cull_snd_row, textvariable=cull_snd_var, values=sound_files, state="readonly",
+            width=14, style="Vaal.TCombobox",
+        )
+        cull_snd_combo.pack(side="left", padx=(0, 4))
+        cull_snd_combo.bind("<<ComboboxSelected>>", lambda _e: (
+            self.settings["boss_tracking"].__setitem__("cull_sound_preset", cull_snd_var.get()),
+            self._schedule_save(),
+        ))
+        self._button(cull_snd_row, "Test", lambda: self._play_preset_sound(cull_snd_var.get()), compact=True).pack(side="right")
+
+        self._section_label(parent, "Boss Debuff & Ailment Uptime")
+        self._check(parent, "Track boss debuffs & ailments", "boss_tracking.debuffs_enabled", nested=True)
+        self._check(parent, "Sound when debuff drops off boss", "boss_tracking.debuff_drop_sound", nested=True)
+        drop_snd_var = tk.StringVar(value=cfg.get("debuff_drop_preset", "Chime.ogg"))
+        drop_snd_row = self._field(parent, "Drop-off sound")
+        drop_snd_combo = ttk.Combobox(
+            drop_snd_row, textvariable=drop_snd_var, values=sound_files, state="readonly",
+            width=14, style="Vaal.TCombobox",
+        )
+        drop_snd_combo.pack(side="left", padx=(0, 4))
+        drop_snd_combo.bind("<<ComboboxSelected>>", lambda _e: (
+            self.settings["boss_tracking"].__setitem__("debuff_drop_preset", drop_snd_var.get()),
+            self._schedule_save(),
+        ))
+        self._button(drop_snd_row, "Test", lambda: self._play_preset_sound(drop_snd_var.get()), compact=True).pack(side="right")
+        self._slider(parent, "Drop alert cooldown", "boss_tracking.debuff_drop_cooldown", *BOSS_DROP_COOLDOWN_RANGE, 0.5, " s")
+        self._check(parent, "Show active boss debuffs on overlay", "boss_tracking.debuff_show_overlay", nested=True)
+        self._slider(parent, "Boss icon size", "boss_tracking.debuff_icon_size", *BOSS_ICON_SIZE_RANGE, 1, " px")
+
+        self._label(parent, "Watched boss debuffs (defaults: curses, exposure, ailments)", theme.muted, 8,
+                    wraplength=260, justify="left").pack(anchor="w", pady=(6, 2))
+        preset_row = tk.Frame(parent, bg=theme.panel)
+        preset_row.pack(fill="x", pady=(0, 4))
+        watched_list = tk.Frame(parent, bg=theme.panel)
+
+        all_debuffs = sorted(self._effect_catalog_icons.get("debuffs", ()), key=str.casefold)
+        if not all_debuffs:
+            all_debuffs = sorted(BOSS_DEBUFF_PRESETS["Defaults"], key=str.casefold)
+
+        add_var = tk.StringVar(value=all_debuffs[0] if all_debuffs else "")
+        search_var = tk.StringVar()
+        add_combo = None
+
+        def render_watched():
+            for child in watched_list.winfo_children():
+                child.destroy()
+            names = self.settings["boss_tracking"].get("watched_debuffs", [])
+            if not names:
+                self._label(watched_list, "Watching all recognized boss debuffs.", theme.muted, 8).pack(anchor="w")
+                return
+            self._label(watched_list, f"{len(names)} watched (click × to remove):", theme.muted, 8).pack(anchor="w", pady=(0, 2))
+            for eff_name in names:
+                row = tk.Frame(watched_list, bg=theme.panel_2, padx=6, pady=2)
+                row.pack(fill="x", pady=1)
+                self._label(row, eff_name, theme.text, 8).pack(side="left")
+                self._button(row, "×", lambda n=eff_name: remove_watched(n), compact=True).pack(side="right")
+
+        def set_watched(items):
+            self.settings["boss_tracking"]["watched_debuffs"] = sorted(set(items), key=str.casefold)
+            self._schedule_save()
+            render_watched()
+            self._refresh_preview()
+
+        def remove_watched(name):
+            cur = [n for n in self.settings["boss_tracking"].get("watched_debuffs", []) if n != name]
+            set_watched(cur)
+
+        def add_watched():
+            chosen = add_var.get().strip()
+            if not chosen:
+                return
+            cur = list(self.settings["boss_tracking"].get("watched_debuffs", []))
+            if chosen not in cur:
+                cur.append(chosen)
+                set_watched(cur)
+
+        for lbl, key in (("Curses+", "Curses & Exposure"), ("Ailments", "Ailments & Breaks"), ("Defaults", "Defaults")):
+            self._button(preset_row, lbl, lambda k=key: set_watched(BOSS_DEBUFF_PRESETS[k]), compact=True).pack(side="left", padx=(0, 4))
+        self._button(preset_row, "Clear", lambda: set_watched(()), compact=True).pack(side="left")
+
+        filter_row = tk.Frame(parent, bg=theme.panel)
+        filter_row.pack(fill="x", pady=(2, 2))
+        tk.Entry(
+            filter_row, textvariable=search_var, bg=theme.panel_2, fg=theme.text,
+            insertbackground=theme.text, relief="flat", highlightthickness=1,
+            highlightbackground=theme.line, highlightcolor=theme.accent, width=10,
+        ).pack(side="left", padx=(0, 4))
+        add_combo = ttk.Combobox(
+            filter_row, textvariable=add_var, values=all_debuffs, state="readonly",
+            width=15, style="Vaal.TCombobox",
+        )
+        add_combo.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self._button(filter_row, "Add", add_watched, compact=True).pack(side="right")
+
+        def filter_add(*_args):
+            q = search_var.get().strip().casefold()
+            filtered = [n for n in all_debuffs if q in n.casefold()]
+            add_combo.configure(values=filtered)
+            if filtered and add_var.get() not in filtered:
+                add_var.set(filtered[0])
+
+        search_var.trace_add("write", filter_add)
+        watched_list.pack(fill="x", pady=(2, 6))
+        render_watched()
 
     def _build_sound_settings(self, parent):
         theme = self._app_theme()
@@ -2084,6 +2237,13 @@ class SettingsControls:
                 saved = self.settings["sound_alerts"].get(group, {})
                 for key in saved.keys() - options_by_name.values():
                     options_by_name[key] = key
+            elif group in BOSS_DEBUFF_SOUND_GROUPS and "debuffs" in self._effect_sound_names:
+                options_by_name = {"Any Watched Boss Debuff": BOSS_ANY_DEBUFF_TARGET, **self._effect_sound_names["debuffs"]}
+                saved = self.settings["sound_alerts"].get(group, {})
+                for key in saved.keys() - options_by_name.values():
+                    options_by_name[key] = key
+            elif group == "boss_cull":
+                options_by_name = {"Boss in Culling Strike range": "boss_cull"}
             elif group in self._effect_sound_names:
                 options_by_name = self._effect_sound_names[group].copy()
                 saved = self.settings["sound_alerts"].get(group, {})
@@ -2100,7 +2260,7 @@ class SettingsControls:
                 options_by_name = {BAR_LABELS[group]: group}
             query = search.get().strip().casefold()
             options.clear()
-            for name in sorted(options_by_name, key=lambda n: (n != "Any Charm", n.casefold())):
+            for name in sorted(options_by_name, key=lambda n: (n not in ("Any Charm", "Any Watched Boss Debuff"), n.casefold())):
                 if query in name.casefold():
                     options[name] = options_by_name[name]
             target_picker.configure(values=tuple(options), state="readonly" if options else "disabled")
@@ -2112,7 +2272,7 @@ class SettingsControls:
             target.set("")
             search.set("")
             group = SOUND_EVENTS[event.get()]
-            searchable = ("skills", "glory", *BUFF_SOUND_GROUPS, "debuffs", "charms_empty")
+            searchable = ("skills", "glory", *BUFF_SOUND_GROUPS, "debuffs", "charms_empty", *BOSS_DEBUFF_SOUND_GROUPS)
             search_entry.configure(state="normal" if group in searchable else "disabled")
             help_text = {
                 "glory": "Assign a Glory skill in Skills. The sound plays when it reaches 100% Glory.",
@@ -2124,6 +2284,9 @@ class SettingsControls:
                 "buffs_expiring": "Uses the buff's 'Flash when expiring' seconds (or 3s by default).",
                 "buffs_missing": "Plays in combat areas when the selected buff is not active (silent in hideouts).",
                 "charms_empty": "Plays when a charm's charges drop to 0.",
+                "boss_cull": "Overrides the default Cull sound in Utility → Boss Tracking when a boss enters Culling Strike range.",
+                "boss_debuffs_lost": "Overrides the default drop-off chime for a specific boss debuff (or any watched boss debuff).",
+                "boss_debuffs_gained": "Optional alert when a watched debuff or ailment is applied to a boss.",
             }.get(group)
             if help_text:
                 note.configure(text=help_text)
@@ -2162,6 +2325,10 @@ class SettingsControls:
                         name = flask_names[key]
                     elif group == "charms_empty":
                         name = "Any Charm" if key == CHARM_ANY_TARGET else key
+                    elif group in BOSS_DEBUFF_SOUND_GROUPS:
+                        name = "Any Watched Boss Debuff" if key == BOSS_ANY_DEBUFF_TARGET else key
+                    elif group == "boss_cull":
+                        name = "Boss in Culling Strike range"
                     elif group in RESOURCE_SOUND_STATS:
                         name = BAR_LABELS[key]
                     else:
@@ -4080,6 +4247,9 @@ class SettingsControls:
                 self._schedule_save()
             elif (key in ("show_text", "show_charms", "charms.empty_glow", "show_flasks", "flasks.show_text",
                           "flasks.low_glow", "show_divinity_wings", "combat_fade.enabled",
+                          "boss_tracking.enabled", "boss_tracking.cull_enabled", "boss_tracking.cull_glow",
+                          "boss_tracking.cull_sound", "boss_tracking.debuffs_enabled",
+                          "boss_tracking.debuff_drop_sound", "boss_tracking.debuff_show_overlay",
                           "skills.show_cd_text", "skills.cd_whole_seconds", "skills.auto_identify",
                           "skills.separate_slots", "skills.show_key_text")
                   or key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS)
@@ -4146,12 +4316,12 @@ class SettingsControls:
             if group in EFFECT_SLOT_KEYS and field == "slot_count":
                 self._prune_effect_selection()
                 self._select_catalog_effect(group)
-            if (group in ICON_SLOT_KEYS or group == "overlay_alpha" or group == "combat_fade"
+            if (group in ICON_SLOT_KEYS or group in ("overlay_alpha", "combat_fade", "boss_tracking")
                     or key.startswith(("skills.cd_text_", "skills.key_text_"))
                     or key in ("low_life", "low_mana", "low_shield", "low_ward",
                                "flasks.low_threshold", "resource_globe_size")):
                 self._appearance_changed()
-                if key == "resource_globe_size":
+                if key in ("resource_globe_size", "boss_tracking.cull_threshold", "boss_tracking.debuff_icon_size"):
                     self._refresh_preview()
             else:
                 self._settings_changed()
@@ -4168,7 +4338,7 @@ class SettingsControls:
             v = float(value)
             if key in ("low_life", "low_mana", "low_shield", "low_ward", "flasks.low_threshold"):
                 return f"{round(v * 100)}%"
-            if key == "combat_fade.linger_seconds":
+            if key in ("combat_fade.linger_seconds", "boss_tracking.debuff_drop_cooldown"):
                 return f"{v:.1f} s"
             if key == "poll_delay": return f"{v:.2f} s"
             if key.endswith((".cd_text_size", ".key_text_size")) and not v: return "Auto"

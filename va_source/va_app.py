@@ -31,6 +31,7 @@ from va_capture_backend import (
 from va_config import (
     APP_DIR,
     APP_VERSION,
+    DATA_DIR,
     DEFAULT_POLL_DELAY,
     ABILITIES_PATH,
     APP_THEMES,
@@ -106,6 +107,7 @@ from va_config import (
     normalize_detection_system,
     parse_stack_bar_key,
 )
+from va_boss_tracking import BOSS_ICON_SIZE_RANGE, BossTracker, normalize_boss_tracking
 from va_charms import charm_name_from_artwork
 from va_controls import SettingsControls
 from va_death_recap import DeathRecapStore, normalize_death_recap_settings
@@ -156,7 +158,14 @@ from va_perf_monitor import (
 from va_preview import LayoutPreview
 from va_resources import SpatialAnchorMemory, Stat
 from va_skills import _SkillCatalog, _skill_name_key
-from va_sound_alerts import DEFAULT_ALERT_VOLUME, SoundAlertState, SoundPlayer, normalize_sound_alerts
+from va_sound_alerts import (
+    BOSS_ANY_DEBUFF_TARGET,
+    DEFAULT_ALERT_VOLUME,
+    SoundAlertState,
+    SoundPlayer,
+    normalize_sound_alerts,
+    sound_presets,
+)
 from va_onboarding import FirstRunSetupDialog
 from va_theme import build_panel_sheen, render_modern_canvas_backdrop
 from va_tray import SystemTrayIcon, tray_supported
@@ -334,6 +343,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_exerted = {}
         self._charm_views = ()
         self._flask_views = ()
+        self._boss_tracker = BossTracker()
+        self._boss_cull_view = None
+        self._boss_debuff_views = ()
         self._skill_calibration = (None, {})
         self._skill_slot_rects = {}
         self._drag_source = None
@@ -368,6 +380,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._last_overlay_ver = None
         self._overlay_cache = {"layout_sig": None, "bars": {}, "skills": {}, "exerted": {}, "stack_bars": {}, "effects": {}}
         self.settings["combat_fade"] = clean_combat_fade(self.settings.get("combat_fade"))
+        self.settings["boss_tracking"] = normalize_boss_tracking(self.settings.get("boss_tracking"))
         self._last_combat_at = 0.0
         self._overlay_fade_factor = 1.0
         self.perf_monitor = PerfSessionRecorder()
@@ -786,6 +799,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         settings[key] = normalize_death_recap_settings(value)
                     elif key == "combat_fade" and isinstance(value, dict):
                         settings[key] = clean_combat_fade(value)
+                    elif key == "boss_tracking" and isinstance(value, dict):
+                        settings[key] = normalize_boss_tracking(value)
                     elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
                                  "preview_snap", "show_skill_change_alerts", "auto_switch_layout",
                                  "minimize_to_tray", "auto_start_on_poe2"):
@@ -808,7 +823,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if type(value) in (int, float) and 0 <= value <= time.time():
                             settings[key] = value
                     elif key in settings and key not in (*CUSTOM_EFFECT_BARS, "colors", "bar_visibility", "search_zones", "skills", "debuffs", "buffs", "charms", "flasks", "layout_presets", "layout_specific_config",
-                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "perf_monitor", "death_recap", "combat_fade"):
+                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "perf_monitor", "death_recap", "combat_fade", "boss_tracking"):
                         settings[key] = value
         except (OSError, json.JSONDecodeError, TypeError): pass
 
@@ -2179,6 +2194,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                 ("Bar width", sb, "width", *STACK_BAR_WIDTH_RANGE),
                                 ("Segments", sb, "segments", *STACK_BAR_SEGMENTS_RANGE)]
                 return []
+            if name == "boss_cull":
+                return []
+            if name == "boss_debuffs":
+                return [("Boss icon size", draft_settings["boss_tracking"], "debuff_icon_size", *BOSS_ICON_SIZE_RANGE)]
             group = ICON_SLOT_GROUPS[name][0] if name in ICON_SLOT_GROUPS else "skills"
             if group == "charms":
                 return [("Icon size (all charms)", draft_settings[group], "slot_size", *CHARM_LAYOUT_RANGES["slot_size"]),
@@ -2259,6 +2278,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 result[exerted_bar_key(skill_key)] = f"{display_name} exerted bar"
             for key, _kind, effect_name, _sb in active_stack_bars(draft_settings):
                 result[key] = f"{effect_name} stack bar"
+            result["boss_cull"] = "Boss Cull alert"
+            result["boss_debuffs"] = "Boss debuffs"
             return result
 
         labels = build_labels()
@@ -2826,6 +2847,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_exerted = {}
         self._charm_views = ()
         self._flask_views = ()
+        if getattr(self, "_boss_tracker", None) is not None:
+            self._boss_tracker.clear()
+        self._boss_cull_view = None
+        self._boss_debuff_views = ()
         for tracker in self._effect_trackers.values():
             tracker.clear()
         self._reset_resource_readings()
@@ -2904,6 +2929,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_exerted = {}
         self._charm_views = ()
         self._flask_views = ()
+        if getattr(self, "_boss_tracker", None) is not None:
+            self._boss_tracker.clear()
+        self._boss_cull_view = None
+        self._boss_debuff_views = ()
         for tracker in self._effect_trackers.values():
             tracker.clear()
         self.overlay_test_mode = False
@@ -2921,6 +2950,54 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._deferred_gc = None
         self._run_main_thread_gc(cuda_empty_cache=True, trim=True)
 
+
+    def _play_preset_sound(self, preset_name, *, volume=DEFAULT_ALERT_VOLUME):
+        presets = getattr(self, "_sound_presets", None)
+        if not presets:
+            presets = sound_presets(DATA_DIR, APP_DIR)
+        path = presets.get(preset_name)
+        if path is None:
+            return False
+        try:
+            self._sound_player.play(path, volume=volume)
+            return True
+        except RuntimeError:
+            return False
+
+    def _handle_boss_frame(self, captured_at, obs):
+        cfg = self.settings.get("boss_tracking", {})
+        event = self._boss_tracker.update(obs, cfg, captured_at)
+        self._boss_cull_view = event.hp_pct if event.in_cull_range else None
+        self._boss_debuff_views = event.active_debuffs
+        can_play_sound = (
+            self.status in ("running", "warning")
+            and not self._calibration_only
+            and not self._game_screen_open
+            and is_poe2_in_foreground()
+        )
+        if not can_play_sound:
+            return event
+        alerts = self.settings.get("sound_alerts", {})
+        if event.cull_triggered and cfg.get("cull_sound", True):
+            if alerts.get("boss_cull", {}).get("boss_cull"):
+                self._play_sound_alert("boss_cull", "boss_cull")
+            else:
+                self._play_preset_sound(cfg.get("cull_sound_preset", "Alarm.ogg"))
+        lost_alerts = alerts.get("boss_debuffs_lost", {})
+        for name in event.dropped_debuffs:
+            if name in lost_alerts:
+                self._play_sound_alert("boss_debuffs_lost", name)
+            elif BOSS_ANY_DEBUFF_TARGET in lost_alerts:
+                self._play_sound_alert("boss_debuffs_lost", BOSS_ANY_DEBUFF_TARGET)
+            elif cfg.get("debuff_drop_sound", True):
+                self._play_preset_sound(cfg.get("debuff_drop_preset", "Chime.ogg"))
+        gained_alerts = alerts.get("boss_debuffs_gained", {})
+        for name in event.gained_debuffs:
+            if name in gained_alerts:
+                self._play_sound_alert("boss_debuffs_gained", name)
+            elif BOSS_ANY_DEBUFF_TARGET in gained_alerts:
+                self._play_sound_alert("boss_debuffs_gained", BOSS_ANY_DEBUFF_TARGET)
+        return event
 
     _COMBAT_FADE_RAMP_SECONDS = 0.45
 
@@ -3121,6 +3198,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         dr_cfg = self.settings.get("death_recap", {})
                         if dr_cfg.get("show_toast", True):
                             self._show_hotkey_notice("PoE2 Death Summary attached")
+                elif kind == "boss_frame":
+                    stop_event, captured_at, obs = value
+                    if stop_event is self.stop_event and not stop_event.is_set():
+                        self._handle_boss_frame(captured_at, obs)
                 elif kind in EFFECT_GROUPS:
                     stop_event, captured_at, observations, message, _frame = value
                     if (stop_event is self.stop_event and not stop_event.is_set()
@@ -3278,6 +3359,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     self._stats_version, self._skills_version, hidden_bars, globe_values,
                     self._ui_dirty_counter, self.overlay_test_mode, cd_anim, overlay_effects,
                     stack_counts, self._charm_views, self._flask_views,
+                    self._boss_cull_view, self._boss_debuff_views,
                     self._sample_glow_frame(time.monotonic()) if self.overlay_test_mode and show_demo else 0,
                 )
                 overlay_redrawn = False

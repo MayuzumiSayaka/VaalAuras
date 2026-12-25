@@ -28,7 +28,8 @@ EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "icons_per_row", "column_ga
                            "cd_text_x", "cd_text_y")
 _OPTIONAL_KEYS = frozenset((
     "show_flasks", "flasks", "sound_alerts", "detection_system", "gpu_device", "app_theme",
-    "layout_specific_config", "perf_monitor", "death_recap", "combat_fade", "low_mana", "low_shield", "low_ward",
+    "layout_specific_config", "perf_monitor", "death_recap", "combat_fade", "boss_tracking",
+    "low_mana", "low_shield", "low_ward",
     "overlay_alpha", "hotkeys", "last_manual_update_check",
     "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
     "resource_globe_single", "resource_globe_top", "show_skill_change_alerts", "auto_switch_layout",
@@ -74,6 +75,8 @@ def _anchor_section(key, settings):
         return "buffs"
     if key.startswith("stack:debuffs:"):
         return "debuffs"
+    if key in ("boss_cull", "boss_debuffs"):
+        return "utility"
     group, _ = ICON_SLOT_GROUPS.get(key, ("", ""))
     return settings[group]["kind"] if group in CUSTOM_EFFECT_BARS else group
 
@@ -172,6 +175,8 @@ def select_layout_settings(current, incoming, sections):
             incoming["death_recap"] = deepcopy(current["death_recap"])
         if "combat_fade" in current:
             incoming["combat_fade"] = deepcopy(current["combat_fade"])
+        if "boss_tracking" in current and "boss_tracking" not in incoming:
+            incoming["boss_tracking"] = deepcopy(current["boss_tracking"])
         incoming["minimize_to_tray"] = bool(current.get("minimize_to_tray", False))
         incoming["auto_start_on_poe2"] = bool(current.get("auto_start_on_poe2", False))
         return incoming

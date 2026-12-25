@@ -274,6 +274,10 @@ class LayoutPreview:
             skey = key[8:]
             name = next((n for k, n in active_warcry_skills(self.settings) if k == skey), skey.title())
             return f"{name} exerted bar"
+        if key == "boss_cull":
+            return "Boss Cull alert"
+        if key == "boss_debuffs":
+            return "Boss debuffs"
         parsed_stack = parse_stack_bar_key(key)
         if parsed_stack is not None:
             return f"{parsed_stack[1]} stack bar"
@@ -387,6 +391,8 @@ class LayoutPreview:
             return (16, 6) if self.settings["flasks"].get("orientation") == "Horizontal" else (6, 16)
         if slot in CHARM_SLOT_KEYS.values():
             return 14, 14
+        if slot in ("boss_cull", "boss_debuffs"):
+            return (42, 14) if slot == "boss_cull" else (54, 14)
         if slot.startswith(("exerted:", "stack:")):
             return 16, 6
         if slot in EFFECT_SLOT_GROUPS:
@@ -660,11 +666,19 @@ class LayoutPreview:
                         )
         utility_canvas = canvases["utility"] = self._preview_module_canvas("utility", alpha["utility"])
         self._preview_charms, self._preview_flasks = [], []
+        self._preview_boss_cull = None
+        self._preview_boss_debuffs = None
         if utility_canvas is not None:
             charms = {key: self._effect_slot_rects[key] for key in CHARM_SLOT_KEYS.values() if key in icon_slots}
             flasks = {key: self._effect_slot_rects[key] for key in FLASK_SLOT_KEYS.values() if key in icon_slots}
             self._preview_charms = self._create_charm_slots(utility_canvas, charms, 0, 0, preview=True)
             self._preview_flasks = self._create_flask_bars(utility_canvas, flasks, 0, 0, scale, scale, preview=True)
+            self._preview_boss_cull = self._create_boss_cull_badge(
+                utility_canvas, self._effect_slot_rects.get("boss_cull"), 0, 0, preview=True,
+            )
+            self._preview_boss_debuffs = self._create_boss_debuff_row(
+                utility_canvas, self._effect_slot_rects.get("boss_debuffs"), 0, 0, preview=True,
+            )
         for surface in set(canvases.values()) - {None}:
             surface.tag_raise("cooldown_text")
             surface.tag_raise("exerted_number")
@@ -752,7 +766,16 @@ class LayoutPreview:
         utility_canvas = canvases["utility"]
         self._update_charm_slots(utility_canvas, self._preview_charms, sample_charms() if sample else self._charm_views)
         self._update_flask_bars(utility_canvas, self._preview_flasks, sample_flasks() if sample else self._flask_views)
+        self._update_boss_cull_badge(
+            utility_canvas, getattr(self, "_preview_boss_cull", None),
+            None if sample else getattr(self, "_boss_cull_view", None),
+        )
+        self._update_boss_debuff_row(
+            utility_canvas, getattr(self, "_preview_boss_debuffs", None),
+            self._sample_boss_debuffs() if sample else getattr(self, "_boss_debuff_views", ()),
+        )
         utility_active = self._animate_utility_glows(utility_canvas, self._preview_charms, self._preview_flasks, glow_phase)
+        utility_active |= self._animate_boss_cull_glow(utility_canvas, getattr(self, "_preview_boss_cull", None), glow_phase)
         bars_active = _animate_resource_glows(
             canvases["bars"], self._preview_bar_views, values, self.settings, glow_phase
         )

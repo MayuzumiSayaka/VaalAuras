@@ -44,6 +44,8 @@ def _layout_selection_group(key):
         return "bars"
     if key.startswith(("row:", "skill:", "exerted:")):
         return "skills"
+    if key in ("boss_cull", "boss_debuffs"):
+        return "utility"
     parsed_stack = parse_stack_bar_key(key)
     if parsed_stack is not None:
         return parsed_stack[0]
@@ -498,9 +500,28 @@ def _exerted_bar_slots(settings, rows, slots, sx=1.0, sy=1.0):
     return result
 
 
+def _boss_widget_slots(settings, sx=1.0, sy=1.0):
+    """Return default positions for the optional Boss Culling Strike badge and Boss Debuffs strip."""
+    cfg = settings.get("boss_tracking")
+    if not isinstance(cfg, dict) or not cfg.get("enabled", False):
+        return {}
+    result = {}
+    if cfg.get("cull_enabled", True) and cfg.get("cull_glow", True):
+        w = max(60, round(108 * sx))
+        h = max(18, round(28 * sy))
+        result["boss_cull"] = (-w // 2, -round(132 * sy), w, h)
+    if cfg.get("debuffs_enabled", True) and cfg.get("debuff_show_overlay", True):
+        icon = max(18, round(int(cfg.get("debuff_icon_size", 32)) * sy))
+        gap = max(2, round(4 * sx))
+        w = 6 * icon + 5 * gap
+        result["boss_debuffs"] = (-w // 2, -round(96 * sy), w, icon)
+    return result
+
+
 def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=None, *, hidden_bars=(),
                      include_custom=True):
-    icon_drag = moving in ICON_SLOT_GROUPS or (isinstance(moving, str) and moving.startswith(("exerted:", "stack:")))
+    icon_drag = (moving in ICON_SLOT_GROUPS or moving in ("boss_cull", "boss_debuffs")
+                 or (isinstance(moving, str) and moving.startswith(("exerted:", "stack:"))))
     bars, rows, slots = _hud_layout(settings, sx, sy, None if icon_drag else moving,
                                     None if icon_drag else draft, hidden_bars)
     groups = [(group, "left" if kind == "buffs" else "right")
@@ -514,6 +535,7 @@ def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=
     icons.update(exerted_bars)
     stack_bars = _stack_bar_slots(settings, bars, sx, sy)
     icons.update(stack_bars)
+    icons.update(_boss_widget_slots(settings, sx, sy))
     separate_skills = bool(settings["skills"].get("separate_slots", False))
     row_keys = {} if separate_skills else {row: f"row:{row}" for row in rows}
     skill_keys = {sid: f"skill:{sid}" for sid in slots} if separate_skills else {}

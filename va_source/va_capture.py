@@ -52,6 +52,11 @@ from va_config import (
     SKILL_REGION_ROWS,
     STAT_NAMES,
 )
+from va_boss_tracking import (
+    BOSS_SCAN_INTERVAL,
+    BossFrameDetector,
+    boss_frame_capture_box,
+)
 from va_debuff_detection import BuffDetector, DebuffDetector
 from va_death_recap import (
     DeathRecapRecorder,
@@ -2189,6 +2194,10 @@ class CaptureWorker:
                 last_flask_scan = -math.inf
                 replay_box = _clamp_box(replay_capture_box(monitor_width, monitor_height), monitor_width, monitor_height)
                 nameplate_box = _clamp_box(enemy_nameplate_box(monitor_width, monitor_height), monitor_width, monitor_height)
+                boss_box = _clamp_box(boss_frame_capture_box(monitor_width, monitor_height), monitor_width, monitor_height)
+                boss_detector = None
+                boss_detector_failed = False
+                last_boss_scan = -math.inf
                 death_summary_box = _clamp_box(
                     death_summary_capture_box(monitor_width, monitor_height), monitor_width, monitor_height
                 )
@@ -2921,11 +2930,41 @@ class CaptureWorker:
                                     extra_rois["replay"] = replay_box
                                 if wants_np:
                                     extra_rois["nameplate"] = nameplate_box
+                        boss_cfg = self.settings.get("boss_tracking", {})
+                        scan_boss = (
+                            bool(boss_cfg.get("enabled", False))
+                            and (boss_cfg.get("cull_enabled", True) or boss_cfg.get("debuffs_enabled", True))
+                            and in_safe_area is not True and not gray_skill_bar
+                            and (started - last_boss_scan) >= BOSS_SCAN_INTERVAL
+                        )
+                        if scan_boss:
+                            last_boss_scan = started
+                            if extra_rois is None:
+                                extra_rois = {}
+                            extra_rois["boss"] = boss_box
                         cpu_frame, upper_frame, upper_source, full_frame, present_info, screen_crops = grab_hud_cpu(
                             grab_box, upper_box, probe_capture, fresh=fresh_hud,
                             want_screen_probe=want_screen_probe, upper_prefer_mss=upper_prefer_mss,
                             mss_mode=mss_mode, extra_rois=extra_rois,
                         )
+                        if scan_boss:
+                            boss_crop = screen_crops.get("boss") if isinstance(screen_crops, dict) else None
+                            if boss_crop is None and not want_screen_probe:
+                                boss_crop = grab_screen_region(boss_box)
+                            if boss_crop is not None:
+                                if boss_detector is None and not boss_detector_failed:
+                                    try:
+                                        boss_detector = BossFrameDetector(*EFFECT_CATALOGS["debuffs"])
+                                    except (OSError, ValueError):
+                                        boss_detector_failed = True
+                                        boss_detector = BossFrameDetector()
+                                if boss_detector is not None:
+                                    obs = boss_detector.scan(
+                                        boss_crop, monitor_width, monitor_height,
+                                        detect_debuffs=bool(boss_cfg.get("debuffs_enabled", True)),
+                                        watched=boss_cfg.get("watched_debuffs"),
+                                    )
+                                    self.messages.put(("boss_frame", (stop_event, started, obs)))
                         if extra_rois and recap_recorder is not None:
                             rep_crop = screen_crops.get("replay") if isinstance(screen_crops, dict) else None
                             if rep_crop is None and "replay" in extra_rois and not want_screen_probe:
