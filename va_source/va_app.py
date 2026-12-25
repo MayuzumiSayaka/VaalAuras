@@ -3064,14 +3064,41 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if any(step > 0 or (text and not text.endswith("%")) for _sid, step, text, _glow in cd_anim):
             return True
         debuff_tracker = self._effect_trackers.get("debuffs")
-        if debuff_tracker is not None and debuff_tracker.current(now):
-            return True
-        values = resource_values if resource_values is not None else self._values()
-        for name in ("life", "shield", "ward", "mana"):
-            cur, mx = values.get(name, (None, None))
-            if cur is not None and mx is not None and mx > 0 and cur < mx:
+        if debuff_tracker is not None:
+            active_debuffs = debuff_tracker.current(now)
+            if any(d.remaining_seconds is not None for d in active_debuffs):
                 return True
-        return False
+            static_debuffs = frozenset(
+                (d.name, d.magnitude_flat, d.magnitude_percent)
+                for d in active_debuffs if d.remaining_seconds is None
+            )
+            prev_static = getattr(self, "_combat_fade_static_debuffs", frozenset())
+            if static_debuffs != prev_static:
+                self._combat_fade_static_debuffs = static_debuffs
+                if static_debuffs - prev_static:
+                    return True
+        values = resource_values if resource_values is not None else self._values()
+        vis = self.settings.get("bar_visibility", {})
+        prev_res = getattr(self, "_combat_fade_prev_resources", None)
+        if prev_res is None:
+            prev_res = self._combat_fade_prev_resources = {}
+        in_combat = False
+        for name in ("life", "shield", "ward", "mana"):
+            if not vis.get(name, True):
+                continue
+            cur, mx = values.get(name, (None, None))
+            if cur is None or mx is None or mx <= 0:
+                continue
+            prev = prev_res.get(name)
+            if prev != (cur, mx):
+                prev_res[name] = (cur, mx)
+                if cur < mx or (prev is not None and cur < prev[0]):
+                    in_combat = True
+            if cur < mx:
+                low_thr = float(self.settings.get(f"low_{name}", 0.0) or 0.0)
+                if low_thr > 0.0 and cur / mx <= low_thr:
+                    in_combat = True
+        return in_combat
 
     def _combat_fade_factor(self, now, cd_anim=(), resource_values=None):
         cfg = self.settings.get("combat_fade")

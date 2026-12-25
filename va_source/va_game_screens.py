@@ -170,6 +170,8 @@ class GameScreenDetector:
         self._clear_since = None
         self._open_panels = set()
         self.blocked = True
+        self.last_hud_visible = False
+        self.last_paused = False
 
     def observe(self, panels, pause, hud, now):
         have_panels = panels is not None and panels.size
@@ -178,10 +180,13 @@ class GameScreenDetector:
         if have_panels:
             self._open_panels = _visible_panels(panels, self._scale, self._open_panels)
         visible = bool(self._open_panels)
+        self.last_paused = False
         if not visible and have_pause:
             heading = _heading_crop(pause, self._scale)
             visible = heading is not None and self._read_heading(*heading)
-        if visible or (have_hud and not _gameplay_hud_visible(hud)):
+            self.last_paused = visible
+        self.last_hud_visible = bool(have_hud and _gameplay_hud_visible(hud))
+        if visible or (have_hud and not self.last_hud_visible):
             self.blocked = True
             self._clear_since = None
         elif self.blocked:

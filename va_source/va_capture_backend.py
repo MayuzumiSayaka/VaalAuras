@@ -246,10 +246,26 @@ def _watchdog_capture_changed(previous, probe):
 def _create_dxcam_for_monitor(monitor, monitor_index):
     if dxcam is None or sys.platform != "win32":
         return None
+    target_l = int(monitor.get("left", 0))
+    target_t = int(monitor.get("top", 0))
     target_w = int(monitor["width"])
     target_h = int(monitor["height"])
+    target_rect = (target_l, target_t, target_l + target_w, target_t + target_h)
     preferred_out = max(0, int(monitor_index) - 1)
-    candidates = [(0, preferred_out)]
+    candidates = []
+    # Match exact DXGI DesktopCoordinates first so identical-resolution multi-monitor setups pick the right output.
+    try:
+        factory = getattr(dxcam, "__factory", None)
+        outputs_by_dev = getattr(factory, "outputs", ()) if factory is not None else ()
+        for dev_idx, outputs in enumerate(outputs_by_dev):
+            for out_idx, out in enumerate(outputs):
+                rc = getattr(getattr(out, "desc", None), "DesktopCoordinates", None)
+                if rc is not None and (rc.left, rc.top, rc.right, rc.bottom) == target_rect:
+                    candidates.append((dev_idx, out_idx))
+    except Exception:
+        pass
+    if (0, preferred_out) not in candidates:
+        candidates.append((0, preferred_out))
     try:
         info = dxcam.output_info()
         for match in re.finditer(r"Device\[(\d+)\]\s+Output\[(\d+)\]:\s+Res:\((\d+),\s*(\d+)\)", info):
@@ -495,6 +511,48 @@ def get_foreground_window():
         except Exception:
             return None
     return _linux_get_active_window()
+
+
+def foreground_window_rect():
+    """Return (left, top, right, bottom) of the active foreground window on Windows, or None."""
+    if sys.platform != "win32" or _USER32 is None:
+        return None
+    try:
+        hwnd = _USER32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        rect = _wintypes.RECT()
+        if not _USER32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return None
+        if rect.right <= rect.left or rect.bottom <= rect.top:
+            return None
+        return (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+    except Exception:
+        return None
+
+
+def monitor_index_for_rect(monitors, rect):
+    """Return the 1-based index of the monitor in `monitors` containing `rect`, or None."""
+    if not monitors or not rect or len(rect) != 4:
+        return None
+    rl, rt, rr, rb = rect
+    if rr <= rl or rb <= rt:
+        return None
+    cx, cy = (rl + rr) / 2.0, (rt + rb) / 2.0
+    best_idx = None
+    best_area = 0
+    for idx, mon in enumerate(monitors, start=1):
+        ml, mt = int(mon.get("left", 0)), int(mon.get("top", 0))
+        mr, mb = ml + int(mon.get("width", 0)), mt + int(mon.get("height", 0))
+        if ml <= cx < mr and mt <= cy < mb:
+            return idx
+        ov_w = max(0, min(rr, mr) - max(rl, ml))
+        ov_h = max(0, min(rb, mb) - max(rt, mt))
+        area = ov_w * ov_h
+        if area > best_area:
+            best_area = area
+            best_idx = idx
+    return best_idx
 
 
 def set_foreground_window(window_id):

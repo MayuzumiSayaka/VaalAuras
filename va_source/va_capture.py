@@ -24,8 +24,10 @@ from va_capture_backend import (
     _open_mss,
     _watchdog_capture_changed,
     _watchdog_sample,
+    foreground_window_rect,
     is_ctrl_pressed,
     is_poe2_in_foreground,
+    monitor_index_for_rect,
     scaled_box,
 )
 from va_charms import CHARM_SCAN_INTERVAL, CharmDetector, charm_capture_box
@@ -1317,9 +1319,15 @@ class CaptureWorker:
                 def grab_screen_region(box):
                     try:
                         # MSS leaves DXcam's next frame available for the HUD.
-                        return grab_union_cpu(box, use_camera=False)
+                        frame = grab_union_cpu(box, use_camera=False)
                     except Exception:
-                        return None
+                        frame = None
+                    if (frame is None or not frame[:, :, :3].any()) and camera is not None:
+                        # Exclusive Fullscreen / MPO can make MSS BitBlt return a blank frame while DXcam succeeds.
+                        cam_frame = grab_union_cpu(box, allow_mss=False, use_camera=True)
+                        if cam_frame is not None and cam_frame[:, :, :3].any():
+                            return cam_frame
+                    return frame
 
                 def probe_game_screens(*, full_frame=None, upper_frame=None, upper_box=None,
                                        lower_frame=None, lower_box=None, screen_crops=None):
@@ -1365,9 +1373,41 @@ class CaptureWorker:
                     stop_event.wait(delay)
 
                 def wait_for_gameplay():
+                    blocked_since = None
+                    warned_monitor = None
+                    logged_stall = False
                     while not stop_event.is_set():
-                        if is_poe2_in_foreground() and not probe_game_screens():
-                            return True
+                        if is_poe2_in_foreground():
+                            if not probe_game_screens():
+                                return True
+                            now_wait = time.monotonic()
+                            if blocked_since is None:
+                                blocked_since = now_wait
+                            rect = foreground_window_rect()
+                            game_mon = monitor_index_for_rect(capture.monitors[1:], rect)
+                            if game_mon is not None and game_mon != monitor_idx:
+                                if warned_monitor != game_mon:
+                                    warned_monitor = game_mon
+                                    msg = (f"Path of Exile 2 is on Monitor {game_mon} "
+                                           f"(selected: Monitor {monitor_idx}). Switch Monitor in Setup.")
+                                    self.messages.put(("log", (msg, msg)))
+                                    if perf_mon is not None:
+                                        perf_mon.record_event(
+                                            "capture", "PoE2 window is on a different monitor",
+                                            selected_monitor=monitor_idx, game_monitor=game_mon, window_rect=rect,
+                                        )
+                            elif not logged_stall and (now_wait - blocked_since) >= 2.0:
+                                logged_stall = True
+                                if perf_mon is not None:
+                                    perf_mon.record_event(
+                                        "capture", "Waiting for gameplay HUD",
+                                        selected_monitor=monitor_idx, game_monitor=game_mon, window_rect=rect,
+                                        hud_visible=game_screens.last_hud_visible,
+                                        open_panels=sorted(game_screens._open_panels),
+                                        paused=game_screens.last_paused,
+                                    )
+                        else:
+                            blocked_since = None
                         stop_event.wait(GAME_SCREEN_POLL_INTERVAL)
                     return False
 
@@ -2034,6 +2074,10 @@ class CaptureWorker:
                         needs_skill_identify = False
                         layout = self._compute_scan_layout(monitor)
                     init_frame = grab_union_cpu(layout["union_box"], allow_mss=True, use_camera=False)
+                    if (init_frame is None or not init_frame[:, :, :3].any()) and camera is not None:
+                        cam_init = grab_union_cpu(layout["union_box"], allow_mss=False, use_camera=True)
+                        if cam_init is not None and cam_init[:, :, :3].any():
+                            init_frame = cam_init
                     if probe_game_screens():
                         continue
                     calibrate_skill_darkness(init_frame)

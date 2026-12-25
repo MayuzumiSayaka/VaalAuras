@@ -1279,6 +1279,7 @@ class PerfSessionRecorder:
                 "show_flasks": settings.get("show_flasks"),
                 "bar_visibility": settings.get("bar_visibility"),
                 "ocr_tuning": settings.get("ocr_tuning"),
+                "combat_fade": settings.get("combat_fade"),
                 "perf_monitor": settings.get("perf_monitor"),
                 "buffs_enabled": settings.get("buffs", {}).get("enabled"),
                 "debuffs_enabled": settings.get("debuffs", {}).get("enabled"),
