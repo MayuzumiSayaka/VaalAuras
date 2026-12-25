@@ -477,6 +477,8 @@ DEFAULT_SETTINGS = {
     "preview_snap": True,
     "show_skill_change_alerts": True,
     "auto_switch_layout": False,
+    "minimize_to_tray": False,
+    "auto_start_on_poe2": False,
     "show_charms": True,
     "charms": {"slot_size": 38, "gap": 1, "empty_glow": False, "positions": {}},
     "show_flasks": True,

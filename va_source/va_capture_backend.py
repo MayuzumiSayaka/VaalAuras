@@ -64,8 +64,11 @@ if _USER32 is not None:
     _USER32.SetWindowPos.restype = _wintypes.BOOL
     _USER32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     _USER32.GetAsyncKeyState.restype = ctypes.c_short
+    _USER32.FindWindowW.argtypes = [_wintypes.LPCWSTR, _wintypes.LPCWSTR]
+    _USER32.FindWindowW.restype = _wintypes.HWND
 _FG_CACHE = (None, 0.0, True)
 _APP_OR_POE2_FG_CACHE = (None, 0.0, False)
+_POE2_RUNNING_CACHE = (0.0, False)
 _POE2_WINDOW_TITLES = frozenset(("path of exile 2", "path of exile"))
 
 
@@ -152,6 +155,51 @@ def is_poe2_in_foreground():
         return result
     except Exception:
         return True
+
+
+def is_poe2_running(*, max_age: float = 1.5) -> bool:
+    """Return True when a Path of Exile 2 client window or process is currently running."""
+    global _POE2_RUNNING_CACHE
+    now = time.monotonic()
+    cached_at, cached_val = _POE2_RUNNING_CACHE
+    if max_age > 0 and now - cached_at < max_age:
+        return cached_val
+    running = False
+    if sys.platform == "win32":
+        if _USER32 is not None:
+            try:
+                hwnd = _USER32.FindWindowW(None, "Path of Exile 2")
+                if hwnd:
+                    running = True
+                else:
+                    hwnd = _USER32.FindWindowW("POEWindowClass", None)
+                    if hwnd:
+                        length = _USER32.GetWindowTextLengthW(hwnd)
+                        if not length:
+                            running = True
+                        else:
+                            buf = ctypes.create_unicode_buffer(length + 1)
+                            _USER32.GetWindowTextW(hwnd, buf, len(buf))
+                            running = "path of exile 2" in buf.value.lower()
+            except Exception:
+                running = False
+    else:
+        try:
+            for entry in os.scandir("/proc"):
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    with open(os.path.join(entry.path, "cmdline"), "rb") as fh:
+                        raw = fh.read(512).lower()
+                    if b"pathofexile" in raw:
+                        running = True
+                        break
+                except OSError:
+                    continue
+        except OSError:
+            running = False
+    _POE2_RUNNING_CACHE = (now, running)
+    return running
 
 
 def _clamp_box(box, width, height):

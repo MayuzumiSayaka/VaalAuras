@@ -1761,6 +1761,11 @@ class SettingsControls:
         self._check(parent, "Dim overlay out of combat", "combat_fade.enabled", nested=True)
         self._slider(parent, "Out-of-combat alpha", "combat_fade.idle_alpha", *COMBAT_FADE_ALPHA_RANGE, 1, "%")
         self._slider(parent, "Combat linger", "combat_fade.linger_seconds", *COMBAT_FADE_LINGER_RANGE, 0.5, " s")
+        self._section_label(parent, "Desktop & Startup")
+        self._check(parent, "Minimize to system tray", "minimize_to_tray")
+        self._check(parent, "Auto-start tracking when PoE2 launches", "auto_start_on_poe2")
+        self._button(parent, "Run Setup Wizard", lambda: self._choose_resource_layout(manual=True),
+                     compact=True).pack(anchor="w", pady=(4, 2))
         self._section_label(parent, "Detection")
         row = self._field(parent, "Monitor")
         self.monitor_combo = ttk.Combobox(row, state="readonly", width=16, style="Vaal.TCombobox")
@@ -4065,9 +4070,13 @@ class SettingsControls:
                     self._skill_switch_signature = frozenset()
                     self._dismissed_skill_switches = set()
                 self._schedule_save()
-            elif key in ("preview_snap", "auto_switch_layout"):
+            elif key in ("preview_snap", "auto_switch_layout", "minimize_to_tray", "auto_start_on_poe2"):
                 if key == "auto_switch_layout" and not v:
                     self._auto_switched_layout_sig = None
+                elif key == "minimize_to_tray":
+                    self._sync_tray_icon()
+                elif key == "auto_start_on_poe2" and v:
+                    self._manual_stop_while_poe2 = False
                 self._schedule_save()
             elif (key in ("show_text", "show_charms", "charms.empty_glow", "show_flasks", "flasks.show_text",
                           "flasks.low_glow", "show_divinity_wings", "combat_fade.enabled",

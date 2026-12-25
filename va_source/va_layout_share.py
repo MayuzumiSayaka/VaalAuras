@@ -32,6 +32,7 @@ _OPTIONAL_KEYS = frozenset((
     "overlay_alpha", "hotkeys", "last_manual_update_check",
     "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
     "resource_globe_single", "resource_globe_top", "show_skill_change_alerts", "auto_switch_layout",
+    "minimize_to_tray", "auto_start_on_poe2",
     *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS,
 ))
 
@@ -171,6 +172,8 @@ def select_layout_settings(current, incoming, sections):
             incoming["death_recap"] = deepcopy(current["death_recap"])
         if "combat_fade" in current:
             incoming["combat_fade"] = deepcopy(current["combat_fade"])
+        incoming["minimize_to_tray"] = bool(current.get("minimize_to_tray", False))
+        incoming["auto_start_on_poe2"] = bool(current.get("auto_start_on_poe2", False))
         return incoming
 
     settings = deepcopy(current)

@@ -25,6 +25,7 @@ from va_capture_backend import (
     get_foreground_window,
     is_app_or_poe2_in_foreground,
     is_poe2_in_foreground,
+    is_poe2_running,
     set_foreground_window,
 )
 from va_config import (
@@ -156,7 +157,9 @@ from va_preview import LayoutPreview
 from va_resources import SpatialAnchorMemory, Stat
 from va_skills import _SkillCatalog, _skill_name_key
 from va_sound_alerts import DEFAULT_ALERT_VOLUME, SoundAlertState, SoundPlayer, normalize_sound_alerts
-from va_theme import build_ornament_rail, build_panel_sheen, render_modern_canvas_backdrop
+from va_onboarding import FirstRunSetupDialog
+from va_theme import build_panel_sheen, render_modern_canvas_backdrop
+from va_tray import SystemTrayIcon, tray_supported
 from va_updater import (
     UPDATE_CHECK_INTERVAL_SECONDS,
     check_for_update,
@@ -391,6 +394,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._update_countdown_job = None
         self._update_prompt = None
         self._update_check_inflight = False
+        self._tray_icon = None
+        self._poe2_launch_job = None
+        self._manual_stop_while_poe2 = False
+        self._onboarding_dialog = None
 
         self._style()
         self._build_ui()
@@ -400,12 +407,15 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._hotkeys = None
         self._start_hotkeys(self.settings["hotkeys"])
         root.bind("<Destroy>", self._close_hotkeys, add="+")
+        root.bind("<Unmap>", self._on_root_unmap, add="+")
         if getattr(self, "_settings_migrated", False):
             self._save_settings()
         self.root.after(50, self._tick)
         self.root.after(40, self._poll_layout_shortcut)
         self.root.after(500, self._refresh_monitors)
         if not any(arg == "--smoke-test" or arg.startswith("--smoke-test=") for arg in sys.argv[1:]):
+            self._sync_tray_icon()
+            self._poe2_launch_job = self.root.after(2000, self._poll_poe2_launch)
             if self._first_launch:
                 root.after_idle(self._choose_resource_layout)
             else:
@@ -777,7 +787,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     elif key == "combat_fade" and isinstance(value, dict):
                         settings[key] = clean_combat_fade(value)
                     elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
-                                 "preview_snap", "show_skill_change_alerts", "auto_switch_layout"):
+                                 "preview_snap", "show_skill_change_alerts", "auto_switch_layout",
+                                 "minimize_to_tray", "auto_start_on_poe2"):
                         if isinstance(value, bool):
                             settings[key] = value
                     elif key in (*RESOURCE_CONDITIONAL_COLOR_KEYS, *RESOURCE_BORDER_GLOW_KEYS):
@@ -1286,83 +1297,133 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._apply_overlay_geometry()
         self._schedule_save()
 
-    def _choose_resource_layout(self):
-        theme = self._app_theme()
-        win = tk.Toplevel(self.root, bg=theme.panel)
-        win.withdraw()
-        win.transient(self.root)
-        win.title("Resource display")
-        win.resizable(False, False)
-        if icons := getattr(self, "_window_icons", None):
-            win.iconphoto(False, *icons)
-        build_ornament_rail(win, theme).pack(fill="x")
-        body = tk.Frame(win, bg=theme.panel, padx=24, pady=20)
-        body.pack(fill="both", expand=True)
-        tk.Label(body, text="Choose your resource display", bg=theme.panel, fg=theme.text,
-                 font=(theme.title_font, 23, "bold")).pack()
-        self._label(body, "Pick how Life, Mana, and other resources appear on your overlay.",
-                    theme.muted).pack(pady=(4, 20))
-        cards = tk.Frame(body, bg=theme.panel)
-        cards.pack(fill="x")
-        for column in range(2):
-            cards.columnconfigure(column, weight=1, uniform="resource_layout")
+    def _choose_resource_layout(self, *, manual=False):
+        existing = getattr(self, "_onboarding_dialog", None)
+        if existing is not None:
+            try:
+                if existing.win.winfo_exists():
+                    existing.win.lift()
+                    return existing
+            except tk.TclError:
+                pass
+        self._onboarding_dialog = FirstRunSetupDialog(self, manual=manual)
+        return self._onboarding_dialog
 
-        previews = []
-        animation_job = None
+    def _tray_state(self):
+        tracking = bool(self.stop_event is not None and not self.stop_event.is_set() and not self._calibration_only)
+        presets = self.settings.get("layout_presets", {})
+        layouts = [(slot, layout_slot_label(slot, presets[slot])) for slot in LAYOUT_SLOTS if slot in presets]
+        return {"tracking": tracking, "layouts": layouts}
 
-        def finish(layout=None):
-            if animation_job is not None:
-                win.after_cancel(animation_job)
-            win.destroy()
-            if layout is not None:
-                self._apply_saved_layout(layout)
-            self._save_settings()
-            self._update_check_job = self.root.after(3500, lambda: self._check_for_updates_async(manual=False))
+    def _update_tray_tooltip(self):
+        tray = getattr(self, "_tray_icon", None)
+        if tray is None or not tray.active:
+            return
+        tracking = bool(self.stop_event is not None and not self.stop_event.is_set() and not self._calibration_only)
+        tray.set_tooltip("VaalAuras — Tracking" if tracking else "VaalAuras — Stopped")
 
-        for column, (mode, title, description) in enumerate((
-            ("Globe", "Globes", "Group your resources into two globes."),
-            ("Bars", "Bars", "Show each resource in its own bar."),
-        )):
-            layout = default_layout(mode)
-            card = tk.Frame(cards, bg=theme.panel_2, highlightthickness=1, highlightbackground=theme.panel_border)
-            card.grid(row=0, column=column, padx=(0, 7) if column == 0 else (7, 0), sticky="nsew")
-            sheen = build_panel_sheen(card, theme)
-            sheen.configure(width=1)
-            sheen.pack(fill="x")
-            preview = tk.Canvas(card, width=296, height=150, bg=theme.ink, highlightthickness=0, takefocus=False)
-            preview.pack(padx=10, pady=(10, 0))
-            previews.append((preview, self._resource_layout_preview(preview, layout, theme)))
-            details = tk.Frame(card, bg=theme.panel_2, padx=20, pady=14)
-            details.pack(fill="both", expand=True)
-            tk.Label(details, text=title, bg=theme.panel_2, fg=theme.text,
-                     font=(theme.title_font, 17, "bold")).pack()
-            self._label(details, description, theme.muted, 9).pack(pady=(3, 14))
-            button = self._button(details, f"Use {title.lower()}", lambda choice=layout: finish(choice))
-            button.pack(fill="x")
-            button.bind("<Return>", lambda _, target=button: target.invoke())
+    def _sync_tray_icon(self):
+        enabled = bool(self.settings.get("minimize_to_tray", False))
+        tray = getattr(self, "_tray_icon", None)
+        if not enabled or not tray_supported():
+            self._stop_tray()
+            return
+        if tray is None:
+            def _dispatch(fn):
+                try:
+                    self.root.after(0, fn)
+                except tk.TclError:
+                    pass
 
-        self._label(body, "You can switch later from Layouts in Edit Mode.", theme.muted, 9).pack(pady=(16, 0))
-        win.protocol("WM_DELETE_WINDOW", finish)
-        win.bind("<Escape>", lambda _: finish())
-        win.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_reqwidth()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_reqheight()) // 2
-        win.geometry(f"{x:+d}{y:+d}")
-        win.deiconify()
-        win.update_idletasks()
-        self._style_windows_title_bar(win)
-        win.lift()
-        win.grab_set()
-        win.focus_set()
+            tray = self._tray_icon = SystemTrayIcon(
+                on_open=self._restore_from_tray,
+                on_toggle_tracking=lambda: self._toggle_overlay(notify=True),
+                on_switch_layout=self._tray_switch_layout,
+                on_exit=self._request_close,
+                get_state=self._tray_state,
+                dispatch=_dispatch,
+            )
+        if not tray.active:
+            tray.start()
+        self._update_tray_tooltip()
 
-        def animate():
-            nonlocal animation_job
-            now = time.monotonic()
-            for preview, views in previews:
-                _animate_resource_textures(preview, views, now)
-            animation_job = win.after(round(1000 / EFFECT_GLOW_FPS), animate)
+    def _stop_tray(self):
+        tray = getattr(self, "_tray_icon", None)
+        self._tray_icon = None
+        if tray is not None:
+            tray.stop()
 
-        animate()
+    def _restore_from_tray(self):
+        try:
+            self.root.deiconify()
+            self.root.state("normal")
+            self.root.lift()
+            self.root.focus_force()
+            activate_main_window(self.root)
+        except tk.TclError:
+            pass
+
+    def _hide_to_tray_if_iconic(self):
+        if not self.settings.get("minimize_to_tray", False):
+            return
+        tray = getattr(self, "_tray_icon", None)
+        if tray is None or not tray.active:
+            return
+        try:
+            if self.root.state() == "iconic":
+                self.root.withdraw()
+        except tk.TclError:
+            pass
+
+    def _on_root_unmap(self, event):
+        if event.widget is not self.root or not self.settings.get("minimize_to_tray", False):
+            return
+        tray = getattr(self, "_tray_icon", None)
+        if tray is None or not tray.active:
+            return
+        try:
+            if self.root.state() == "iconic":
+                self.root.after(10, self._hide_to_tray_if_iconic)
+        except tk.TclError:
+            pass
+
+    def _tray_switch_layout(self, slot):
+        layout = self.settings.get("layout_presets", {}).get(slot)
+        if layout is None:
+            return
+        self._apply_saved_layout(layout)
+        label = layout_slot_label(slot, layout)
+        if getattr(self, "detection_note", None) is not None:
+            self.detection_note.config(text=f"Switched layout: {label}.")
+        self._show_hotkey_notice(f"Layout: {label}")
+
+    def _check_poe2_auto_start(self, *, running=None):
+        if not self.settings.get("auto_start_on_poe2", False):
+            return False
+        poe_running = is_poe2_running() if running is None else bool(running)
+        if not poe_running:
+            self._manual_stop_while_poe2 = False
+            return False
+        tracking = bool(self.stop_event is not None and not self.stop_event.is_set())
+        if (tracking or self._manual_stop_while_poe2
+                or getattr(self, "layout_editor", None) is not None
+                or getattr(self, "overlay_test_mode", False)):
+            return False
+        self.start()
+        if getattr(self, "detection_note", None) is not None:
+            self.detection_note.config(text="Path of Exile 2 detected — tracking started.")
+        return True
+
+    def _poll_poe2_launch(self):
+        self._poe2_launch_job = None
+        try:
+            self._check_poe2_auto_start()
+        except Exception:
+            pass
+        try:
+            self._poe2_launch_job = self.root.after(2000, self._poll_poe2_launch)
+        except tk.TclError:
+            pass
 
     def _resource_layout_preview(self, canvas, layout, theme):
         settings = copy.deepcopy(self.settings)
@@ -1491,7 +1552,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _open_layout_export(self, menu, source):
         try:
             settings = self._layout_share_settings(source)
-            for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "death_recap", "combat_fade", "hotkeys",
+            for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "death_recap",
+                              "combat_fade", "minimize_to_tray", "auto_start_on_poe2", "hotkeys",
                               "last_manual_update_check"):
                 settings.pop(local_key, None)
             copy_local_layout_sounds(settings, {})
@@ -2678,8 +2740,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         # grab cannot leave an unresponsive topmost popup floating over the game.
         self._clear_skill_switch()
         try:
-            if self.root.state() == "iconic":
-                self.root.deiconify()
+            if self.root.state() in ("iconic", "withdrawn"):
+                self._restore_from_tray()
         except tk.TclError:
             pass
         theme = self._app_theme()
@@ -2786,7 +2848,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 detection_system=self.settings.get("detection_system"),
                 gpu_device=self.settings.get("gpu_device"),
             )
+        self._manual_stop_while_poe2 = False
         self._sync_overlay_button()
+        self._update_tray_tooltip()
         self.worker = threading.Thread(target=self._worker_loop, args=(self.stop_event,),
                                        kwargs={"calibration_only": calibration_only}, daemon=True)
         self.worker.start()
@@ -2849,7 +2913,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._perf_overlay.set_visible(False)
         if getattr(self, "perf_monitor", None) is not None:
             self.perf_monitor.record_event("session", "Overlay stopped.")
+        if self.settings.get("auto_start_on_poe2", False) and is_poe2_running():
+            self._manual_stop_while_poe2 = True
         self._sync_overlay_button()
+        self._update_tray_tooltip()
         self.detection_note.config(text="Overlay stopped.")
         self._deferred_gc = None
         self._run_main_thread_gc(cuda_empty_cache=True, trim=True)
@@ -3283,6 +3350,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _close(self):
         self._sound_player.stop()
         self._stop_hotkeys()
+        self._stop_tray()
         self._dismiss_hotkey_notice()
         if self.stop_event: self.stop_event.set()
         if self.worker is not None and self.worker.is_alive():
@@ -3291,7 +3359,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if self.save_job:
             try: self.root.after_cancel(self.save_job)
             except tk.TclError: pass
-        for job_field in ("_update_check_job", "_update_countdown_job"):
+        for job_field in ("_update_check_job", "_update_countdown_job", "_poe2_launch_job"):
             if (job := getattr(self, job_field, None)) is not None:
                 try: self.root.after_cancel(job)
                 except tk.TclError: pass

@@ -1,0 +1,529 @@
+"""Compact 3-step First-Run Setup Check wizard and build starter presets."""
+
+import time
+import tkinter as tk
+from tkinter import ttk
+
+from va_config import (
+    APP_THEMES,
+    CUSTOM_EFFECT_BARS,
+    _read_buff_categories,
+    app_theme_name,
+    available_custom_effect_bar,
+    new_effect_bar,
+)
+from va_debuff_rules import build_starter_pack_rules, normalize_debuff_rules
+from va_effect_glow import EFFECT_GLOW_FPS
+from va_layout_presets import apply_layout, default_layout
+from va_overlay import _animate_resource_textures
+from va_theme import build_ornament_rail, build_panel_sheen
+
+
+BUILD_STARTERS = (
+    (
+        "life",
+        "Life / Hybrid",
+        "Life, Mana & ES bars, Low-Life glow, low flask & empty charm alerts, and lethal DoT/ailment highlights.",
+    ),
+    (
+        "ci_es",
+        "CI / Energy Shield",
+        "Hides 1/1 Life, puts Energy Shield front and center, enables Low-ES glow, and highlights dangerous ailments.",
+    ),
+    (
+        "minion",
+        "Minion / Spirit",
+        "Shows Spirit alongside Life/ES/Mana, plus a progress-bar tracker for Offerings, Banners, and uptime buffs.",
+    ),
+    (
+        "warcry",
+        "Warcry / Rage",
+        "Shows Life, Mana, Rage & Valour with full-Rage/Valour highlights and a Charges & Infusions buff bar.",
+    ),
+)
+
+_STARTER_KEYS = frozenset(item[0] for item in BUILD_STARTERS)
+
+
+def _target_starter_bar(settings, kind):
+    for group in CUSTOM_EFFECT_BARS:
+        if settings[group].get("kind") == kind and not settings[group].get("rules"):
+            return group
+    free = available_custom_effect_bar(settings, kind)
+    if free is not None:
+        settings[free] = new_effect_bar(kind)
+        return free
+    return kind
+
+
+def apply_build_starter(settings, starter_key: str, *, available_debuffs=None, available_buffs=None) -> str:
+    """Apply a curated build starter preset onto `settings` without clobbering Bars/Globes choice."""
+    if starter_key not in _STARTER_KEYS:
+        raise ValueError(f"Unknown build starter: {starter_key}")
+    vis = settings["bar_visibility"]
+    globe_mode = settings.get("resource_display") == "Globe"
+
+    if starter_key == "life":
+        vis.update(life=True, mana=True, shield=True, ward=False, spirit=False,
+                   rage=False, valour=False, darkness=False, **{"corrupted blood": False})
+        settings["low_life_color"] = True
+        settings["low_life_glow"] = True
+        settings["low_shield_glow"] = False
+        settings["low_shield_color"] = False
+        settings["flasks"]["low_glow"] = True
+        settings["charms"]["empty_glow"] = True
+        if globe_mode:
+            settings["resource_globe_single"] = {}
+        dest = _target_starter_bar(settings, "debuffs")
+        pack = build_starter_pack_rules("debuffs", "Lethal DoTs & Ailments", available_names=available_debuffs)
+        settings[dest]["rules"] = normalize_debuff_rules({**settings[dest]["rules"], **pack})
+        settings[dest]["enabled"] = True
+
+    elif starter_key == "ci_es":
+        vis.update(life=False, mana=True, shield=True, ward=False, spirit=False,
+                   rage=False, valour=False, darkness=False, **{"corrupted blood": False})
+        settings["low_life_color"] = False
+        settings["low_life_glow"] = False
+        settings["low_shield_color"] = True
+        settings["low_shield_glow"] = True
+        settings["flasks"]["low_glow"] = True
+        settings["charms"]["empty_glow"] = True
+        if globe_mode:
+            settings["resource_globe_single"] = {"life": "shield"}
+        dest = _target_starter_bar(settings, "debuffs")
+        pack = build_starter_pack_rules("debuffs", "Lethal DoTs & Ailments", available_names=available_debuffs)
+        settings[dest]["rules"] = normalize_debuff_rules({**settings[dest]["rules"], **pack})
+        settings[dest]["enabled"] = True
+
+    elif starter_key == "minion":
+        vis.update(life=True, mana=True, shield=True, spirit=True, ward=False,
+                   rage=False, valour=False, darkness=False, **{"corrupted blood": False})
+        settings["low_life_color"] = True
+        settings["low_life_glow"] = True
+        settings["low_shield_glow"] = True
+        settings["charms"]["empty_glow"] = True
+        if globe_mode:
+            settings["resource_globe_single"] = {}
+        dest = _target_starter_bar(settings, "buffs")
+        pack = build_starter_pack_rules(
+            "buffs", "Combat Uptime (Offerings, Banners, Surge)",
+            available_names=available_buffs, buff_categories=_read_buff_categories(),
+        )
+        settings[dest]["rules"] = normalize_debuff_rules({**settings[dest]["rules"], **pack})
+        if dest in CUSTOM_EFFECT_BARS:
+            settings[dest]["display_mode"] = "Bars"
+            settings[dest]["icons_per_row"] = 1
+        settings[dest]["enabled"] = True
+
+    elif starter_key == "warcry":
+        vis.update(life=True, mana=True, rage=True, valour=True, shield=False, ward=False,
+                   spirit=False, darkness=False, **{"corrupted blood": False})
+        settings["low_life_color"] = True
+        settings["low_life_glow"] = True
+        settings["rage_full_color"] = True
+        settings["rage_full_glow"] = True
+        settings["valour_full_color"] = True
+        settings["valour_full_glow"] = True
+        settings["flasks"]["low_glow"] = True
+        settings["charms"]["empty_glow"] = True
+        if globe_mode:
+            settings["resource_globe_single"] = {}
+        dest = _target_starter_bar(settings, "buffs")
+        pack = build_starter_pack_rules(
+            "buffs", "Charges & Infusions",
+            available_names=available_buffs, buff_categories=_read_buff_categories(),
+        )
+        settings[dest]["rules"] = normalize_debuff_rules({**settings[dest]["rules"], **pack})
+        settings[dest]["enabled"] = True
+
+    return starter_key
+
+
+def onboarding_readiness(app) -> dict:
+    """Return live readiness checkmarks for Resources, Skills, Buffs, and Flasks."""
+    tracking = bool(app.stop_event is not None and not app.stop_event.is_set() and not getattr(app, "_calibration_only", False))
+    stats = getattr(app, "stats", {}) or {}
+    live_res = [
+        f"{name.title()} {int(stat.cur)}/{int(stat.max)}"
+        for name, stat in stats.items()
+        if stat.cur is not None and stat.max is not None and stat.last_good > 0
+    ]
+    res_ok = bool(live_res)
+    res_detail = (", ".join(live_res[:3]) if res_ok else
+                  ("Waiting for Path of Exile 2 HUD…" if tracking else "Start tracking to verify"))
+
+    named_skills = [
+        s.get("name", "").strip()
+        for s in app.settings.get("skills", {}).get("slots", ())
+        if s.get("enabled", True) and s.get("name", "").strip()
+    ]
+    skill_regions = bool(getattr(app, "regions", {}).get("skills"))
+    skills_ok = bool(named_skills) or skill_regions
+    skills_detail = (
+        f"{len(named_skills)} skill{'s' if len(named_skills) != 1 else ''} identified" if named_skills else
+        ("Skill bar located" if skill_regions else
+         ("Waiting for skill bar…" if tracking else "Start tracking to verify"))
+    )
+
+    trackers = getattr(app, "_effect_trackers", {}) or {}
+    buff_now = trackers["buffs"].current() if "buffs" in trackers else ()
+    debuff_now = trackers["debuffs"].current() if "debuffs" in trackers else ()
+    effect_count = len(buff_now) + len(debuff_now)
+    buffs_ok = effect_count > 0
+    buffs_detail = (
+        f"{len(buff_now)} buff(s), {len(debuff_now)} debuff(s) reading" if buffs_ok else
+        ("Listening — cast a buff or enter combat to confirm" if tracking else "Start tracking to verify")
+    )
+
+    flasks = getattr(app, "_flask_views", ()) or ()
+    flasks_ok = len(flasks) > 0
+    flasks_detail = (
+        f"{len(flasks)} flask{'s' if len(flasks) != 1 else ''} reading" if flasks_ok else
+        ("Waiting for flasks…" if tracking else "Start tracking to verify")
+    )
+
+    return {
+        "tracking": tracking,
+        "resources": (res_ok, res_detail),
+        "skills": (skills_ok, skills_detail),
+        "buffs": (buffs_ok, buffs_detail),
+        "flasks": (flasks_ok, flasks_detail),
+    }
+
+
+class FirstRunSetupDialog:
+    """Compact 3-step onboarding card: Display & Theme -> Build Starter -> Live Check."""
+
+    def __init__(self, app, *, manual: bool = False):
+        self.app = app
+        self.manual = manual
+        self.step = 1
+        self.display_mode = tk.StringVar(value=app.settings.get("resource_display", "Bars"))
+        self.theme_choice = tk.StringVar(value=app_theme_name(app.settings))
+        self.starter_choice = tk.StringVar(value="life")
+        self._previews = []
+        self._anim_job = None
+        self._poll_job = None
+        self._check_rows = {}
+        self._step1_cards = {}
+        self._step2_cards = {}
+        self._applied_setup = False
+
+        theme = app._app_theme()
+        win = self.win = tk.Toplevel(app.root, bg=theme.panel)
+        win.withdraw()
+        win.transient(app.root)
+        win.title("VaalAuras Setup")
+        win.resizable(False, False)
+        if icons := getattr(app, "_window_icons", None):
+            win.iconphoto(False, *icons)
+
+        build_ornament_rail(win, theme).pack(fill="x")
+        self._header = tk.Frame(win, bg=theme.panel, padx=22, pady=14)
+        self._header.pack(fill="x")
+        self._step_badge = tk.Label(self._header, text="", bg=theme.panel, fg=theme.accent,
+                                    font=("Segoe UI", 9, "bold"))
+        self._step_badge.pack(anchor="w")
+        self._title_lbl = tk.Label(self._header, text="", bg=theme.panel, fg=theme.text,
+                                   font=(theme.title_font, 19, "bold"))
+        self._title_lbl.pack(anchor="w", pady=(2, 0))
+        self._sub_lbl = app._label(self._header, "", theme.muted, 9, wraplength=600, justify="left")
+        self._sub_lbl.pack(anchor="w", pady=(2, 0))
+
+        self._content = tk.Frame(win, bg=theme.panel, padx=22, pady=4)
+        self._content.pack(fill="both", expand=True)
+
+        self._footer = tk.Frame(win, bg=theme.panel, padx=22, pady=14)
+        self._footer.pack(fill="x")
+
+        win.protocol("WM_DELETE_WINDOW", self.finish)
+        win.bind("<Escape>", lambda _e: self.finish())
+        self._render_step()
+
+        win.update_idletasks()
+        x = app.root.winfo_rootx() + max(0, (app.root.winfo_width() - win.winfo_reqwidth()) // 2)
+        y = app.root.winfo_rooty() + max(0, (app.root.winfo_height() - win.winfo_reqheight()) // 2)
+        win.geometry(f"{x:+d}{y:+d}")
+        win.deiconify()
+        win.update_idletasks()
+        app._style_windows_title_bar(win)
+        win.lift()
+        win.grab_set()
+        win.focus_set()
+
+    def _cancel_jobs(self):
+        for attr in ("_anim_job", "_poll_job"):
+            job = getattr(self, attr, None)
+            if job is not None:
+                try:
+                    self.win.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+
+    def _clear(self):
+        self._cancel_jobs()
+        self._previews.clear()
+        self._check_rows.clear()
+        for frame in (self._content, self._footer):
+            for child in frame.winfo_children():
+                child.destroy()
+
+    def _render_step(self):
+        self._clear()
+        if self.step == 1:
+            self._build_step1()
+        elif self.step == 2:
+            self._build_step2()
+        else:
+            self._build_step3()
+        self.win.update_idletasks()
+
+    def _build_step1(self):
+        app = self.app
+        theme = app._app_theme()
+        self._step_badge.configure(text="STEP 1 OF 3  ·  DISPLAY & THEME")
+        self._title_lbl.configure(text="Choose your HUD style")
+        self._sub_lbl.configure(text="Pick Bars or Globes and a visual theme. You can customize everything later.")
+
+        cards = tk.Frame(self._content, bg=theme.panel)
+        cards.pack(fill="x")
+        for col in range(2):
+            cards.columnconfigure(col, weight=1, uniform="setup_display")
+
+        self._step1_cards = {}
+        for col, (mode, title, desc) in enumerate((
+            ("Globe", "Globes", "Group your resources into classic PoE globes."),
+            ("Bars", "Bars", "Show each resource in its own horizontal bar."),
+        )):
+            layout = default_layout(mode)
+            card = tk.Frame(cards, bg=theme.panel_2, highlightthickness=2,
+                            highlightbackground=theme.panel_border, cursor="hand2")
+            card.grid(row=0, column=col, padx=(0, 7) if col == 0 else (7, 0), sticky="nsew")
+            self._step1_cards[mode] = card
+            sheen = build_panel_sheen(card, theme)
+            sheen.configure(width=1)
+            sheen.pack(fill="x")
+            preview = tk.Canvas(card, width=278, height=136, bg=theme.ink, highlightthickness=0, takefocus=False)
+            preview.pack(padx=10, pady=(10, 0))
+            self._previews.append((preview, app._resource_layout_preview(preview, layout, theme)))
+            details = tk.Frame(card, bg=theme.panel_2, padx=16, pady=10)
+            details.pack(fill="both", expand=True)
+            lbl = tk.Label(details, text=title, bg=theme.panel_2, fg=theme.text,
+                           font=(theme.title_font, 15, "bold"))
+            lbl.pack(anchor="w")
+            sub = app._label(details, desc, theme.muted, 9, wraplength=240, justify="left")
+            sub.pack(anchor="w", pady=(2, 0))
+            for widget in (card, preview, details, lbl, sub):
+                widget.bind("<Button-1>", lambda _e, m=mode: self._select_display(m))
+
+        self._sync_step1_borders()
+
+        theme_row = tk.Frame(self._content, bg=theme.panel)
+        theme_row.pack(fill="x", pady=(14, 0))
+        app._label(theme_row, "Overlay & App Theme", theme.text, 9, True).pack(side="left")
+        combo = ttk.Combobox(
+            theme_row, textvariable=self.theme_choice, values=APP_THEMES, state="readonly",
+            width=16, style="Vaal.TCombobox",
+        )
+        combo.pack(side="right")
+
+        app._button(self._footer, "Skip", self.finish, compact=True).pack(side="left")
+        app._button(self._footer, "Next: Build Starter  ›", self._goto_step2, primary=True, compact=True).pack(side="right")
+        self._animate_step1()
+
+    def _select_display(self, mode):
+        self.display_mode.set(mode)
+        self._sync_step1_borders()
+
+    def _sync_step1_borders(self):
+        theme = self.app._app_theme()
+        chosen = self.display_mode.get()
+        for mode, card in self._step1_cards.items():
+            card.configure(highlightbackground=theme.accent_hi if mode == chosen else theme.panel_border)
+
+    def _animate_step1(self):
+        now = time.monotonic()
+        for preview, views in self._previews:
+            _animate_resource_textures(preview, views, now)
+        self._anim_job = self.win.after(round(1000 / EFFECT_GLOW_FPS), self._animate_step1)
+
+    def _goto_step2(self):
+        self.step = 2
+        self._render_step()
+
+    def _build_step2(self):
+        app = self.app
+        theme = app._app_theme()
+        self._step_badge.configure(text="STEP 2 OF 3  ·  BUILD STARTER")
+        self._title_lbl.configure(text="Pick a build starter")
+        self._sub_lbl.configure(text="Configures sensible resource bars, alerts, and starter buff/debuff tracking for your build.")
+
+        grid = tk.Frame(self._content, bg=theme.panel)
+        grid.pack(fill="x", pady=(4, 0))
+        for col in range(2):
+            grid.columnconfigure(col, weight=1, uniform="starter_cards")
+
+        self._step2_cards = {}
+        for idx, (key, title, desc) in enumerate(BUILD_STARTERS):
+            row, col = divmod(idx, 2)
+            card = tk.Frame(grid, bg=theme.panel_2, padx=14, pady=12,
+                            highlightthickness=2, highlightbackground=theme.panel_border, cursor="hand2")
+            card.grid(row=row, column=col, padx=(0, 6) if col == 0 else (6, 0),
+                      pady=(0, 8) if row == 0 else (0, 0), sticky="nsew")
+            self._step2_cards[key] = card
+            lbl = tk.Label(card, text=title, bg=theme.panel_2, fg=theme.text,
+                           font=(theme.title_font, 13, "bold"))
+            lbl.pack(anchor="w")
+            sub = app._label(card, desc, theme.muted, 9, wraplength=260, justify="left")
+            sub.pack(anchor="w", pady=(4, 0))
+            for widget in (card, lbl, sub):
+                widget.bind("<Button-1>", lambda _e, k=key: self._select_starter(k))
+
+        self._sync_step2_borders()
+
+        app._button(self._footer, "‹  Back", self._goto_step1, compact=True).pack(side="left")
+        app._button(self._footer, "Apply & Check Live  ›", self._apply_and_goto_step3,
+                    primary=True, compact=True).pack(side="right")
+        app._button(self._footer, "Skip starter", self._apply_display_only_and_step3,
+                    compact=True).pack(side="right", padx=(0, 6))
+
+    def _select_starter(self, key):
+        self.starter_choice.set(key)
+        self._sync_step2_borders()
+
+    def _sync_step2_borders(self):
+        theme = self.app._app_theme()
+        chosen = self.starter_choice.get()
+        for key, card in self._step2_cards.items():
+            card.configure(highlightbackground=theme.accent_hi if key == chosen else theme.panel_border)
+
+    def _goto_step1(self):
+        self.step = 1
+        self._render_step()
+
+    def _apply_step1_and_starter(self, *, with_starter: bool):
+        app = self.app
+        mode = self.display_mode.get()
+        chosen_theme = self.theme_choice.get()
+        layout = default_layout(mode)
+        app._apply_saved_layout(layout)
+        if with_starter:
+            avail_debuffs = set(getattr(app, "_effect_catalog_icons", {}).get("debuffs", ())) or None
+            avail_buffs = set(getattr(app, "_effect_catalog_icons", {}).get("buffs", ())) or None
+            apply_build_starter(
+                app.settings, self.starter_choice.get(),
+                available_debuffs=avail_debuffs, available_buffs=avail_buffs,
+            )
+        rebuilt = False
+        if chosen_theme in APP_THEMES:
+            app.settings["overlay_graphics"] = chosen_theme
+            app.settings["overlay_themes"].clear()
+            if chosen_theme != app.settings.get("app_theme"):
+                app.settings["app_theme"] = chosen_theme
+                app._apply_app_theme()
+                rebuilt = True
+        if with_starter and not rebuilt and getattr(app, "_settings_panel", None) is not None and app._settings_panel.winfo_exists():
+            app._rebuild_layout_controls()
+        app._appearance_changed()
+        app._save_settings()
+        self._applied_setup = True
+        theme = app._app_theme()
+        self.win.configure(bg=theme.panel)
+        for frame in (self._header, self._content, self._footer):
+            frame.configure(bg=theme.panel)
+        self._step_badge.configure(bg=theme.panel, fg=theme.accent)
+        self._title_lbl.configure(bg=theme.panel, fg=theme.text)
+        self._sub_lbl.configure(bg=theme.panel, fg=theme.muted)
+        try:
+            self.win.grab_release()
+        except tk.TclError:
+            pass
+        self.win.lift()
+
+    def _apply_and_goto_step3(self):
+        self._apply_step1_and_starter(with_starter=True)
+        self.step = 3
+        self._render_step()
+
+    def _apply_display_only_and_step3(self):
+        self._apply_step1_and_starter(with_starter=False)
+        self.step = 3
+        self._render_step()
+
+    def _build_step3(self):
+        app = self.app
+        theme = app._app_theme()
+        self._step_badge.configure(text="STEP 3 OF 3  ·  LIVE SETUP CHECK")
+        self._title_lbl.configure(text="Verify live tracking")
+        self._sub_lbl.configure(
+            text="Start tracking and switch to Path of Exile 2 — checkmarks turn green automatically as each HUD group reads cleanly."
+        )
+
+        card = tk.Frame(self._content, bg=theme.panel_2, padx=16, pady=12,
+                        highlightthickness=1, highlightbackground=theme.panel_border)
+        card.pack(fill="x", pady=(4, 0))
+
+        self._check_rows = {}
+        for key, label in (
+            ("resources", "Resources (Life / ES / Mana)"),
+            ("skills", "Skill Bar"),
+            ("buffs", "Buffs & Debuffs"),
+            ("flasks", "Flasks"),
+        ):
+            row = tk.Frame(card, bg=theme.panel_2)
+            row.pack(fill="x", pady=5)
+            mark = tk.Label(row, text="○", bg=theme.panel_2, fg=theme.muted,
+                            font=("Segoe UI", 12, "bold"), width=2)
+            mark.pack(side="left")
+            tk.Label(row, text=label, bg=theme.panel_2, fg=theme.text,
+                     font=("Segoe UI", 10, "bold"), width=24, anchor="w").pack(side="left")
+            detail = tk.Label(row, text="", bg=theme.panel_2, fg=theme.muted,
+                              font=("Segoe UI", 9), anchor="w")
+            detail.pack(side="left", fill="x", expand=True)
+            self._check_rows[key] = (mark, detail)
+
+        self._start_btn = app._button(self._footer, "Start Tracking", self._start_tracking, compact=True)
+        app._button(self._footer, "‹  Back", self._goto_step2, compact=True).pack(side="left")
+        self._start_btn.pack(side="left", padx=(8, 0))
+        app._button(self._footer, "Finish", self.finish, primary=True, compact=True).pack(side="right")
+
+        self._poll_step3()
+
+    def _start_tracking(self):
+        self.app.start()
+        self._poll_step3()
+
+    def _poll_step3(self):
+        if self._poll_job is not None:
+            try:
+                self.win.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        if not self.win.winfo_exists():
+            return
+        theme = self.app._app_theme()
+        status = onboarding_readiness(self.app)
+        for key, (mark, detail) in self._check_rows.items():
+            ok, text = status[key]
+            mark.configure(text="✓" if ok else "○", fg="#5ee08a" if ok else theme.muted)
+            detail.configure(text=text, fg=theme.text if ok else theme.muted)
+        if status["tracking"]:
+            self._start_btn.configure(text="Tracking active", state="disabled")
+        else:
+            self._start_btn.configure(text="Start Tracking", state="normal")
+        self._poll_job = self.win.after(400, self._poll_step3)
+
+    def finish(self):
+        self._cancel_jobs()
+        try:
+            if self.win.winfo_exists():
+                self.win.destroy()
+        except tk.TclError:
+            pass
+        if not self.manual:
+            self.app._save_settings()
+            self.app._update_check_job = self.app.root.after(
+                3500, lambda: self.app._check_for_updates_async(manual=False),
+            )
