@@ -180,6 +180,7 @@ from va_capture_backend import is_poe2_in_foreground, make_click_through, scaled
 from va_config import APP_VERSION
 from va_incidents import IncidentLog
 from va_resources import SpatialAnchorMemory, Stat, detect_resource_rows
+from va_tray import SingleInstanceGuard
 
 _INCIDENT_LOG = None
 
@@ -352,23 +353,39 @@ def main():
             continue
         cleaned_argv.append(arg)
     sys.argv[:] = cleaned_argv
-    crash_log_path = _install_crash_handlers()
-    root = create_ui_root()
-    orig_tk_exc = root.report_callback_exception
+    instance_guard = SingleInstanceGuard()
+    if not instance_guard.acquire(wait_timeout=5.0 if wait_pid else 0.0):
+        instance_guard.notify_existing()
+        return
+    try:
+        crash_log_path = _install_crash_handlers()
+        root = create_ui_root()
+        orig_tk_exc = root.report_callback_exception
 
-    def _tk_exc(exc, val, tb):
-        _write_crash_traceback("Unhandled Tk callback exception:", exc, val, tb)
-        orig_tk_exc(exc, val, tb)
+        def _tk_exc(exc, val, tb):
+            _write_crash_traceback("Unhandled Tk callback exception:", exc, val, tb)
+            orig_tk_exc(exc, val, tb)
 
-    root.report_callback_exception = _tk_exc
-    root.withdraw()
-    app = VaalAurasApp(root)
-    app._crash_log_path = crash_log_path
-    app._incident_log = _INCIDENT_LOG
-    root.deiconify()
-    if install_backend:
-        root.after(150, lambda: app._start_pending_backend_install(install_backend, wait_pid))
-    root.mainloop()
+        root.report_callback_exception = _tk_exc
+        root.withdraw()
+        app = VaalAurasApp(root)
+        app._crash_log_path = crash_log_path
+        app._incident_log = _INCIDENT_LOG
+        app._instance_guard = instance_guard
+
+        def _wake_main_window():
+            try:
+                root.after(0, app._restore_from_tray)
+            except Exception:
+                pass
+
+        instance_guard.listen(_wake_main_window)
+        root.deiconify()
+        if install_backend:
+            root.after(150, lambda: app._start_pending_backend_install(install_backend, wait_pid))
+        root.mainloop()
+    finally:
+        instance_guard.release()
 
 
 if __name__ == "__main__":

@@ -1177,12 +1177,22 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if manual or skipped != release.version:
             self._prompt_update_available(release)
 
+    def _release_single_instance(self):
+        guard = getattr(self, "_instance_guard", None)
+        if guard is not None:
+            guard.release()
+
     def _restart_application(self, *, extra_args=()):
         self._save_settings()
         cmd = self._restart_command(extra_args=extra_args)
+        # Release the single-instance lock before spawning so the replacement process can acquire it immediately.
+        self._release_single_instance()
         try:
             subprocess.Popen(cmd, cwd=APP_DIR)
         except OSError as error:
+            guard = getattr(self, "_instance_guard", None)
+            if guard is not None and guard.acquire():
+                guard.listen(lambda: self.root.after(0, self._restore_from_tray))
             if hasattr(self, "detection_note"):
                 self.messages.put(("log", ("Couldn’t restart the app. Close it and open it again.",
                                           f"Could not restart automatically: {error}")))
@@ -1365,6 +1375,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 on_exit=self._request_close,
                 get_state=self._tray_state,
                 dispatch=_dispatch,
+                icon_asset=self._app_theme().logo_file,
             )
         if not tray.active:
             tray.start()
@@ -3559,6 +3570,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._sound_player.stop()
         self._stop_hotkeys()
         self._stop_tray()
+        self._release_single_instance()
         self._dismiss_hotkey_notice()
         if self.stop_event: self.stop_event.set()
         if self.worker is not None and self.worker.is_alive():
