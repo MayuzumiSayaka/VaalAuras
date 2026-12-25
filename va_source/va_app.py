@@ -2056,7 +2056,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 or not (self._in_safe_area is True or self._skill_bar_gray))
 
     def _hideout_button_wanted(self, poe_in_fg):
-        return (bool(poe_in_fg) and self.layout_editor is None and not self._game_screen_open
+        return (bool(poe_in_fg) and getattr(self, "layout_editor", None) is None
+                and not getattr(self, "_game_screen_open", False)
+                and not self._death_recap_open()
                 and self.status in ("running", "warning")
                 and hideout_button_area(getattr(self, "_area_name", None)))
 
@@ -3258,7 +3260,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             self._show_hotkey_notice(f"{label} ({chord})")
                         if perf_mon is not None:
                             perf_mon.record_event("death_recap", "Saved recap", recap_id=recap_id,
-                                                  kind=summary.get("kind") if isinstance(summary, dict) else "death")
+                                                  recap_kind=summary.get("kind") if isinstance(summary, dict) else "death")
                 elif kind == "death_recap_enriched":
                     stop_event, recap_id, _poe = value
                     if stop_event is self.stop_event and not stop_event.is_set():
@@ -3313,8 +3315,18 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                 effect_tracker.set_countdown_rate(rate, captured_at)
         except queue.Empty:
             pass
+        except Exception as error:
+            signature = ("msg", type(error), str(error))
+            if signature != getattr(self, "_last_overlay_error", None):
+                self._last_overlay_error = signature
+                if perf_mon is not None:
+                    perf_mon.record_event("error", "Overlay message failed", **exception_details(*sys.exc_info()))
+                report_exc = getattr(getattr(self, "root", None), "report_callback_exception", None)
+                if callable(report_exc):
+                    report_exc(*sys.exc_info())
 
         tick_ms = 80
+        overlay_visible_now = False
         try:
             self._update_status()
 
@@ -3371,7 +3383,6 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 self._last_preview_glow = preview_glow
             overlay_glow = False
 
-            overlay_visible_now = False
             overlay_render_pending = False
             last_overlay = getattr(self, "_last_logged_overlay", None)
             if self.overlay is not None or last_overlay is not None or incidents is not None:
@@ -3488,13 +3499,18 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 tick_ms = min(tick_ms, glow_tick_ms)
             if preview_glow or overlay_glow:
                 tick_ms = min(tick_ms, effect_glow_tick_ms)
-        except (tk.TclError, IndexError) as error:
+        except Exception as error:
             if incidents is not None and self.status in ("running", "warning"):
                 incidents.record("overlay_ui_failed", exception=type(error).__name__)
             signature = (type(error), str(error))
-            if perf_mon is not None and signature != getattr(self, "_last_overlay_error", None):
+            if signature != getattr(self, "_last_overlay_error", None):
                 self._last_overlay_error = signature
-                perf_mon.record_event("error", "Overlay UI tick failed", **exception_details(*sys.exc_info()))
+                if perf_mon is not None:
+                    perf_mon.record_event("error", "Overlay UI tick failed", **exception_details(*sys.exc_info()))
+                if not isinstance(error, (tk.TclError, IndexError)):
+                    report_exc = getattr(getattr(self, "root", None), "report_callback_exception", None)
+                    if callable(report_exc):
+                        report_exc(*sys.exc_info())
 
         # Record real UI/overlay work BEFORE updating the performance graph so graph cost is excluded.
         if perf_mon is not None and perf_mon.enabled:
