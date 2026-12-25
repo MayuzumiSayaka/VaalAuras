@@ -191,6 +191,8 @@ _COALESCABLE_MESSAGE_KINDS = frozenset({
     "debuffs",
     "gray_skill_bar",
     "safe_area",
+    "player_dead",
+    "boss_frame",
     "gc_collect",
 })
 _CRITICAL_MESSAGE_KINDS = frozenset({
@@ -303,6 +305,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_cooldown_modifier_percent = 0.0
         self._skill_cooldown_multiplier = 1.0
         self._game_screen_open = False
+        self._player_dead = False
+        self._player_dead_at = 0.0
         self._effect_trackers = {group: DebuffTracker() for group in EFFECT_GROUPS}
         self._effect_ui = {}
         self._effect_catalog_icons = {}
@@ -2510,6 +2514,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             note.configure(text=f"Saved: {deaths} deaths, {nears} near-deaths")
 
     def _open_death_recap(self, initial_id=None):
+        self._hide_overlay()
         win = getattr(self, "_death_recap_window", None)
         if win is not None and win.exists():
             win.refresh(select_id=initial_id)
@@ -2837,6 +2842,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._calibration_notice_until = 0.0
         self._in_safe_area = None
         self._skill_bar_gray = False
+        self._player_dead = False
+        self._player_dead_at = 0.0
         self._overlay_visibility_override = None
         self._game_screen_open = False
         self.overlay_test_mode = False
@@ -2924,6 +2931,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._calibration_notice_until = 0.0
         self.status = "stopped"
         self._game_screen_open = False
+        self._player_dead = False
+        self._player_dead_at = 0.0
         self._skill_cooldown_states = {}
         self._skill_counts = {}
         self._skill_glory = {}
@@ -2999,6 +3008,41 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             elif BOSS_ANY_DEBUFF_TARGET in gained_alerts:
                 self._play_sound_alert("boss_debuffs_gained", BOSS_ANY_DEBUFF_TARGET)
         return event
+
+    def _death_recap_open(self):
+        win = getattr(self, "_death_recap_window", None)
+        return win is not None and win.exists()
+
+    def _update_player_dead_state(self, now):
+        if self.status not in ("running", "warning") or getattr(self, "_calibration_only", False):
+            self._player_dead = False
+            return False
+        stale_after = max(2.5, float(self.settings.get("poll_delay", DEFAULT_POLL_DELAY)) * 3.5)
+        stats = getattr(self, "stats", {}) or {}
+        life = stats.get("life")
+        life_fresh = (
+            life is not None and life.cur is not None and life.max is not None
+            and life.max > 0 and life.last_good > 0 and (now - life.last_good) <= stale_after
+        )
+        dead = bool(getattr(self, "_player_dead", False))
+        dead_at = float(getattr(self, "_player_dead_at", 0.0))
+        if life_fresh:
+            if life.cur <= 0:
+                if not dead:
+                    self._player_dead = True
+                    self._player_dead_at = now
+                    dead = True
+            elif life.cur > 0 and life.last_good > dead_at:
+                self._player_dead = False
+                dead = False
+        elif dead and not self.settings.get("bar_visibility", {}).get("life", True):
+            shield = stats.get("shield")
+            if (shield is not None and shield.cur is not None and shield.cur > 0
+                    and shield.last_good > dead_at
+                    and (now - shield.last_good) <= stale_after):
+                self._player_dead = False
+                dead = False
+        return dead
 
     _COMBAT_FADE_RAMP_SECONDS = 0.45
 
@@ -3082,6 +3126,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         self.root.bell()
                 elif kind == "character_relogged":
                     if value is self.stop_event and not value.is_set():
+                        self._player_dead = False
                         self._clear_skill_switch()
                         self._deferred_gc = None
                         self._run_main_thread_gc(cuda_empty_cache=True, trim=True)
@@ -3111,7 +3156,17 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             perf_mon.record_event("area", note.get(in_safe_area, "Current area unknown"))
                         self._in_safe_area = in_safe_area
                         if in_safe_area is True:
+                            self._player_dead = False
                             self._sound_alert_state.reset("buffs_missing")
+                elif kind == "player_dead":
+                    stop_event, dead = value
+                    if stop_event is self.stop_event and not stop_event.is_set():
+                        if dead:
+                            self._player_dead = True
+                            self._player_dead_at = time.monotonic()
+                            self._hide_overlay()
+                        else:
+                            self._player_dead = False
                 elif kind == "game_screen":
                     stop_event, screen_open = value
                     if stop_event is self.stop_event and not stop_event.is_set():
@@ -3308,17 +3363,26 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             if self.overlay is not None or last_overlay is not None or incidents is not None:
                 override = self._overlay_visibility_override
                 requested = self._automatic_overlay_visibility() if override is None else override
-                live_gameplay = poe_in_fg and not self._game_screen_open and self.status in ("running", "warning")
+                player_dead = self._update_player_dead_state(now_tick)
+                death_recap_open = self._death_recap_open()
+                live_gameplay = (
+                    poe_in_fg and not self._game_screen_open and not player_dead and not death_recap_open
+                    and self.status in ("running", "warning")
+                )
                 if self.overlay is None:
                     reason = "no_overlay"
                 elif self.layout_editor is not None:
                     reason = "layout_editor"
+                elif death_recap_open:
+                    reason = "death_recap_open"
                 elif not requested:
                     reason = "manual_override" if override is False else "hideout_or_gray_skill_bar"
                 elif self.overlay_test_mode or live_gameplay:
                     reason = "test_mode" if self.overlay_test_mode else "live_gameplay"
                 elif not poe_in_fg:
                     reason = "game_unfocused"
+                elif player_dead:
+                    reason = "player_dead"
                 elif self._game_screen_open:
                     reason = "gameplay_hud_blocked"
                 else:
@@ -3330,11 +3394,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                           safe_area=self._in_safe_area, gray_skill_bar=self._skill_bar_gray,
                                           visibility_override=override)
             if self.overlay is not None and self.layout_editor is None:
-                if not requested or not (self.overlay_test_mode or live_gameplay):
+                if death_recap_open or not requested or not (self.overlay_test_mode or live_gameplay):
                     self._hide_overlay()
                     if incidents is not None:
                         incidents.observe_overlay(0, ())
-                    hidden_delay = 80 if self._game_screen_open else 250
+                    hidden_delay = 80 if (self._game_screen_open or player_dead or death_recap_open) else 250
                     if not poe_in_fg and self.status in ("running", "warning"):
                         hidden_delay = 80
                     if show_demo and (app_focused or self.overlay_test_mode):

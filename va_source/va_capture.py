@@ -2435,6 +2435,7 @@ class CaptureWorker:
                         snap = {n: (self.stats[n].cur, self.stats[n].max) for n in ("life", "shield", "ward", "mana")}
                         life_zero = recap_recorder.record_resources(now, snap)
                         if life_zero and in_safe_area is not True:
+                            self.messages.put(("player_dead", (stop_event, True)))
                             save_death_recap(now, kind="death")
                         elif (snap["life"][0] and snap["life"][0] > 0
                               and active_death_id is not None and (now - last_death_saved_at) >= 3.0):
@@ -2536,6 +2537,7 @@ class CaptureWorker:
                                 recap_recorder.update_settings(self.settings.get("death_recap"))
                         if getattr(area_log, "death_revision", 0) != death_revision:
                             death_revision = area_log.death_revision
+                            self.messages.put(("player_dead", (stop_event, True)))
                             save_death_recap(started, kind="death", meta=getattr(area_log, "last_death", None))
                         if character_relogged:
                             if recap_recorder is not None:
@@ -2556,6 +2558,7 @@ class CaptureWorker:
                                     gpu_crnn._corridor_cache.clear()
                             self.messages.put(("character_relogged", stop_event))
                         if area_loaded:
+                            self.messages.put(("player_dead", (stop_event, False)))
                             if recap_recorder is not None:
                                 recap_recorder.clear_live()
                                 active_death_watch_until = -math.inf
