@@ -2489,6 +2489,8 @@ class CaptureWorker:
                             parse_fail_counts[name] = parse_fail_counts.get(name, 0) + 1
                             if name == "life" and parse_fail_counts[name] == 3:
                                 self.stats[name].reset()
+                                if recap_recorder is not None:
+                                    recap_recorder.cancel_pending_near_death()
                                 sound_resource_readings[name] = (None, None)
                                 accepted_strips.pop(name, None)
                                 native_slash_hints.pop(name, None)
@@ -2546,6 +2548,8 @@ class CaptureWorker:
                             focus_resume_at = None
                             if not focus_resume_pending:
                                 focus_resume_pending = True
+                                if recap_recorder is not None:
+                                    recap_recorder.cancel_pending_near_death()
                                 skill_roster.pause_for_focus(started)
                                 if ocr_incidents is not None:
                                     ocr_incidents.reset(started)
@@ -2588,6 +2592,8 @@ class CaptureWorker:
                                 continue
 
                         if game_screens.blocked and probe_game_screens():
+                            if recap_recorder is not None:
+                                recap_recorder.cancel_pending_near_death()
                             refresh_blocked_effect_timers(time.monotonic())
                             watchdog.reset(started)
                             stop_event.wait(GAME_SCREEN_POLL_INTERVAL)

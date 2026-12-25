@@ -470,6 +470,92 @@ def _max_ehp_of(sample: tuple) -> int:
     return (sample[2] or 0) + (sample[4] or 0) + (sample[6] or 0)
 
 
+_NEAR_DEATH_LOOKBACK_S = 0.65
+_NEAR_DEATH_HOLD_S = 0.80
+_NEAR_DEATH_PEAK_DWELL_S = 0.12
+_NEAR_DEATH_CONFIRM_DWELL_S = 0.18
+_NEAR_DEATH_RECOVER_CANCEL_S = 0.08
+_NEAR_DEATH_CONFIRM_HYSTERESIS = 0.75
+_NEAR_DEATH_MAX_BLIP_S = 0.035
+_NEAR_DEATH_MAX_STALE_S = 1.50
+
+
+def _ehp_frac(sample: tuple) -> float | None:
+    """Normalized EHP ratio in [0, 1]; ignores max_ehp shifts and overflow-to-100% drops."""
+    if sample[1] is None:
+        return None
+    max_ehp = _max_ehp_of(sample)
+    if max_ehp <= 0:
+        return None
+    return min(1.0, max(0.0, _ehp_of(sample) / max_ehp))
+
+
+def _window_segments(samples, start_ts: float, end_ts: float) -> list[tuple[float, float]]:
+    """Return piecewise-constant (duration, ehp_frac) segments covering [start_ts, end_ts]."""
+    if not samples or end_ts <= start_ts:
+        return []
+    start_idx = 0
+    for idx in range(len(samples) - 1, -1, -1):
+        if samples[idx][0] <= start_ts:
+            start_idx = idx
+            break
+    segments: list[tuple[float, float]] = []
+    n = len(samples)
+    for idx in range(start_idx, n):
+        t0 = samples[idx][0]
+        if t0 >= end_ts:
+            break
+        t1 = samples[idx + 1][0] if (idx + 1) < n else end_ts
+        seg_start = max(start_ts, t0)
+        seg_end = min(end_ts, t1)
+        if seg_end <= seg_start:
+            continue
+        frac = _ehp_frac(samples[idx])
+        if frac is not None:
+            segments.append((seg_end - seg_start, frac))
+    return segments
+
+
+def _sustained_peak_frac(
+    samples,
+    window_start: float,
+    end_ts: float,
+    min_dwell: float = _NEAR_DEATH_PEAK_DWELL_S,
+) -> float | None:
+    """Highest EHP ratio sustained for at least min_dwell seconds inside [window_start, end_ts]."""
+    segments = _window_segments(samples, window_start, end_ts)
+    if not segments:
+        return None
+    dwell = 0.0
+    for frac in sorted({f for _, f in segments}, reverse=True):
+        dwell += sum(dur for dur, f in segments if f == frac)
+        if dwell >= min_dwell - 1e-9:
+            return frac
+    return None
+
+
+def _max_low_streak(
+    segments: list[tuple[float, float]],
+    confirm_max_frac: float,
+    max_blip_s: float = _NEAR_DEATH_MAX_BLIP_S,
+) -> float:
+    """Longest duration EHP stayed <= confirm_max_frac, tolerating single-frame upward blips."""
+    best = 0.0
+    streak = 0.0
+    gap = 0.0
+    for dur, frac in segments:
+        if frac <= confirm_max_frac:
+            streak += dur
+            gap = 0.0
+            if streak > best:
+                best = streak
+        else:
+            gap += dur
+            if gap > max_blip_s:
+                streak = 0.0
+    return best
+
+
 def analyze_telemetry(
     resource_samples: list[tuple],
     events: list[dict],
@@ -790,6 +876,11 @@ class DeathRecapRecorder:
             self._pending_near_death = None
             self._life_zero_triggered = False
 
+    def cancel_pending_near_death(self) -> None:
+        """Discard any unconfirmed near-death trigger (e.g. on life OCR reset or focus loss)."""
+        with self._lock:
+            self._pending_near_death = None
+
     def close(self) -> None:
         self._stop_encoder.set()
         try:
@@ -1033,46 +1124,61 @@ class DeathRecapRecorder:
             self._skill_state = state_list
 
     def check_near_death(self, now: float, *, in_safe_area: bool | None) -> tuple[dict, list[tuple[float, bytes]], bytes | None] | None:
-        """Detect a major non-lethal EHP spike; returns frozen recap bundle after survival hold."""
+        """Detect a confirmed non-lethal EHP spike; rejects transient OCR dips and upward spikes."""
         if not self._cfg["enabled"] or not self._cfg["capture_near_deaths"] or in_safe_area is True:
             return None
         threshold_pct = float(self._cfg["near_death_drop_pct"])
         with self._lock:
             if self._pending_near_death is not None:
-                if self._life_zero_triggered:
-                    # Escalated into an actual death; discard near-death bookmark.
+                pending = self._pending_near_death
+                if self._life_zero_triggered or now > pending["release_at"] + _NEAR_DEATH_MAX_STALE_S:
+                    # Escalated into a real death or capture paused past the hold window.
                     self._pending_near_death = None
                     return None
-                if now >= self._pending_near_death["release_at"]:
-                    trigger_ts = self._pending_near_death["trigger_ts"]
+                trigger_ts = pending["trigger_ts"]
+                confirm_max = pending["confirm_max_frac"]
+                segments = _window_segments(self._resources, trigger_ts, min(now, pending["release_at"]))
+                low_streak = _max_low_streak(segments, confirm_max)
+                if low_streak < _NEAR_DEATH_CONFIRM_DWELL_S:
+                    recovered_tail = 0.0
+                    for dur, frac in reversed(segments):
+                        if frac > confirm_max:
+                            recovered_tail += dur
+                        else:
+                            break
+                    if recovered_tail >= _NEAR_DEATH_RECOVER_CANCEL_S or now >= pending["release_at"]:
+                        # Transient OCR misread autocorrected before sustaining — discard without cooldown.
+                        self._pending_near_death = None
+                    return None
+                if now >= pending["release_at"]:
                     self._pending_near_death = None
                     self._last_near_death_ts = now
                 else:
                     return None
             else:
-                if (now - self._last_near_death_ts) < 15.0 or len(self._resources) < 3:
+                if (now - self._last_near_death_ts) < 15.0 or len(self._resources) < 2:
                     return None
                 latest = self._resources[-1]
                 life_c = latest[1]
-                if life_c is None or life_c <= 0:
+                if life_c is None or life_c <= 0 or (now - latest[0]) > 0.25:
                     return None
-                max_ehp = _max_ehp_of(latest)
-                if max_ehp <= 0:
+                curr_frac = _ehp_frac(latest)
+                if curr_frac is None:
                     return None
-                curr_ehp = _ehp_of(latest)
-                window_start = now - 0.65
-                recent_peak = curr_ehp
-                for s in reversed(self._resources):
-                    if s[0] < window_start:
-                        break
-                    val = _ehp_of(s)
-                    if val > recent_peak:
-                        recent_peak = val
-                drop_pct = 100.0 * (recent_peak - curr_ehp) / max_ehp
+                peak_frac = _sustained_peak_frac(
+                    self._resources, now - _NEAR_DEATH_LOOKBACK_S, now,
+                )
+                if peak_frac is None:
+                    return None
+                drop_pct = 100.0 * (peak_frac - curr_frac)
                 if drop_pct >= threshold_pct:
                     self._pending_near_death = {
                         "trigger_ts": now,
-                        "release_at": now + 0.80,
+                        "release_at": now + _NEAR_DEATH_HOLD_S,
+                        "confirm_max_frac": max(
+                            0.0,
+                            peak_frac - (threshold_pct * _NEAR_DEATH_CONFIRM_HYSTERESIS) / 100.0,
+                        ),
                     }
                 return None
         return self.freeze(trigger_ts, kind="near_death")
