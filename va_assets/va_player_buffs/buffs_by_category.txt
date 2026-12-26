@@ -1,4 +1,4 @@
-[Buff] (351)
+[Buff] (352)
 Acceleration_Shrine
 Agility
 Alchemists_Boon
@@ -148,6 +148,7 @@ Grim_Feast
 Grounding_Charm
 Guard
 Harbinger_of_Madness
+Headhunter
 Healing_Runes
 Heart_of_Ice
 Heartstopper
@@ -528,7 +529,7 @@ Wildwoods_Gifts
 Wind_Dancer
 Withering_Presence
 
-[Duration] (81)
+[Duration] (82)
 Ancestral_Cry
 Apocalypse
 Arbiters_Reach
@@ -557,6 +558,7 @@ Freezing_Mark
 Frostflame
 Future_Past
 Galvanic_Field
+Headhunter
 Hollow_Focus
 Hollow_Shell
 Holyflame_Link
@@ -684,7 +686,7 @@ Walking_Calamity
 War_Banner
 Wind_Dancer
 
-[Player_Buff] (77)
+[Player_Buff] (78)
 Agility
 Ancestral_Embankment
 Arcane_Embankment
@@ -718,6 +720,7 @@ Flame_Archon
 Fortified
 Fragile_Regrowth
 Guard
+Headhunter
 Heartstopper
 Helbryms_Composure
 Ice_Archon

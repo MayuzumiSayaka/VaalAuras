@@ -146,6 +146,7 @@ Grim_Feast
 Grounding_Charm
 Guard
 Harbinger_of_Madness
+Headhunter
 Healing_Runes
 Heart_of_Ice
 Heartstopper

@@ -108,6 +108,7 @@ _TIMED_BUFFS = (
     "Golden Charm",
     "Greed Shrine",
     "Grounding Charm",
+    "Headhunter",
     "Helbryms Composure",
     "Hexing Shrine",
     "Ice Bite",
