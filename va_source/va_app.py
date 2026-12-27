@@ -169,7 +169,7 @@ from va_sound_alerts import (
 )
 from va_onboarding import FirstRunSetupDialog
 from va_theme import build_panel_sheen, render_modern_canvas_backdrop
-from va_tray import SystemTrayIcon, tray_supported
+from va_tray import SystemTrayIcon, clear_window_taskbar_identity, tray_supported
 from va_watchdog import hideout_button_area
 from va_updater import (
     UPDATE_CHECK_INTERVAL_SECONDS,
@@ -3628,4 +3628,5 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._perf_overlay = None
         if getattr(self, "perf_monitor", None) is not None:
             self.perf_monitor.close()
+        clear_window_taskbar_identity(self.root)
         self.root.destroy()

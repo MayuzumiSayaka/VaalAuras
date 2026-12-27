@@ -32,9 +32,6 @@ class _NullStream:
         return False
 
 
-APP_USER_MODEL_ID = "VaalAuras.Poe2Overlay.Runtime"
-
-
 _CRASH_LOG_FH = None
 _CRASH_LOG_PATH = None
 _CRASH_LOCK = threading.Lock()
@@ -177,7 +174,7 @@ if importlib.util.find_spec("torch") is None or importlib.util.find_spec("easyoc
 
 from va_app import VaalAurasApp
 from va_capture_backend import is_poe2_in_foreground, make_click_through, scaled_box
-from va_config import APP_VERSION
+from va_config import APP_USER_MODEL_ID, APP_VERSION
 from va_incidents import IncidentLog
 from va_resources import SpatialAnchorMemory, Stat, detect_resource_rows
 from va_tray import SingleInstanceGuard

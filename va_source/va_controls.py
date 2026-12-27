@@ -22,9 +22,11 @@ from PIL import Image, ImageDraw, ImageEnhance
 from va_assets import open_asset_image, resolve_asset
 from va_brand import EYE_CENTER, EyeAnimationController, logo_with_gaze
 from va_color_picker import ask_themed_color
+from va_tray import apply_window_taskbar_identity, default_relaunch_command
 from va_config import (
     APP_DIR,
     APP_THEMES,
+    APP_USER_MODEL_ID,
     APP_VERSION,
     BADGE_OPACITY_RANGE,
     BAR_HEIGHT_RANGE,
@@ -536,16 +538,30 @@ class SettingsControls:
         return self._load_brand_image(theme.wordmark_file) or self._load_brand_image("va_assets/va_artwork/vaalauras_wordmark.png")
 
     def _set_window_icons(self, logo):
-        artwork = ImageEnhance.Brightness(logo).enhance(1.20)
-        window_icons = [
-            ImageTk.PhotoImage(artwork.resize((size, size), Image.Resampling.LANCZOS), master=self.root)
-            for size in (16, 24, 32, 48, 64, 128, 256)
-        ]
-        self.root.iconphoto(True, *window_icons)
-        # Give the main HWND its own icon for the Windows taskbar.
-        self.root.iconphoto(False, *window_icons)
-        self._window_icons = window_icons
+        artwork = None
+        if logo is not None:
+            artwork = ImageEnhance.Brightness(logo).enhance(1.20)
+            window_icons = [
+                ImageTk.PhotoImage(artwork.resize((size, size), Image.Resampling.LANCZOS), master=self.root)
+                for size in (16, 24, 32, 48, 64, 128, 256)
+            ]
+            self.root.iconphoto(True, *window_icons)
+            # Give the main HWND its own icon for the Windows taskbar.
+            self.root.iconphoto(False, *window_icons)
+            self._window_icons = window_icons
         self._window_icons_theme = self._app_theme().name
+        apply_window_taskbar_identity(
+            self.root,
+            app_id=APP_USER_MODEL_ID,
+            display_name="VaalAuras",
+            relaunch_command=default_relaunch_command(
+                APP_DIR, os.path.join("va_source", "va_bars.py"), "import va_bars; va_bars.main()",
+            ),
+            icon_image=artwork,
+            app_folder="VaalAuras",
+            theme_name=self._window_icons_theme,
+            fallback_ico=os.path.join(os.path.dirname(APP_DIR), "vaalauras.ico"),
+        )
 
     def _style_windows_title_bar(self, window):
         if sys.platform != "win32":
@@ -681,7 +697,7 @@ class SettingsControls:
         theme = self._app_theme()
         size = round(54 * self.root.winfo_fpixels("1i") / 96)
         logo = self._load_theme_logo()
-        if logo is not None and getattr(self, "_window_icons_theme", None) != theme.name:
+        if getattr(self, "_window_icons_theme", None) != theme.name:
             self._set_window_icons(logo)
 
         title_font = (theme.title_font, 27, "bold")
