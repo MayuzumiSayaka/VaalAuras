@@ -115,7 +115,8 @@ from va_debuff_rules import (
     normalize_debuff_rules,
     starter_rule_pack_names,
 )
-from va_hotkeys import HOTKEY_LABELS, hotkey_from_event, hotkey_label
+from va_hotkeys import DEFAULT_HOTKEYS, HOTKEY_LABELS, hotkey_from_event, hotkey_label
+from va_tray import tray_supported
 from va_hud_layout import (
     _center_gap_directions, _layout_elements, _move_center_gap, _move_layout_origin, _set_effect_geometry,
     migrate_skill_row_anchors,
@@ -724,10 +725,9 @@ class SettingsControls:
         self.status_text = self._label(badge, "Stopped", theme.muted, 9, True)
         self.status_text.pack(side="left", padx=(0, label_padding))
         badge_extra_width = 2 * badge_border + dot_size + sum(dot_padding) + label_padding
-        self.hotkeys_button = self._button(canvas, "Hotkeys", self._open_hotkeys, compact=True)
         self.death_recap_button = self._button(canvas, "Death Recap", self._open_death_recap, compact=True)
         self.launch_poe2_button = self._button(canvas, "Play PoE2", self._launch_poe2, compact=True)
-        btn_h = self.hotkeys_button.winfo_reqheight()
+        btn_h = self.death_recap_button.winfo_reqheight()
         btn_w = max(49, btn_h + 12)
         icon_size = btn_h - 6
         self.discord_button = self._header_link(
@@ -753,7 +753,6 @@ class SettingsControls:
             (self.website_button, btn_w),
             (self.launch_poe2_button, self.launch_poe2_button.winfo_reqwidth()),
             (self.death_recap_button, self.death_recap_button.winfo_reqwidth()),
-            (self.hotkeys_button, self.hotkeys_button.winfo_reqwidth()),
         )
         self._header_action_windows = []
         for widget, item_w in right_items:
@@ -847,104 +846,7 @@ class SettingsControls:
         return button
 
     def _open_hotkeys(self):
-        window = getattr(self, "_hotkeys_window", None)
-        if window is not None and window.winfo_exists():
-            window.lift()
-            return
-        theme = self._app_theme()
-        window = self._hotkeys_window = tk.Toplevel(self.root, bg=theme.panel)
-        window.title("VaalAuras Hotkeys")
-        window.transient(self.root)
-        window.resizable(False, False)
-        build_ornament_rail(window, theme, height=7).pack(fill="x")
-        content = tk.Frame(window, bg=theme.panel, padx=16, pady=14)
-        content.pack(fill="both", expand=True)
-        self._label(content, "Hotkeys", theme.accent_hi, 16, True).pack(anchor="w")
-        self._label(content, "Choose Rebind, then press one key with up to two modifiers (Ctrl, Shift, Alt).",
-                    theme.muted, 9, wraplength=440, justify="left").pack(anchor="w", pady=(3, 10))
-
-        active = None
-        rows = {}
-
-        def refresh():
-            listener = self._hotkeys
-            unavailable = listener.unavailable if listener is not None else HOTKEY_LABELS
-            for action, (label, button) in rows.items():
-                chord = hotkey_label(self.settings["hotkeys"][action])
-                available = action not in unavailable or (action == "unlock" and sys.platform == "win32")
-                label.configure(text=chord if available else f"{chord} (unavailable)",
-                                fg=theme.accent_hi if available else theme.muted)
-                button.configure(text="Press keys" if action == active else "Rebind")
-
-        def begin(action):
-            nonlocal active
-            if active is None:
-                self._begin_hotkey_capture()
-            active = action
-            for name, (_, button) in rows.items():
-                button.configure(text="Press keys" if name == action else "Rebind")
-            notice.configure(text="")
-            cancel.configure(state="normal")
-            rows[action][1].focus_set()
-
-        def finish(binding=None):
-            nonlocal active
-            action, active = active, None
-            message = self._finish_hotkey_capture(action if binding else None, binding)
-            notice.configure(text=message or "")
-            cancel.configure(state="disabled")
-            refresh()
-            close_button.focus_set()
-
-        def capture(event, action):
-            if action != active:
-                return None
-            binding = hotkey_from_event(event)
-            if binding is not None:
-                finish(binding)
-            else:
-                notice.configure(text="Press one key with up to two modifiers.")
-            return "break"
-
-        def close():
-            if active is not None:
-                finish()
-            window.destroy()
-
-        def cancel_if_focus_moved(action):
-            if active == action and window.focus_displayof() != rows[action][1]:
-                finish()
-
-        for action, description in HOTKEY_LABELS.items():
-            row = self._panel(content)
-            row.pack(fill="x", pady=(0, 4))
-            line = tk.Frame(row, bg=theme.panel, padx=8, pady=5)
-            line.pack(fill="x")
-            self._label(line, description, theme.text, 9, True).pack(side="left")
-            button = self._button(line, "Rebind", lambda name=action: begin(name), compact=True)
-            button.configure(width=10)
-            button.pack(side="right")
-            button.bind("<KeyPress>", lambda event, name=action: capture(event, name))
-            button.bind("<FocusOut>", lambda event, name=action: self.root.after_idle(cancel_if_focus_moved, name))
-            label = self._label(line, "", theme.accent_hi, 9)
-            label.pack(side="right", padx=8)
-            rows[action] = label, button
-
-        notice = self._label(content, "", theme.red, 9, wraplength=440, justify="left")
-        notice.pack(anchor="w", pady=(2, 5))
-        footer = tk.Frame(content, bg=theme.panel)
-        footer.pack(fill="x")
-        close_button = self._button(footer, "Close", close, compact=True)
-        close_button.pack(side="right")
-        cancel = self._button(footer, "Cancel rebind", finish, compact=True)
-        cancel.configure(state="disabled")
-        cancel.pack(side="right", padx=(0, 6))
-        refresh()
-        window.protocol("WM_DELETE_WINDOW", close)
-        window.bind("<Escape>", lambda _event: close())
-        window._close_hotkeys_panel = close
-        self._style_windows_title_bar(window)
-        close_button.focus_set()
+        self._select_settings_tab("Settings")
 
     def _dispatch_logo_pointer(self, event):
         tracker = getattr(self, "_logo_tracker", None)
@@ -1010,7 +912,8 @@ class SettingsControls:
         self._button(actions, "Unlock layout", self._open_layout_editor).pack(side="left", padx=6)
         self.calibrate_btn = self._button(actions, "Recalibration", self.request_calibration)
         self.calibrate_btn.pack(side="right")
-        self.setup_btn = self._button(actions, "Setup", lambda: self._select_settings_tab("Setup"))
+        self.setup_btn = self._button(actions, "Settings", lambda: self._select_settings_tab("Settings"))
+        self.settings_btn = self.setup_btn
         self.setup_btn.pack(side="right", padx=(0, 6))
         disclaimer = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
         self.affiliation_note = tk.Label(
@@ -1106,11 +1009,11 @@ class SettingsControls:
         self._settings_pages = {}
         self._effect_bar_selectors = {}
         self._configured_effect_lists = {}
-        for title, build in (*pages, ("Setup", self._build_setup_settings)):
+        for title, build in (*pages, ("Settings", self._build_setup_settings)):
             page = tk.Frame(self.scroll_inner, bg=theme.panel)
             self._settings_pages[title] = page
             build(page)
-        self._select_settings_tab("Setup")
+        self._select_settings_tab("Settings")
 
     def _scroll_settings_to(self, fraction=0):
         scroller = getattr(self, "_scroll_controller", None)
@@ -1120,15 +1023,21 @@ class SettingsControls:
             self.scroll_canvas.yview_moveto(fraction)
 
     def _select_settings_tab(self, selected):
+        if selected == "Setup":
+            selected = "Settings"
         if getattr(self, "_settings_page", None) == selected:
             return
+        if selected != "Settings":
+            self._cancel_hotkey_capture()
         theme = self._app_theme()
         self._settings_page = selected
-        if selected == "Sounds":
+        if selected == "Settings":
+            self._refresh_hotkey_rows()
+        elif selected == "Sounds":
             self._refresh_sound_settings()
         elif selected.lower() in self._configured_effect_lists:
             self._refresh_configured_effects(selected.lower())
-        self.setup_btn.configure(highlightbackground=theme.accent if selected == "Setup" else theme.btn_border)
+        self.setup_btn.configure(highlightbackground=theme.accent if selected == "Settings" else theme.btn_border)
         active_fg = theme.text if theme.name == "Modern" else theme.accent_hi
         for title, (button, rule) in self._settings_tabs.items():
             active = selected == title
@@ -1232,9 +1141,10 @@ class SettingsControls:
         )
 
     def _apply_app_theme(self):
+        self._cancel_hotkey_capture()
         self._apply_ttk_theme()
         self._style_windows_title_bar(self.root)
-        tab = getattr(self, "_settings_page", None) or "Setup"
+        tab = getattr(self, "_settings_page", None) or "Settings"
         mode = self.preview_mode.get() if hasattr(self, "preview_mode") else "Sample"
         note_text = self.detection_note.cget("text") if hasattr(self, "detection_note") else ""
         selected_bars = getattr(self, "_selected_bars", ("life",))
@@ -1290,11 +1200,6 @@ class SettingsControls:
         if hasattr(self, "detection_note"):
             self.detection_note.config(text=note_text)
         self._refresh_preview()
-
-        hotkeys_window = getattr(self, "_hotkeys_window", None)
-        if hotkeys_window is not None and hotkeys_window.winfo_exists():
-            hotkeys_window._close_hotkeys_panel()
-            self._open_hotkeys()
 
     def _build_layout_specific_switch(self, parent, module):
         theme = self._app_theme()
@@ -1770,11 +1675,43 @@ class SettingsControls:
         self._check(parent, "Dim overlay out of combat", "combat_fade.enabled", nested=True)
         self._slider(parent, "Out-of-combat alpha", "combat_fade.idle_alpha", *COMBAT_FADE_ALPHA_RANGE, 1, "%")
         self._slider(parent, "Combat linger", "combat_fade.linger_seconds", *COMBAT_FADE_LINGER_RANGE, 0.5, " s")
-        self._section_label(parent, "Desktop & Startup")
-        self._check(parent, "Minimize to system tray", "minimize_to_tray")
+        self._section_label(parent, "App Behavior")
+        self._label(parent, "When minimizing", theme.muted, 8, True).pack(anchor="w", pady=(2, 2))
+        self._minimize_mode_var = tk.StringVar(
+            value="tray" if (bool(self.settings.get("minimize_to_tray", False)) and tray_supported()) else "taskbar"
+        )
+
+        def on_minimize_mode_changed():
+            use_tray = self._minimize_mode_var.get() == "tray" and tray_supported()
+            self.settings["minimize_to_tray"] = use_tray
+            sync_tray = getattr(self, "_sync_tray_icon", None)
+            if callable(sync_tray):
+                sync_tray()
+            self._schedule_save()
+
+        self._themed_radiobutton(
+            parent, "Minimize to taskbar", self._minimize_mode_var, "taskbar", on_minimize_mode_changed,
+        ).pack(fill="x", pady=1)
+        self._themed_radiobutton(
+            parent,
+            "Minimize to tray" if tray_supported() else "Minimize to tray (Windows only)",
+            self._minimize_mode_var, "tray", on_minimize_mode_changed,
+            state=("normal" if tray_supported() else "disabled"),
+        ).pack(fill="x", pady=(1, 4))
+
+        self._check(parent, "Auto-save logs on exit (skip pop-up)", "auto_save_logs")
+        self._log_folder_label = self._label(
+            parent, self._effective_log_dir_display(), theme.muted, 8, wraplength=250, justify="left",
+        )
+        self._log_folder_label.pack(anchor="w", pady=(0, 3))
+        self._button(parent, "Choose log folder", self._choose_log_folder, compact=True).pack(anchor="w", pady=(0, 6))
+
         self._check(parent, "Auto-start tracking when PoE2 launches", "auto_start_on_poe2")
         self._button(parent, "Run Setup Wizard", lambda: self._choose_resource_layout(manual=True),
                      compact=True).pack(anchor="w", pady=(4, 2))
+
+        self._section_label(parent, "Keybinds")
+        self._build_keybinds_settings(parent)
         self._section_label(parent, "Detection")
         row = self._field(parent, "Monitor")
         self.monitor_combo = ttk.Combobox(row, state="readonly", width=16, style="Vaal.TCombobox")
@@ -1897,6 +1834,140 @@ class SettingsControls:
         if avail is not None:
             self._set_update_status(f"Update v{avail.version} available!", highlight=True)
         self._sync_update_check_button()
+
+    def _effective_log_dir_display(self):
+        raw = str(self.settings.get("auto_save_log_dir", "") or "").strip()
+        if raw:
+            return f"Folder: {raw}"
+        docs = Path.home() / "Documents"
+        default_dir = (docs if docs.is_dir() else Path.home()) / "VaalAuras Logs"
+        return f"Folder: {default_dir} (default)"
+
+    def _choose_log_folder(self):
+        eff = getattr(self, "_effective_log_dir", None)
+        initial = eff() if callable(eff) else Path.home()
+        if not initial.exists():
+            initial = Path.home()
+        chosen = filedialog.askdirectory(
+            parent=self.root,
+            title="Select folder for auto-saved VaalAuras session logs",
+            initialdir=str(initial),
+        )
+        if not chosen:
+            return
+        self.settings["auto_save_log_dir"] = chosen
+        lbl = getattr(self, "_log_folder_label", None)
+        if lbl is not None and lbl.winfo_exists():
+            lbl.configure(text=self._effective_log_dir_display())
+        self._schedule_save()
+
+    def _build_keybinds_settings(self, parent):
+        theme = self._app_theme()
+        self._label(
+            parent,
+            "Choose Rebind, then press one key with up to two modifiers (Ctrl, Shift, Alt).",
+            theme.muted, 8, wraplength=250, justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+
+        self._hotkey_active_action = None
+        self._hotkey_rows = {}
+
+        def begin(action):
+            if self._hotkey_active_action is None:
+                begin_cap = getattr(self, "_begin_hotkey_capture", None)
+                if callable(begin_cap):
+                    begin_cap()
+            self._hotkey_active_action = action
+            self._refresh_hotkey_rows()
+            if self._hotkey_notice.winfo_exists():
+                self._hotkey_notice.configure(text="")
+            if self._hotkey_cancel_btn.winfo_exists():
+                self._hotkey_cancel_btn.configure(state="normal")
+            self._hotkey_rows[action][1].focus_set()
+
+        def finish(binding=None):
+            action = self._hotkey_active_action
+            if action is None:
+                return
+            self._hotkey_active_action = None
+            finish_cap = getattr(self, "_finish_hotkey_capture", None)
+            message = finish_cap(action if binding else None, binding) if callable(finish_cap) else None
+            if self._hotkey_notice.winfo_exists():
+                self._hotkey_notice.configure(text=message or "")
+            if self._hotkey_cancel_btn.winfo_exists():
+                self._hotkey_cancel_btn.configure(state="disabled")
+            self._refresh_hotkey_rows()
+
+        def capture(event, action):
+            if action != self._hotkey_active_action:
+                return None
+            if getattr(event, "keysym", "") == "Escape":
+                finish()
+                return "break"
+            binding = hotkey_from_event(event)
+            if binding is not None:
+                finish(binding)
+            elif self._hotkey_notice.winfo_exists():
+                self._hotkey_notice.configure(text="Press one key with up to two modifiers.")
+            return "break"
+
+        def cancel_if_focus_moved(action):
+            if self._hotkey_active_action != action:
+                return
+            btn = self._hotkey_rows.get(action, (None, None))[1]
+            if btn is None or not btn.winfo_exists() or self.root.focus_displayof() != btn:
+                finish()
+
+        self._finish_inline_hotkey_capture = finish
+
+        for action, description in HOTKEY_LABELS.items():
+            row = self._panel(parent)
+            row.pack(fill="x", pady=(0, 4))
+            inner = tk.Frame(row, bg=theme.panel, padx=8, pady=5)
+            inner.pack(fill="x")
+            self._label(inner, description, theme.text, 9, True, wraplength=235, justify="left").pack(anchor="w")
+            line = tk.Frame(inner, bg=theme.panel)
+            line.pack(fill="x", pady=(3, 0))
+            label = self._label(line, "", theme.accent_hi, 9)
+            label.pack(side="left")
+            button = self._button(line, "Rebind", lambda name=action: begin(name), compact=True)
+            button.configure(width=10)
+            button.pack(side="right")
+            button.bind("<KeyPress>", lambda event, name=action: capture(event, name))
+            button.bind("<FocusOut>", lambda _event, name=action: self.root.after_idle(cancel_if_focus_moved, name))
+            self._hotkey_rows[action] = (label, button)
+
+        self._hotkey_notice = self._label(parent, "", theme.red, 8, wraplength=250, justify="left")
+        self._hotkey_notice.pack(anchor="w", pady=(2, 4))
+        self._hotkey_cancel_btn = self._button(parent, "Cancel rebind", finish, compact=True)
+        self._hotkey_cancel_btn.configure(state="disabled")
+        self._hotkey_cancel_btn.pack(anchor="w", pady=(0, 4))
+        self._refresh_hotkey_rows()
+
+    def _cancel_hotkey_capture(self):
+        finish = getattr(self, "_finish_inline_hotkey_capture", None)
+        if callable(finish) and getattr(self, "_hotkey_active_action", None) is not None:
+            finish()
+
+    def _refresh_hotkey_rows(self):
+        rows = getattr(self, "_hotkey_rows", None)
+        if not rows:
+            return
+        theme = self._app_theme()
+        listener = getattr(self, "_hotkeys", None)
+        unavailable = listener.unavailable if listener is not None else ()
+        bindings = self.settings.get("hotkeys", DEFAULT_HOTKEYS)
+        active = getattr(self, "_hotkey_active_action", None)
+        for action, (label, button) in rows.items():
+            if not label.winfo_exists() or not button.winfo_exists():
+                continue
+            chord = hotkey_label(bindings.get(action, DEFAULT_HOTKEYS[action]))
+            available = action not in unavailable or (action == "unlock" and sys.platform == "win32")
+            label.configure(
+                text=chord if available else f"{chord} (unavailable)",
+                fg=theme.accent_hi if available else theme.muted,
+            )
+            button.configure(text="Press keys" if action == active else "Rebind")
 
     def _build_utility_settings(self, parent):
         self._build_layout_specific_switch(parent, "utility")
@@ -4237,7 +4308,7 @@ class SettingsControls:
                     self._skill_switch_signature = frozenset()
                     self._dismissed_skill_switches = set()
                 self._schedule_save()
-            elif key in ("preview_snap", "auto_switch_layout", "minimize_to_tray", "auto_start_on_poe2"):
+            elif key in ("preview_snap", "auto_switch_layout", "minimize_to_tray", "auto_save_logs", "auto_start_on_poe2"):
                 if key == "auto_switch_layout" and not v:
                     self._auto_switched_layout_sig = None
                 elif key == "minimize_to_tray":
@@ -4283,6 +4354,16 @@ class SettingsControls:
         return tk.Checkbutton(
             parent, text=label, variable=variable, command=command,
             bg=theme.panel, fg=theme.text, disabledforeground=theme.muted,
+            selectcolor=theme.panel_2, activebackground=theme.panel,
+            activeforeground=theme.accent_hi, font=("Segoe UI", 9), bd=0,
+            highlightthickness=0, cursor="hand2", anchor="w",
+        )
+
+    def _themed_radiobutton(self, parent, label, variable, value, command, *, state="normal"):
+        theme = self._app_theme()
+        return tk.Radiobutton(
+            parent, text=label, variable=variable, value=value, command=command,
+            state=state, bg=theme.panel, fg=theme.text, disabledforeground=theme.muted,
             selectcolor=theme.panel_2, activebackground=theme.panel,
             activeforeground=theme.accent_hi, font=("Segoe UI", 9), bd=0,
             highlightthickness=0, cursor="hand2", anchor="w",

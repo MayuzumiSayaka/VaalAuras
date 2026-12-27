@@ -406,7 +406,7 @@ LAYOUT_CONFIG_MODULES = (*OVERLAY_ALPHA_MODULES, "sounds")
 DEFAULT_LAYOUT_SPECIFIC_CONFIG = {module: False for module in LAYOUT_CONFIG_MODULES}
 APP_THEMES = OVERLAY_GRAPHICS
 DEFAULT_OVERLAY_THEME = "Vaal"
-APP_VERSION = "1.1.5"
+APP_VERSION = "1.1.6"
 DEFAULT_APP_THEME = "Vaal"
 
 DEFAULT_POLL_DELAY = 0.01
@@ -478,6 +478,8 @@ DEFAULT_SETTINGS = {
     "show_skill_change_alerts": True,
     "auto_switch_layout": False,
     "minimize_to_tray": False,
+    "auto_save_logs": False,
+    "auto_save_log_dir": "",
     "auto_start_on_poe2": False,
     "show_charms": True,
     "charms": {"slot_size": 38, "gap": 1, "empty_glow": False, "positions": {}},

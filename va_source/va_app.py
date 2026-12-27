@@ -811,9 +811,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         settings[key] = normalize_boss_tracking(value)
                     elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
                                  "preview_snap", "show_skill_change_alerts", "auto_switch_layout",
-                                 "minimize_to_tray", "auto_start_on_poe2"):
+                                 "minimize_to_tray", "auto_save_logs", "auto_start_on_poe2"):
                         if isinstance(value, bool):
                             settings[key] = value
+                    elif key == "auto_save_log_dir":
+                        if isinstance(value, str):
+                            settings[key] = value.strip()
                     elif key in (*RESOURCE_CONDITIONAL_COLOR_KEYS, *RESOURCE_BORDER_GLOW_KEYS):
                         if isinstance(value, bool):
                             settings[key] = value
@@ -1587,8 +1590,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         try:
             settings = self._layout_share_settings(source)
             for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "death_recap",
-                              "combat_fade", "minimize_to_tray", "auto_start_on_poe2", "hotkeys",
-                              "last_manual_update_check"):
+                              "combat_fade", "minimize_to_tray", "auto_save_logs", "auto_save_log_dir",
+                              "auto_start_on_poe2", "hotkeys", "last_manual_update_check"):
                 settings.pop(local_key, None)
             copy_local_layout_sounds(settings, {})
             code = encode_layout(settings)
@@ -2138,6 +2141,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             visibility_action=self._toggle_overlay_visibility,
             active=True if probe_availability else self._shortcuts_focused(),
         )
+        refresh = getattr(self, "_refresh_hotkey_rows", None)
+        if callable(refresh):
+            refresh()
 
     def _stop_hotkeys(self):
         if self._hotkeys is not None:
@@ -2718,16 +2724,27 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if note is not None and note.winfo_exists():
             note.configure(text="Performance counters reset.")
 
+    @staticmethod
+    def _default_log_dir():
+        docs = Path.home() / "Documents"
+        return (docs if docs.is_dir() else Path.home()) / "VaalAuras Logs"
+
+    def _effective_log_dir(self):
+        raw = str(self.settings.get("auto_save_log_dir", "") or "").strip()
+        return Path(raw) if raw else self._default_log_dir()
+
     def save_session_log(self, path=None, *, parent=None, on_error=None):
         perf_mon = getattr(self, "perf_monitor", None)
         if perf_mon is None:
             return None
         if path is None:
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            pref_dir = self._effective_log_dir()
+            init_dir = pref_dir if pref_dir.is_dir() else Path.home()
             path = filedialog.asksaveasfilename(
                 parent=parent or self.root,
                 title="Save VaalAuras session log",
-                initialdir=Path.home(),
+                initialdir=init_dir,
                 initialfile=f"vaalauras_session_{stamp}.json",
                 defaultextension=".json",
                 filetypes=(("VaalAuras session log", "*.json"), ("All files", "*.*")),
@@ -2775,6 +2792,23 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         return saved
 
     def _request_close(self):
+        cancel_hk = getattr(self, "_cancel_hotkey_capture", None)
+        if callable(cancel_hk):
+            cancel_hk()
+        auto_save_error = ""
+        if self.settings.get("auto_save_logs", False):
+            try:
+                target_dir = self._effective_log_dir()
+                target_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+                target_path = target_dir / f"vaalauras_session_{stamp}.json"
+                if self.save_session_log(path=target_path) is not None:
+                    self._close()
+                    return
+                auto_save_error = "Auto-save failed. Choose another folder or quit without saving."
+            except OSError:
+                auto_save_error = "Auto-save folder could not be created. Choose another location or quit without saving."
+
         existing = getattr(self, "_quit_prompt", None)
         if existing is not None:
             try:
@@ -2817,7 +2851,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         body = tk.Frame(win, bg=theme.panel, padx=16, pady=14)
         body.pack(fill="both", expand=True)
         self._label(body, "Do you wish to save the log?", theme.accent_hi, 11, True).pack(anchor="w")
-        notice = self._label(body, "", theme.red, 9, wraplength=320, justify="left")
+        notice = self._label(body, auto_save_error, theme.red, 9, wraplength=320, justify="left")
         notice.pack(anchor="w")
         actions = tk.Frame(body, bg=theme.panel)
         actions.pack(fill="x", pady=(8, 0))
