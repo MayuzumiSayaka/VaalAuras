@@ -37,6 +37,7 @@ Blood_of_the_Arena
 Blood_of_the_Warrior
 Blood_Reservoir
 Blood_Sacrifice
+Blood_Tithe
 Bloodwell
 Bone_Offering
 Briarpatch

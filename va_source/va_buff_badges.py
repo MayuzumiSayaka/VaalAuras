@@ -17,6 +17,7 @@ _VALUE_BUFFS = (
     "Arctic Tomb",
     "Barrier Invocation",
     "Blood Reservoir",
+    "Blood Tithe",
     "Briarpatch",
     "Cast on Block",
     "Cast on Critical",

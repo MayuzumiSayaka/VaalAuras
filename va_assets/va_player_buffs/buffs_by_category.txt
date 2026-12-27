@@ -1,4 +1,4 @@
-[Buff] (352)
+[Buff] (353)
 Acceleration_Shrine
 Agility
 Alchemists_Boon
@@ -39,6 +39,7 @@ Blood_of_the_Warrior
 Blood_Rage
 Blood_Reservoir
 Blood_Sacrifice
+Blood_Tithe
 Bloodwell
 Bone_Offering
 Briarpatch
@@ -686,7 +687,7 @@ Walking_Calamity
 War_Banner
 Wind_Dancer
 
-[Player_Buff] (78)
+[Player_Buff] (79)
 Agility
 Ancestral_Embankment
 Arcane_Embankment
@@ -694,6 +695,7 @@ Arcane_Surge
 Archon_of_Undeath
 Artillery_Embankment
 Blood_Harvest
+Blood_Tithe
 Bloodwell
 Champion_of_Sarn
 Champion_of_Theopolis
