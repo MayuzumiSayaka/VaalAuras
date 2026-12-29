@@ -172,6 +172,48 @@ def debuffs_active_at(entry: dict | None, t_rel: float) -> list[str]:
     return shown
 
 
+_VIDEO_RESOURCE_BARS = (
+    ("life", "max_life", "#ff2a22", "#2a1214"),
+    ("shield", "max_shield", "#5ce1ff", "#102428"),
+    ("ward", "max_ward", "#74a9ff", "#141a2a"),
+)
+
+
+def _positive_number(value) -> bool:
+    try:
+        return value is not None and float(value) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def replay_resource_bars(curve) -> list[tuple[str, str, str, str]]:
+    """Life, Energy Shield, and Ward bars to draw, from the bottom up.
+
+    Life is omitted when every sample in the replay is 1/1. Energy Shield and
+    Ward are included only when that resource is actually present.
+    """
+    points = [point for point in (curve or ()) if isinstance(point, dict)]
+    life_samples = [
+        point for point in points
+        if point.get("life") is not None or point.get("max_life") is not None
+    ]
+    life_locked = bool(life_samples) and all(
+        point.get("life") == 1 and point.get("max_life") == 1 for point in life_samples
+    )
+    shown = []
+    for cur_key, max_key, fill, track in _VIDEO_RESOURCE_BARS:
+        if cur_key == "life":
+            if life_locked or not life_samples:
+                continue
+        elif not any(
+            _positive_number(point.get(cur_key)) or _positive_number(point.get(max_key))
+            for point in points
+        ):
+            continue
+        shown.append((cur_key, max_key, fill, track))
+    return shown
+
+
 def _icon_match_keys(name: str) -> tuple[str, ...]:
     spaced = " ".join(str(name).replace("_", " ").split()).casefold()
     plain = spaced.replace("'", "").replace("’", "")
@@ -791,7 +833,7 @@ class DeathRecapWindow:
         g_head = tk.Frame(graph_card, bg=t.panel)
         g_head.pack(fill="x")
         tk.Label(
-            g_head, text="100 Hz Resource Timeline",
+            g_head, text="Timeline",
             bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
         tk.Label(
@@ -1200,26 +1242,29 @@ class DeathRecapWindow:
         return y0 - 5
 
     def _draw_video_life_bar(self, canvas, t_rel: float, width: int, height: int, debuff_top: int | None) -> None:
-        """Life bar, 250 by 10, sitting just above the debuff icons."""
-        bar_w, bar_h = 250, 10
+        """Life, Energy Shield, and Ward bars, each 250 by 10, just above the debuffs."""
+        curve = (self._selected_entry or {}).get("curve") or ()
+        bars = replay_resource_bars(curve)
+        if not bars:
+            return
+        bar_w, bar_h, gap = 250, 10, 3
         x0 = max(0, (width - bar_w) // 2)
-        if debuff_top is None:
-            y0 = height - 10 - bar_h
-        else:
-            y0 = debuff_top - 4 - bar_h
-        canvas.create_rectangle(x0, y0, x0 + bar_w, y0 + bar_h, fill="#2a1214", outline="")
-        point = interpolate_curve_at((self._selected_entry or {}).get("curve") or (), t_rel)
-        life = point.get("life") if point else None
-        max_life = point.get("max_life") if point else None
-        try:
-            frac = float(life) / float(max_life) if life is not None and max_life else 0.0
-        except (TypeError, ValueError, ZeroDivisionError):
-            frac = 0.0
-        frac = max(0.0, min(1.0, frac))
-        fill_w = int(round(bar_w * frac))
-        if fill_w > 0:
-            canvas.create_rectangle(x0, y0, x0 + fill_w, y0 + bar_h, fill="#ff2a22", outline="")
-        canvas.create_rectangle(x0, y0, x0 + bar_w, y0 + bar_h, outline="#6e2424")
+        bottom = (height - 10) if debuff_top is None else (debuff_top - 4)
+        point = interpolate_curve_at(curve, t_rel) or {}
+        for index, (cur_key, max_key, fill, track) in enumerate(bars):
+            y0 = bottom - (index + 1) * bar_h - index * gap
+            canvas.create_rectangle(x0, y0, x0 + bar_w, y0 + bar_h, fill=track, outline="")
+            current = point.get(cur_key)
+            maximum = point.get(max_key)
+            try:
+                frac = float(current) / float(maximum) if current is not None and maximum else 0.0
+            except (TypeError, ValueError, ZeroDivisionError):
+                frac = 0.0
+            frac = max(0.0, min(1.0, frac))
+            fill_w = int(round(bar_w * frac))
+            if fill_w > 0:
+                canvas.create_rectangle(x0, y0, x0 + fill_w, y0 + bar_h, fill=fill, outline="")
+            canvas.create_rectangle(x0, y0, x0 + bar_w, y0 + bar_h, outline="#6e2424")
 
     def _render_poe_damage_card(self) -> None:
         entry = self._selected_entry
