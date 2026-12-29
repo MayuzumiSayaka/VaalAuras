@@ -28,6 +28,7 @@ from va_death_recap import (
     export_recap_gif,
     export_recap_png,
     interpolate_curve_at,
+    pattern_from_entry,
     summarize_death_history,
 )
 from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
@@ -52,6 +53,68 @@ def _fmt_num(value) -> str:
         return f"{int(value):,}"
     except (TypeError, ValueError):
         return str(value)
+
+
+_DEBUFF_HOVER_R = 14
+_HIT_HOVER_X = 8
+
+
+def timeline_marker_text(markers, x: float, y: float) -> str | None:
+    """Text for the timeline marker under the pointer. Debuff diamonds win over hit lines."""
+    names = []
+    for marker in markers:
+        if marker.get("kind") != "debuff":
+            continue
+        dx = float(marker["x"]) - x
+        dy = float(marker["y"]) - y
+        if dx * dx + dy * dy <= _DEBUFF_HOVER_R * _DEBUFF_HOVER_R:
+            name = marker.get("text") or ""
+            if name and name not in names:
+                names.append(name)
+    if names:
+        return ", ".join(names)
+
+    best = None
+    best_dx = None
+    for marker in markers:
+        if marker.get("kind") != "hit":
+            continue
+        if y < float(marker["y0"]) - 6 or y > float(marker["y1"]) + 6:
+            continue
+        dx = abs(float(marker["x"]) - x)
+        if dx <= _HIT_HOVER_X and (best_dx is None or dx < best_dx):
+            best = marker.get("text") or ""
+            best_dx = dx
+    return best or None
+
+
+def _marker_debuff_text(ev: dict) -> str:
+    name = str(ev.get("name") or "").strip() or "Debuff"
+    extra = []
+    if ev.get("magnitude_flat") is not None:
+        extra.append(f"{ev['magnitude_flat']} stacks")
+    if ev.get("magnitude_percent") is not None:
+        extra.append(f"{ev['magnitude_percent']}%")
+    if extra:
+        return f"{name} ({', '.join(extra)})"
+    return name
+
+
+def _marker_hit_text(chunk: dict) -> str:
+    parts = []
+    if chunk.get("shield_delta"):
+        parts.append(f"{_fmt_num(abs(int(chunk['shield_delta'])))} ES")
+    if chunk.get("ward_delta"):
+        parts.append(f"{_fmt_num(abs(int(chunk['ward_delta'])))} Ward")
+    if chunk.get("life_delta"):
+        parts.append(f"{_fmt_num(abs(int(chunk['life_delta'])))} Life")
+    size = ", ".join(parts)
+    if not size:
+        size = f"{_fmt_num(abs(int(chunk.get('ehp_delta') or 0)))} EHP"
+    pct = chunk.get("ehp_pct")
+    if pct:
+        return f"{size} ({float(pct):.1f}% EHP)"
+    return size
 
 
 def _icon_match_keys(name: str) -> tuple[str, ...]:
@@ -148,6 +211,8 @@ class DeathRecapWindow:
         self._play_after_id: str | None = None
         self._view_mode = "recap"  # "recap" | "analytics"
         self._curve_bounds: tuple[float, float, int, int, int, int] | None = None
+        self._timeline_markers: list[dict] = []
+        self._timeline_drag = False
         self._nameplate_photo = None
         self._panel_photo = None
         self._status_photos: dict[tuple[str, str], object] = {}
@@ -448,11 +513,18 @@ class DeathRecapWindow:
                     scroller.scroll(notches, "units")
                 return True
             if isinstance(widget, tk.Text):
-                # The text's own binding already scrolls when it has focus.
+                # Delivered to the text itself: its own binding already scrolled.
                 if getattr(event, "widget", None) is widget:
                     return False
-                widget.yview_scroll(notches, "units")
+                widget.yview_scroll(notches * 3, "units")
                 return True
+            for card, text in (
+                (getattr(self, "_hits_card", None), getattr(self, "_hits_text", None)),
+                (getattr(self, "_audit_card", None), getattr(self, "_audit_text", None)),
+            ):
+                if card is not None and text is not None and self._widget_is_under(widget, card):
+                    text.yview_scroll(notches * 3, "units")
+                    return True
             widget = getattr(widget, "master", None)
         return False
 
@@ -676,37 +748,45 @@ class DeathRecapWindow:
             highlightthickness=1, highlightbackground=t.line, bd=0, cursor="sb_h_double_arrow",
         )
         self._timeline_canvas.pack(fill="x", pady=(4, 0))
-        self._timeline_canvas.bind("<Button-1>", self._on_timeline_scrub)
-        self._timeline_canvas.bind("<B1-Motion>", self._on_timeline_scrub)
+        self._timeline_tip = tk.Frame(
+            self._timeline_canvas, bg=t.panel,
+            highlightthickness=1, highlightbackground=t.accent_hi,
+        )
+        self._timeline_tip_label = tk.Label(
+            self._timeline_tip, bg=t.panel, fg=t.text, font=("Segoe UI", 8),
+            justify="left", anchor="w",
+        )
+        self._timeline_tip_label.pack(padx=8, pady=4)
+        self._timeline_canvas.bind("<Button-1>", self._on_timeline_press)
+        self._timeline_canvas.bind("<B1-Motion>", self._on_timeline_drag)
+        self._timeline_canvas.bind("<ButtonRelease-1>", self._on_timeline_release)
+        self._timeline_canvas.bind("<Motion>", self._on_timeline_motion)
+        self._timeline_canvas.bind("<Leave>", lambda _e: self._hide_timeline_tip())
         self._timeline_canvas.bind("<Configure>", lambda _e: self._draw_timeline())
 
         # Bottom 2-column detail panels: Hits & Debuffs | Defense Audit
         bottom = tk.Frame(parent, bg=t.bg)
         bottom.pack(fill="both", expand=True)
 
-        hits_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
-                             highlightthickness=1, highlightbackground=t.panel_border)
-        hits_card.pack(side="left", fill="both", expand=True, padx=(0, 8))
-        tk.Label(hits_card, text="Hits & Active Debuffs", bg=t.panel, fg=t.accent_hi,
-                 font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        self._hits_text = tk.Text(
-            hits_card, wrap="word", height=7, padx=8, pady=6,
-            **text_area_options(t, font=("Segoe UI", 8)),
-        )
-        self._hits_text.pack(fill="both", expand=True, pady=(5, 0))
-        self._hits_text.configure(state="disabled")
+        self._hits_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
+                                   highlightthickness=1, highlightbackground=t.panel_border)
+        self._hits_card.pack(side="left", fill="both", expand=True, padx=(0, 8))
+        hits_title = tk.Label(self._hits_card, text="Hits & Active Debuffs", bg=t.panel, fg=t.accent_hi,
+                              font=("Segoe UI", 9, "bold"))
+        hits_title.pack(anchor="w")
+        self._hits_text = self._make_scroll_text(self._hits_card)
+        self._bind_wheel_scroll(hits_title, self._hits_text)
 
-        audit_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
-                              highlightthickness=1, highlightbackground=t.panel_border)
-        audit_card.pack(side="left", fill="both", expand=True)
-        tk.Label(audit_card, text="Defense Audit (Buffs, Debuffs, Flasks, Charms, Skills)",
-                 bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        self._audit_text = tk.Text(
-            audit_card, wrap="word", height=7, padx=8, pady=6,
-            **text_area_options(t, font=("Segoe UI", 8)),
+        self._audit_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
+                                    highlightthickness=1, highlightbackground=t.panel_border)
+        self._audit_card.pack(side="left", fill="both", expand=True)
+        audit_title = tk.Label(
+            self._audit_card, text="Defense Audit (Buffs, Debuffs, Flasks, Charms, Skills)",
+            bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold"),
         )
-        self._audit_text.pack(fill="both", expand=True, pady=(5, 0))
-        self._audit_text.configure(state="disabled", spacing1=1)
+        audit_title.pack(anchor="w")
+        self._audit_text = self._make_scroll_text(self._audit_card, spacing1=1)
+        self._bind_wheel_scroll(audit_title, self._audit_text)
 
     def _build_analytics_stage(self, parent) -> None:
         t = self.theme
@@ -817,7 +897,7 @@ class DeathRecapWindow:
             if isinstance(poe, dict) and poe.get("total_damage") is not None:
                 sub = f"{_fmt_num(poe['total_damage'])} dmg · {poe.get('hits_taken') or '?'} hits"
             else:
-                sub = f"{entry.get('pattern', 'Death')} · -{_fmt_num(entry.get('total_ehp_lost'))} EHP"
+                sub = f"{pattern_from_entry(entry)} · -{_fmt_num(entry.get('total_ehp_lost'))} EHP"
             char = entry.get("character")
             if char:
                 sub = f"{char} · {sub}"
@@ -846,6 +926,8 @@ class DeathRecapWindow:
 
     def select_entry(self, recap_id: str | None) -> None:
         self._stop_playback()
+        self._timeline_drag = False
+        self._hide_timeline_tip()
         self._selected_id = recap_id
         self._selected_entry = self.store.get_entry(recap_id) if recap_id else None
         self._frame_photos.clear()
@@ -877,7 +959,7 @@ class DeathRecapWindow:
         lvl = f" (Lv {entry['area_level']})" if entry.get("area_level") else ""
         self._head_title.configure(text=f"{kind_lbl}: {char} - {area}{lvl}")
 
-        badges = [entry.get("pattern") or "Unknown"]
+        badges = [pattern_from_entry(entry)]
         if entry.get("zone_seconds") is not None:
             badges.append(f"Zone time {entry['zone_seconds']:.0f}s")
         if entry.get("logged_at"):
@@ -900,6 +982,36 @@ class DeathRecapWindow:
         self._render_nameplate()
         self._draw_timeline()
         self._render_hits_and_audit()
+
+    def _bind_wheel_scroll(self, widget, text: tk.Text) -> None:
+        def on_wheel(event, target=text):
+            notches = self._wheel_notches(event)
+            if notches:
+                target.yview_scroll(notches * 3, "units")
+            return "break"
+
+        for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            widget.bind(sequence, on_wheel)
+
+    def _make_scroll_text(self, parent, *, spacing1: int = 0) -> tk.Text:
+        t = self.theme
+        body = tk.Frame(parent, bg=t.panel)
+        body.pack(fill="both", expand=True, pady=(5, 0))
+        scroll = ttk.Scrollbar(body, orient="vertical", style="DeathRecap.Vertical.TScrollbar")
+        text = tk.Text(
+            body, wrap="word", height=7, padx=8, pady=6,
+            **text_area_options(t, font=("Segoe UI", 8)),
+        )
+        scroll.configure(command=text.yview)
+        text.configure(yscrollcommand=scroll.set, spacing1=spacing1)
+        scroll.pack(side="right", fill="y")
+        text.pack(side="left", fill="both", expand=True)
+        text.configure(state="disabled")
+        self._bind_wheel_scroll(text, text)
+        self._bind_wheel_scroll(parent, text)
+        self._bind_wheel_scroll(body, text)
+        self._bind_wheel_scroll(scroll, text)
+        return text
 
     def _set_text(self, widget: tk.Text, content: str) -> None:
         widget.configure(state="normal")
@@ -937,6 +1049,7 @@ class DeathRecapWindow:
             else:
                 widget.insert("end", run)
         widget.configure(state="disabled")
+        widget.yview_moveto(0)
 
     def _render_video_frame(self) -> None:
         c = self._video_canvas
@@ -1072,11 +1185,63 @@ class DeathRecapWindow:
         lbl.image = photo
         lbl.pack(padx=8, pady=8)
 
+    def _hide_timeline_tip(self) -> None:
+        tip = getattr(self, "_timeline_tip", None)
+        if tip is not None:
+            tip.place_forget()
+
+    def _show_timeline_tip(self, x: int, y: int, text: str) -> None:
+        self._timeline_tip_label.configure(text=text)
+        tip = self._timeline_tip
+        tip.update_idletasks()
+        tw = tip.winfo_reqwidth()
+        th = tip.winfo_reqheight()
+        canvas = self._timeline_canvas
+        width = max(1, canvas.winfo_width())
+        height = max(1, canvas.winfo_height())
+        left = x + 14
+        top = y - th - 10
+        if left + tw > width - 2:
+            left = x - tw - 14
+        if left < 2:
+            left = 2
+        if top < 2:
+            top = y + 16
+        if top + th > height - 2:
+            top = max(2, height - th - 2)
+        tip.place(x=left, y=top)
+        tip.lift()
+
+    def _on_timeline_motion(self, event) -> None:
+        if self._timeline_drag:
+            self._hide_timeline_tip()
+            return
+        text = timeline_marker_text(self._timeline_markers, event.x, event.y)
+        if not text:
+            self._hide_timeline_tip()
+            return
+        self._show_timeline_tip(event.x, event.y, text)
+
+    def _on_timeline_press(self, event) -> None:
+        self._timeline_drag = True
+        self._hide_timeline_tip()
+        self._on_timeline_scrub(event)
+
+    def _on_timeline_drag(self, event) -> None:
+        self._timeline_drag = True
+        self._hide_timeline_tip()
+        self._on_timeline_scrub(event)
+
+    def _on_timeline_release(self, _event) -> None:
+        self._timeline_drag = False
+
     def _draw_timeline(self) -> None:
         c = self._timeline_canvas
         c.delete("all")
+        self._timeline_markers = []
         entry = self._selected_entry
         if not entry:
+            self._hide_timeline_tip()
             return
         curve = entry.get("curve") or []
         w = max(200, c.winfo_width())
@@ -1134,14 +1299,28 @@ class DeathRecapWindow:
             xx = x_of(chunk["t_rel"])
             c.create_line(xx, pad_t, xx, pad_t + plot_h, fill="#6e2424", dash=(2, 2))
             c.create_polygon(xx - 4, pad_t, xx + 4, pad_t, xx, pad_t + 7, fill="#ff5544", outline="")
+            self._timeline_markers.append({
+                "kind": "hit",
+                "x": xx,
+                "y0": pad_t,
+                "y1": pad_t + plot_h,
+                "text": _marker_hit_text(chunk),
+            })
 
         # Plot debuff gained markers
         for ev in entry.get("events", ()):
             if ev.get("kind") == "debuff_gained":
                 xx = x_of(ev["t_rel"])
-                c.create_polygon(xx, pad_t + plot_h - 8, xx + 4, pad_t + plot_h - 4,
-                                 xx, pad_t + plot_h, xx - 4, pad_t + plot_h - 4,
+                cy = pad_t + plot_h - 4
+                c.create_polygon(xx, pad_t + plot_h - 8, xx + 4, cy,
+                                 xx, pad_t + plot_h, xx - 4, cy,
                                  fill="#e59a3c", outline="")
+                self._timeline_markers.append({
+                    "kind": "debuff",
+                    "x": xx,
+                    "y": cy,
+                    "text": _marker_debuff_text(ev),
+                })
 
         # Playhead cursor
         px = x_of(max(t_min, min(t_max, self._playhead_t)))
@@ -1170,7 +1349,7 @@ class DeathRecapWindow:
         chunks = entry.get("chunks") or []
         if chunks:
             hit_lines.append("Significant EHP drops:")
-            for ch in sorted(chunks, key=lambda item: item["t_rel"], reverse=True)[:10]:
+            for ch in sorted(chunks, key=lambda item: item["t_rel"], reverse=True):
                 parts = []
                 if ch.get("shield_delta"):
                     parts.append(f"{ch['shield_delta']} ES")
@@ -1219,7 +1398,7 @@ class DeathRecapWindow:
             audit_line(f"• {note}")
         for note in audit.get("charm_notes", ()):
             audit_line(f"• {note}")
-        for note in audit.get("skill_notes", ())[:6]:
+        for note in audit.get("skill_notes", ()):
             name, sep, rest = str(note).partition(": ")
             if sep and name.strip():
                 audit_runs.append(("skills", name.strip()))
@@ -1231,7 +1410,7 @@ class DeathRecapWindow:
             if audit_runs:
                 audit_runs.append("\n")
             audit_runs.append(f"Active buffs ({len(active_buffs)}):\n")
-            for name in active_buffs[:12]:
+            for name in active_buffs:
                 audit_runs.append(("buffs", name))
                 audit_runs.append(name + "\n")
         named_debuffs = [debuff for debuff in debuffs if str(debuff.get("name") or "").strip()]
@@ -1239,7 +1418,7 @@ class DeathRecapWindow:
             if audit_runs:
                 audit_runs.append("\n")
             audit_runs.append(f"Active debuffs ({len(named_debuffs)}):\n")
-            for debuff in named_debuffs[:12]:
+            for debuff in named_debuffs:
                 name = str(debuff.get("name")).strip()
                 audit_runs.append(("debuffs", name))
                 audit_runs.append(_debuff_detail(debuff) + "\n")

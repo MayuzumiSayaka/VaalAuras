@@ -556,6 +556,97 @@ def _max_low_streak(
     return best
 
 
+def _chunk_pct(chunk: dict | None) -> float:
+    if not chunk:
+        return 0.0
+    try:
+        return float(chunk.get("ehp_pct") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def classify_death_pattern(
+    *,
+    kind: str,
+    sig_chunks: list,
+    raw_chunk_count: int,
+    total_ehp_lost: float,
+    biggest_chunk: dict | None,
+    mana_emptied_at,
+    has_dot: bool,
+) -> str:
+    """Label a death. DoT / Bleedout needs a real damage-over-time effect on the player.
+
+    A run of separate hits keeps a hit label even when a bleed, poison, or other
+    damage-over-time effect was also on the player.
+    """
+    ordered = sorted(sig_chunks, key=lambda chunk: float(chunk["t_rel"]))
+    biggest_pct = _chunk_pct(biggest_chunk)
+    try:
+        mana_at = float(mana_emptied_at) if mana_emptied_at is not None else None
+    except (TypeError, ValueError):
+        mana_at = None
+
+    if biggest_chunk and biggest_pct >= 80.0:
+        return "One-Shot"
+    if mana_at is not None and mana_at >= -1.5 and kind == "death":
+        return "MoM / Mana Collapse"
+
+    recent = [chunk for chunk in ordered if float(chunk["t_rel"]) >= -1.5]
+    recent_loss = sum(abs(float(chunk["ehp_delta"])) for chunk in recent)
+    if len(recent) >= 3 and (total_ehp_lost == 0 or recent_loss >= total_ehp_lost * 0.55):
+        return "Multi-Hit Burst"
+
+    sig_loss = sum(abs(float(chunk["ehp_delta"])) for chunk in ordered)
+    hits_explain = len(ordered) >= 3 and (total_ehp_lost == 0 or sig_loss >= total_ehp_lost * 0.55)
+    if hits_explain and biggest_pct < 35.0:
+        span = float(ordered[-1]["t_rel"]) - float(ordered[0]["t_rel"]) if len(ordered) >= 2 else 0.0
+        if span <= 1.2:
+            return "Rapid Burst"
+        if len(ordered) >= 6 or raw_chunk_count >= 6:
+            return "Sustained Damage"
+        return "Multi-Hit Burst"
+
+    # No series of hits explains the loss. A bleed, poison, ignite, chaos DoT, or
+    # other damage-over-time effect has to actually be on the player.
+    if has_dot and (not biggest_chunk or biggest_pct < 35.0):
+        return "DoT / Bleedout"
+    if len(ordered) >= 2 and (float(ordered[-1]["t_rel"]) - float(ordered[0]["t_rel"])) <= 1.2:
+        return "Rapid Burst"
+    if raw_chunk_count >= 6 and (not biggest_chunk or biggest_pct < 25.0):
+        return "Sustained Damage"
+    return "Near-Death Spike" if kind == "near_death" else "Lethal Burst"
+
+
+def pattern_from_entry(entry: dict) -> str:
+    """Pattern to show for a saved recap, including ones recorded before this rule."""
+    stored = str(entry.get("pattern") or "Unknown")
+    chunks = [chunk for chunk in (entry.get("chunks") or []) if isinstance(chunk, dict)]
+    debuffs = [debuff for debuff in (entry.get("debuffs") or []) if isinstance(debuff, dict)]
+    has_dot = any("Damage over time" in (debuff.get("categories") or ()) for debuff in debuffs)
+    if not chunks:
+        if stored == "DoT / Bleedout" and not has_dot:
+            return "Near-Death Spike" if entry.get("kind") == "near_death" else "Sustained Damage"
+        return stored
+    biggest = entry.get("biggest_hit")
+    if not isinstance(biggest, dict):
+        biggest = max(chunks, key=lambda chunk: abs(float(chunk.get("ehp_delta") or 0)), default=None)
+    audit = entry.get("defense_audit") or {}
+    try:
+        total = float(entry.get("total_ehp_lost") or 0)
+        return classify_death_pattern(
+            kind=str(entry.get("kind") or "death"),
+            sig_chunks=chunks,
+            raw_chunk_count=max(len(chunks), int(entry.get("raw_chunk_count") or 0)),
+            total_ehp_lost=total,
+            biggest_chunk=biggest if isinstance(biggest, dict) else None,
+            mana_emptied_at=audit.get("mana_emptied_at"),
+            has_dot=has_dot,
+        )
+    except (TypeError, ValueError, KeyError):
+        return stored
+
+
 def analyze_telemetry(
     resource_samples: list[tuple],
     events: list[dict],
@@ -706,26 +797,16 @@ def analyze_telemetry(
         for dt in info.get("damage_types", ())
         if dt.lower() in DAMAGE_ELEMENTS
     })
-    has_dot = any("Damage over time" in info.get("categories", ()) for info in debuff_summary.values())
-
-    # Pattern classification.
-    if biggest_chunk and biggest_chunk["ehp_pct"] >= 80.0:
-        pattern = "One-Shot"
-    elif mana_emptied_at is not None and mana_emptied_at >= -1.5 and kind == "death":
-        pattern = "MoM / Mana Collapse"
-    else:
-        recent_chunks = [c for c in sig_chunks if c["t_rel"] >= -1.5]
-        recent_loss = sum(abs(c["ehp_delta"]) for c in recent_chunks)
-        if len(recent_chunks) >= 3 and (total_ehp_lost == 0 or recent_loss >= total_ehp_lost * 0.55):
-            pattern = "Multi-Hit Burst"
-        elif has_dot and (not biggest_chunk or biggest_chunk["ehp_pct"] < 35.0):
-            pattern = "DoT / Bleedout"
-        elif len(sig_chunks) >= 2 and (sig_chunks[-1]["t_rel"] - sig_chunks[0]["t_rel"]) <= 1.2:
-            pattern = "Rapid Burst"
-        elif len(chunks) >= 6 and (not biggest_chunk or biggest_chunk["ehp_pct"] < 25.0):
-            pattern = "Sustained Damage"
-        else:
-            pattern = "Near-Death Spike" if kind == "near_death" else "Lethal Burst"
+    has_dot = any("Damage over time" in (info.get("categories") or ()) for info in debuff_summary.values())
+    pattern = classify_death_pattern(
+        kind=kind,
+        sig_chunks=sig_chunks,
+        raw_chunk_count=len(chunks),
+        total_ehp_lost=total_ehp_lost,
+        biggest_chunk=biggest_chunk,
+        mana_emptied_at=mana_emptied_at,
+        has_dot=has_dot,
+    )
 
     # Defense audit.
     expired_buffs = []
@@ -1473,7 +1554,7 @@ def summarize_death_history(entries: list[dict], *, character: str = "", kind: s
     hits_list = []
 
     for e in filtered:
-        patterns[e.get("pattern") or "Unknown"] += 1
+        patterns[pattern_from_entry(e)] += 1
         area = e.get("area_name") or "Unknown area"
         areas[area] += 1
         for d in e.get("debuffs", ()):
@@ -1596,8 +1677,9 @@ def _render_annotated_frame(entry: dict, t_rel: float, jpeg_bytes: bytes) -> Ima
     if entry.get("area_name"):
         lvl = f" (Lv {entry['area_level']})" if entry.get("area_level") else ""
         parts.append(f"{entry['area_name']}{lvl}")
-    if entry.get("pattern"):
-        parts.append(entry["pattern"])
+    shown_pattern = pattern_from_entry(entry)
+    if shown_pattern and shown_pattern != "Unknown":
+        parts.append(shown_pattern)
     poe = entry.get("poe_summary")
     if isinstance(poe, dict) and poe.get("total_damage") is not None:
         elems = [
