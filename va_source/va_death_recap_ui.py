@@ -1140,7 +1140,8 @@ class DeathRecapWindow:
         pill_bg = "#961e1e" if abs(t_rel) < 0.15 else "#14121a"
         c.create_rectangle(8, 8, 90, 30, fill=pill_bg, outline=self.theme.accent)
         c.create_text(49, 19, text=stamp, fill="#faf3e8", font=("Segoe UI", 9, "bold"))
-        self._draw_video_debuffs(c, t_rel, cw, ch)
+        debuff_top = self._draw_video_debuffs(c, t_rel, cw, ch)
+        self._draw_video_life_bar(c, t_rel, cw, ch, debuff_top)
 
         point = interpolate_curve_at(self._selected_entry.get("curve", ()), t_rel)
         if point:
@@ -1173,7 +1174,8 @@ class DeathRecapWindow:
         self._status_photos[key] = photo
         return photo
 
-    def _draw_video_debuffs(self, canvas, t_rel: float, width: int, height: int) -> None:
+    def _draw_video_debuffs(self, canvas, t_rel: float, width: int, height: int) -> int | None:
+        """Draw debuff icons along the bottom. Returns the top of that row."""
         names = debuffs_active_at(self._selected_entry, t_rel)
         photos = []
         for name in names:
@@ -1182,7 +1184,7 @@ class DeathRecapWindow:
                 photos.append(photo)
         self._video_debuff_photos = photos
         if not photos:
-            return
+            return None
         size = _VIDEO_DEBUFF_PX
         gap = 6
         count = len(photos)
@@ -1195,6 +1197,29 @@ class DeathRecapWindow:
         )
         for index, photo in enumerate(photos):
             canvas.create_image(x0 + index * (size + gap), y0, image=photo, anchor="nw")
+        return y0 - 5
+
+    def _draw_video_life_bar(self, canvas, t_rel: float, width: int, height: int, debuff_top: int | None) -> None:
+        """Life bar, 250 by 10, sitting just above the debuff icons."""
+        bar_w, bar_h = 250, 10
+        x0 = max(0, (width - bar_w) // 2)
+        if debuff_top is None:
+            y0 = height - 10 - bar_h
+        else:
+            y0 = debuff_top - 4 - bar_h
+        canvas.create_rectangle(x0, y0, x0 + bar_w, y0 + bar_h, fill="#2a1214", outline="")
+        point = interpolate_curve_at((self._selected_entry or {}).get("curve") or (), t_rel)
+        life = point.get("life") if point else None
+        max_life = point.get("max_life") if point else None
+        try:
+            frac = float(life) / float(max_life) if life is not None and max_life else 0.0
+        except (TypeError, ValueError, ZeroDivisionError):
+            frac = 0.0
+        frac = max(0.0, min(1.0, frac))
+        fill_w = int(round(bar_w * frac))
+        if fill_w > 0:
+            canvas.create_rectangle(x0, y0, x0 + fill_w, y0 + bar_h, fill="#ff2a22", outline="")
+        canvas.create_rectangle(x0, y0, x0 + bar_w, y0 + bar_h, outline="#6e2424")
 
     def _render_poe_damage_card(self) -> None:
         entry = self._selected_entry
