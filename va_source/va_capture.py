@@ -1390,7 +1390,7 @@ class CaptureWorker:
                                 if warned_monitor != game_mon:
                                     warned_monitor = game_mon
                                     msg = (f"Path of Exile 2 is on Monitor {game_mon} "
-                                           f"(selected: Monitor {monitor_idx}). Switch Monitor in Setup.")
+                                           f"(selected: Monitor {monitor_idx}). Switch Monitor in Settings.")
                                     self.messages.put(("log", (msg, msg)))
                                     if perf_mon is not None:
                                         perf_mon.record_event(
@@ -2232,6 +2232,7 @@ class CaptureWorker:
                 skill_roster = _SkillRosterScan(now)
                 roster_art_cache = {}
                 last_skill_rescan = None
+                last_sent_skill_assignments = None
                 catalog_obj = getattr(self, "skill_catalog", None)
                 if catalog_obj is not None and hasattr(catalog_obj, "set_device"):
                     catalog_obj.set_device(device if use_gpu else None)
@@ -3113,7 +3114,7 @@ class CaptureWorker:
                         )
                         if scan_boss:
                             boss_crop = screen_crops.get("boss") if isinstance(screen_crops, dict) else None
-                            if boss_crop is None and not want_screen_probe:
+                            if boss_crop is None and cpu_frame is not None and not want_screen_probe:
                                 boss_crop = grab_screen_region(boss_box)
                             if boss_crop is not None:
                                 if boss_detector is None and not boss_detector_failed:
@@ -3131,7 +3132,7 @@ class CaptureWorker:
                                     self.messages.put(("boss_frame", (stop_event, started, obs)))
                         if extra_rois and recap_recorder is not None:
                             rep_crop = screen_crops.get("replay") if isinstance(screen_crops, dict) else None
-                            if rep_crop is None and "replay" in extra_rois and not want_screen_probe:
+                            if rep_crop is None and cpu_frame is not None and "replay" in extra_rois and not want_screen_probe:
                                 rep_crop = grab_screen_region(replay_box)
                             if rep_crop is not None:
                                 recap_recorder.submit_replay_frame(started, rep_crop)
@@ -3420,6 +3421,8 @@ class CaptureWorker:
                                 if in_safe_area is None:
                                     glory_trackers.clear()
                                 gray_skill_bar = gray
+                                if not gray:
+                                    last_sent_skill_assignments = None
                                 self.messages.put(("gray_skill_bar", (stop_event, gray)))
                             gray_candidate = gray
 
@@ -3638,6 +3641,7 @@ class CaptureWorker:
                             catalog = getattr(self, "skill_catalog", None)
                             if new_skill_hud or rescan is not None:
                                 roster_art_cache.clear()
+                                last_sent_skill_assignments = None
                             protected_detect_ids = set()
                             slot_grids = {}
                             town_gray = False
@@ -3764,7 +3768,8 @@ class CaptureWorker:
                                 if rescan is not None:
                                     last_skill_rescan = rescan
                                     self.messages.put(("skill_rescan", (rescan, matches)))
-                                elif matches:
+                                elif matches and matches != last_sent_skill_assignments:
+                                    last_sent_skill_assignments = dict(matches)
                                     self.messages.put(("skill_assignments", (stop_event, matches)))
                             if ran_catalog_scan or (rescan is not None and matches is not None):
                                 is_transition = rescan is not None or new_skill_hud

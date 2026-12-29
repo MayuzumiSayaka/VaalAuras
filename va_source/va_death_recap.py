@@ -1001,8 +1001,16 @@ class DeathRecapRecorder:
         if bgr_crop is None or bgr_crop.size == 0 or not self.wants_replay_frame(now):
             return
         self._last_replay_submit = now
+        if self._encode_queue.full():
+            return
+        if bgr_crop.ndim == 3 and bgr_crop.shape[2] == 4:
+            frame = cv2.cvtColor(bgr_crop, cv2.COLOR_BGRA2BGR)
+        elif bgr_crop.ndim == 3 and bgr_crop.shape[2] == 3:
+            frame = bgr_crop.copy()
+        else:
+            frame = bgr_crop[:, :, :3].copy()
         try:
-            self._encode_queue.put_nowait((now, bgr_crop[:, :, :3].copy()))
+            self._encode_queue.put_nowait((now, frame))
         except queue.Full:
             pass
 
