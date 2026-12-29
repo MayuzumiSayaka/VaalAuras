@@ -72,6 +72,7 @@ from va_config import (
     FLASK_ORIENTATIONS,
     FOREGROUND_POLL_INTERVAL,
     CUSTOM_EFFECT_BARS,
+    buff_weapon_set_holds,
     effect_bar_label,
     effect_bars,
     effect_capture_enabled,
@@ -479,8 +480,14 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 if name not in merged:
                     merged[name] = dict(rule)
                 else:
-                    for field in ("threshold_op", "threshold_value", "threshold_unit", "expire_seconds", "show_when_missing"):
-                        if field in rule and field not in merged[name]:
+                    for field in ("threshold_op", "threshold_value", "threshold_unit", "expire_seconds",
+                                  "show_when_missing", "weapon_set_dependency"):
+                        if field not in rule:
+                            continue
+                        if field == "weapon_set_dependency":
+                            if rule.get(field) is True:
+                                merged[name][field] = True
+                        elif field not in merged[name]:
                             merged[name][field] = rule[field]
         return merged
 
@@ -3364,6 +3371,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             tracker.clear()
                             self._sound_alert_state.reset(kind)
                         elif observations is not None:
+                            if kind == "buffs":
+                                tracker.set_duration_holds(buff_weapon_set_holds(self.settings))
                             tracker.update(observations, now=captured_at)
                             current_views = tracker.current(captured_at)
                             rules_map = self._effect_rules_map(kind)

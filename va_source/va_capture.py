@@ -41,6 +41,7 @@ from va_config import (
     LABEL_REQUIRED_RESOURCES,
     EFFECT_CATALOGS,
     EFFECT_SCAN_INTERVAL,
+    buff_weapon_set_holds,
     FOREGROUND_POLL_INTERVAL,
     effect_capture_enabled,
     exerted_counter_config,
@@ -68,7 +69,7 @@ from va_death_recap import (
     enemy_nameplate_box,
     replay_capture_box,
 )
-from va_debuff_tracking import fill_unread_debuff_badges
+from va_debuff_tracking import DebuffTracker, fill_unread_debuff_badges
 from va_game_screens import (
     GAME_SCREEN_POLL_INTERVAL, GameScreenDetector, gameplay_capture_box,
     panel_capture_box, pause_capture_box,
@@ -2249,6 +2250,7 @@ class CaptureWorker:
                 last_capture_check = time.monotonic()
                 monitor_width, monitor_height = monitor["width"], monitor["height"]
                 effect_scans = {}
+                buff_hold_tracker = DebuffTracker()
                 for group, detector_type in (("debuffs", DebuffDetector), ("buffs", BuffDetector)):
                     x, y, w, h = detector_type.capture_box(monitor_width, monitor_height)
                     effect_scans[group] = SimpleNamespace(
@@ -2393,7 +2395,19 @@ class CaptureWorker:
                                 scan.same_obs_count = 1
                             self.messages.put((group, (stop_event, now, observations, message, None)))
                             if recap_recorder is not None and observations is not None:
-                                recap_recorder.record_effects(now, group, observations)
+                                recorded = observations
+                                if group == "buffs":
+                                    holds = buff_weapon_set_holds(self.settings)
+                                    buff_hold_tracker.set_duration_holds(holds)
+                                    buff_hold_tracker.update(observations, now=now)
+                                    present = {obs.name for obs in observations}
+                                    extra = tuple(
+                                        view for view in buff_hold_tracker.current(now)
+                                        if view.name in holds and view.name not in present
+                                    )
+                                    if extra:
+                                        recorded = (*observations, *extra)
+                                recap_recorder.record_effects(now, group, recorded)
                             scan.last_sent_obs = observations
                             scan.last_sent_msg = message
                             scan.last_sent_at = now

@@ -475,12 +475,15 @@ def summarize_share_code(code: str) -> dict:
         sb_count = sum(1 for r in rules.values() if isinstance(r.get("stack_bar"), dict))
         miss_count = sum(1 for r in rules.values() if r.get("show_when_missing"))
         exp_count = sum(1 for r in rules.values() if r.get("expire_seconds"))
+        hold_count = sum(1 for r in rules.values() if r.get("weapon_set_dependency"))
         if sb_count:
             extras.append(f"{sb_count} stack bar(s)")
         if miss_count:
             extras.append(f"{miss_count} missing alert(s)")
         if exp_count:
             extras.append(f"{exp_count} expiring flash(es)")
+        if hold_count:
+            extras.append(f"{hold_count} weapon set buff(s)")
         if extras:
             lines.append(f"Extras: {', '.join(extras)}")
         return {

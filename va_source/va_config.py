@@ -13,7 +13,12 @@ from va_assets import (
     resolve_asset,
     resolve_asset_dir,
 )
-from va_debuff_rules import DEBUFF_SLOTS, DEFAULT_DEBUFF_GLOW, DEFAULT_EFFECT_SLOT_COUNT
+from va_debuff_rules import (
+    DEBUFF_SLOTS,
+    DEFAULT_DEBUFF_GLOW,
+    DEFAULT_EFFECT_SLOT_COUNT,
+    weapon_set_hold_names,
+)
 from va_hotkeys import DEFAULT_HOTKEYS
 
 
@@ -766,6 +771,25 @@ def effect_bar_label(group, kind):
 
 def effect_capture_enabled(settings, kind, *, include_custom=True):
     return any(settings[group]["enabled"] for group, _ in effect_bars(settings, kind, include_custom=include_custom))
+
+
+def buff_weapon_set_holds(settings) -> frozenset:
+    """Buffs that stay on the overlay until their own timer ends."""
+    pairs = []
+    for group, _kind in effect_bars(settings, "buffs"):
+        cfg = settings.get(group) or {}
+        if not isinstance(cfg, dict):
+            continue
+        rules = cfg.get("rules") or {}
+        if not isinstance(rules, dict):
+            continue
+        if cfg.get("enabled", True):
+            pairs.extend(rules.items())
+            continue
+        for name, rule in rules.items():
+            if isinstance(rule, dict) and rule.get("weapon_set_dependency") is False:
+                pairs.append((name, rule))
+    return weapon_set_hold_names(pairs)
 
 
 CD_SWIPE_STEPS = 96     # angular resolution of the cooldown swipe

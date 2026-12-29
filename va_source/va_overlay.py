@@ -1316,6 +1316,7 @@ class OverlayRenderer:
                             (rule.get("display") != "hidden" and (
                                 rule.get("glow_enabled") or rule.get("show_when_missing")
                                 or rule.get("expire_seconds") or rule.get("threshold_op")
+                                or rule.get("weapon_set_dependency")
                             ))}
                 active = [view for view in active if view.name not in assigned or view.name in rules]
 
@@ -1371,7 +1372,8 @@ class OverlayRenderer:
     def _sample_effects(self, group, rules, *, include_examples):
         names = [name for name, rule in rules.items()
                  if rule.get("display") in (*DEBUFF_SLOTS, "auto") or rule.get("glow_enabled")
-                 or rule.get("show_when_missing") or rule.get("expire_seconds") or rule.get("threshold_op")]
+                 or rule.get("show_when_missing") or rule.get("expire_seconds") or rule.get("threshold_op")
+                 or rule.get("weapon_set_dependency")]
         if group == "buffs":
             examples = {"Freezing Mark": (10, None, None), "Scavenged Plating": (8, None, 2), "Guard": (4, None, 242)}
         else:

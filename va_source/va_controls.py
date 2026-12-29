@@ -116,6 +116,7 @@ from va_debuff_rules import (
     debuff_damage_types,
     normalize_debuff_rules,
     starter_rule_pack_names,
+    weapon_set_dependency_enabled,
 )
 from va_hotkeys import DEFAULT_HOTKEYS, HOTKEY_LABELS, hotkey_from_event, hotkey_label
 from va_tray import tray_supported
@@ -2597,6 +2598,8 @@ class SettingsControls:
                     details.append(glow)
                 if rule.get("show_when_missing"):
                     details.append("Missing")
+                if rule.get("weapon_set_dependency"):
+                    details.append("Weapon set")
                 if rule.get("expire_seconds"):
                     details.append(f"≤{rule['expire_seconds']:g}s")
                 if rule.get("threshold_op"):
@@ -2779,6 +2782,17 @@ class SettingsControls:
                 lambda: self._save_effect_rule(group, show_when_missing=bool(ui.show_missing.get())),
             )
             ui.show_missing_chk.pack(anchor="w", pady=(1, 2))
+
+        ui.weapon_set = tk.BooleanVar(value=False)
+        ui.weapon_set_chk = None
+        if not is_debuff:
+            ui.weapon_set_chk = self._themed_checkbox(
+                parent, "Weapon Set Dependency", ui.weapon_set,
+                lambda: self._save_effect_rule(
+                    group, weapon_set_dependency=bool(ui.weapon_set.get()),
+                ),
+            )
+            ui.weapon_set_chk.pack(anchor="w", pady=(1, 2))
 
         ui.expire_var = tk.StringVar(value="0")
         exp_row = self._field(parent, "Flash when expiring ≤")
@@ -2972,6 +2986,9 @@ class SettingsControls:
         if ui.show_missing_chk is not None:
             ui.show_missing.set(bool(rule.get("show_when_missing", False)))
             ui.show_missing_chk.config(state="normal" if name else "disabled")
+        if ui.weapon_set_chk is not None:
+            ui.weapon_set.set(bool(name) and weapon_set_dependency_enabled(name, rule))
+            ui.weapon_set_chk.config(state="normal" if name else "disabled")
         exp_val = rule.get("expire_seconds", 0)
         ui.expire_var.set(f"{exp_val:g}" if exp_val else "0")
         ui.expire_spin.config(state="normal" if name else "disabled")

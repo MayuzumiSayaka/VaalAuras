@@ -16,6 +16,8 @@ THRESHOLD_OP_LABELS = {"Off": "", "≥": ">=", "≤": "<=", "=": "="}
 THRESHOLD_UNITS = ("auto", "stacks", "percent")
 THRESHOLD_UNIT_LABELS = {"Auto": "auto", "Stacks": "stacks", "%": "percent"}
 EXPIRE_SECONDS_RANGE = (0.0, 30.0)
+# These buffs leave the HUD on a weapon swap while the effect is still running.
+WEAPON_SET_DEFAULT_BUFFS = frozenset(("Blood Harvest",))
 
 # Names match the bundled icon catalog. Effects can appear in several filters.
 # Sources: https://poe2db.tw/us/Debuffs, https://poe2db.tw/us/Buff and the linked effect definitions.
@@ -246,6 +248,31 @@ def effect_matches_threshold(effect, rule) -> bool:
     return value == target
 
 
+def weapon_set_dependency_enabled(name, rule=None) -> bool:
+    """True when a vanished buff should keep its remaining duration."""
+    if isinstance(rule, dict) and "weapon_set_dependency" in rule:
+        return rule.get("weapon_set_dependency") is True
+    return name in WEAPON_SET_DEFAULT_BUFFS
+
+
+def weapon_set_hold_names(rules) -> frozenset:
+    """Buff names that stay up until their timer ends after the icon disappears."""
+    enabled = set()
+    disabled = set()
+    for name, rule in rules:
+        if not isinstance(name, str) or not name.strip():
+            continue
+        data = rule if isinstance(rule, dict) else {}
+        if "weapon_set_dependency" in data:
+            if data.get("weapon_set_dependency") is True:
+                enabled.add(name)
+            else:
+                disabled.add(name)
+        elif name in WEAPON_SET_DEFAULT_BUFFS:
+            enabled.add(name)
+    return frozenset(enabled | (WEAPON_SET_DEFAULT_BUFFS - disabled))
+
+
 def effect_is_expiring(effect, rule) -> bool:
     """Return True when a timed effect is within its rule's expiring-soon threshold."""
     if not isinstance(rule, dict):
@@ -285,6 +312,11 @@ def normalize_debuff_rules(value):
                 rule["glow_style"] = style
         if data.get("show_when_missing") is True:
             rule["show_when_missing"] = True
+        dependency = data.get("weapon_set_dependency")
+        if dependency is True or (name in WEAPON_SET_DEFAULT_BUFFS and dependency is not False):
+            rule["weapon_set_dependency"] = True
+        elif name in WEAPON_SET_DEFAULT_BUFFS and dependency is False:
+            rule["weapon_set_dependency"] = False
         if "expire_seconds" in data:
             try:
                 sec = round(float(data["expire_seconds"]), 1)
@@ -337,7 +369,7 @@ def place_debuffs(active, rules, show_unconfigured, slot_count=DEFAULT_EFFECT_SL
                 pinned.setdefault(display, effect)
         elif (show_unconfigured or display == "auto" or rule.get("glow_enabled")
               or rule.get("show_when_missing") or rule.get("expire_seconds")
-              or rule.get("threshold_op")):
+              or rule.get("threshold_op") or rule.get("weapon_set_dependency")):
             automatic.append(effect)
     free = (slot for slot in slots if slot not in reserved)
     pinned.update(zip(free, automatic))

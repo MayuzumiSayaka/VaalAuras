@@ -176,10 +176,30 @@ class DebuffTracker:
     def __init__(self) -> None:
         self._states: list[_DebuffState] = []
         self._countdown_rate = 1.0
+        self._duration_holds: frozenset[str] = frozenset()
 
     def clear(self) -> None:
         self._states.clear()
         self._countdown_rate = 1.0
+
+    def set_duration_holds(self, names) -> None:
+        """Keep these buffs on the overlay until the last seen timer runs out."""
+        self._duration_holds = frozenset(
+            name for name in (names or ()) if isinstance(name, str) and name
+        )
+
+    def _unseen_hold_remaining(self, state: _DebuffState, now: float) -> float | None:
+        """Seconds left on a buff that left the HUD, or None when it should not be held."""
+        if state.observation.name not in self._duration_holds:
+            return None
+        rate = state.countdown_rate or 1.0
+        if state.timer_frozen and state.last_seconds is not None:
+            state.timer_frozen = False
+            state.deadline = state.last_seen + float(state.last_seconds) / rate
+            state.badge_since = state.last_seen
+        if state.deadline is None:
+            return None
+        return (state.deadline - now) * rate
 
     def temporal_chains_rate(self) -> float:
         curses = [state for state in self._states if state.observation.name == TEMPORAL_CHAINS]
@@ -224,8 +244,15 @@ class DebuffTracker:
 
         # Briefly bridge a missed icon during a HUD row transition. A new icon
         # occupying an old slot is evidence that the row has already changed.
+        # Weapon-set buffs are the exception: the icon leaves on a weapon swap
+        # while the effect keeps running, so they stay until that timer ends.
         for matches in previous.values():
             for state in matches:
+                held = self._unseen_hold_remaining(state, now)
+                if held is not None:
+                    if held > 0:
+                        states.append(state)
+                    continue
                 grace = DEBUFF_MISS_GRACE
                 if state.countdown_rate < 1.0 and state.deadline is not None and state.deadline > now:
                     # Preserve a running swipe through brief gaps in slowed HUD reads.
@@ -237,6 +264,16 @@ class DebuffTracker:
     def current(self, now: float | None = None) -> list[TrackedDebuff]:
         """Order untimed, timed by nearest expiry, then effects with unread captions."""
         now = time.monotonic() if now is None else now
+        if self._duration_holds:
+            alive = []
+            for state in self._states:
+                if (state.observation.name in self._duration_holds
+                        and now - state.last_seen > DEBUFF_MISS_GRACE):
+                    left = self._unseen_hold_remaining(state, now)
+                    if left is not None and left <= 0:
+                        continue
+                alive.append(state)
+            self._states = alive
 
         def sort_key(view: TrackedDebuff) -> tuple[int, float, int]:
             if view.remaining_seconds is not None:
