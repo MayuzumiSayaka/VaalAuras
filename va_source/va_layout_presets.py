@@ -656,7 +656,12 @@ def apply_layout(settings, layout, *, include_custom=True):
             if group in settings and group in layout:
                 settings[group].update({field: layout[group][field] for field in EFFECT_LAYOUT_FIELDS
                                         if field in layout[group]})
-    settings["charms"] = layout["charms"] if "charms" in layout else deepcopy(DEFAULT_SETTINGS["charms"])
+    if "charms" in layout:
+        settings["charms"].update({field: layout["charms"][field] for field in CHARM_LAYOUT_FIELDS
+                                   if field in layout["charms"]})
+    else:
+        for field in CHARM_LAYOUT_FIELDS:
+            settings["charms"][field] = deepcopy(DEFAULT_SETTINGS["charms"][field])
     if "flasks" in layout:
         settings["flasks"]["orientation"] = "Vertical"
         settings["flasks"].update({field: layout["flasks"][field] for field in FLASK_LAYOUT_FIELDS
