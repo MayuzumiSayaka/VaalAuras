@@ -69,7 +69,7 @@ from va_death_recap import (
     enemy_nameplate_box,
     replay_capture_box,
 )
-from va_debuff_tracking import DebuffTracker, fill_unread_debuff_badges
+from va_debuff_tracking import DebuffTracker, TEMPORAL_CHAINS, fill_unread_debuff_badges
 from va_game_screens import (
     GAME_SCREEN_POLL_INTERVAL, GameScreenDetector, gameplay_capture_box,
     panel_capture_box, pause_capture_box,
@@ -2251,14 +2251,15 @@ class CaptureWorker:
                 monitor_width, monitor_height = monitor["width"], monitor["height"]
                 effect_scans = {}
                 buff_hold_tracker = DebuffTracker()
+                buff_hold_tc_rate = 1.0
                 for group, detector_type in (("debuffs", DebuffDetector), ("buffs", BuffDetector)):
                     x, y, w, h = detector_type.capture_box(monitor_width, monitor_height)
                     effect_scans[group] = SimpleNamespace(
                         detector_type=detector_type, box=(x, y, x + w, y + h),
                         detector=None, failed=False, visible=False, prefer_mss=False,
                         mss_wins=0, last_scan=-math.inf, last_probe=-math.inf,
-                        last_sent_obs=None, last_sent_msg=None, last_sent_at=-math.inf,
-                        same_obs_count=0, empty_since=None,
+                        last_sent_obs=None, last_sent_msg=None, last_held_names=(),
+                        last_sent_at=-math.inf, same_obs_count=0, empty_since=None,
                     )
                 charm_box = _clamp_box(charm_capture_box(monitor_height), monitor_width, monitor_height)
                 charm_detector = CharmDetector(probe_ocr)
@@ -2324,8 +2325,26 @@ class CaptureWorker:
                         active_death_watch_until = end_ts + 60.0
                     self.messages.put(("death_recap_saved", (stop_event, saved["id"], saved)))
 
+                def clear_buff_holds(*, reset_overlay=False):
+                    nonlocal buff_hold_tc_rate
+                    buff_hold_tracker.clear()
+                    buff_hold_tc_rate = 1.0
+                    buff_scan = effect_scans.get("buffs")
+                    if buff_scan is not None:
+                        if reset_overlay and buff_scan.visible:
+                            self.messages.put(("buffs", (stop_event, time.monotonic(), (), None, None)))
+                            buff_scan.visible = False
+                        buff_scan.last_held_names = ()
+                        if reset_overlay:
+                            buff_scan.last_sent_obs = None
+                            buff_scan.last_sent_msg = None
+                            buff_scan.last_sent_at = -math.inf
+                            buff_scan.same_obs_count = 0
+                            buff_scan.empty_since = None
+
                 def publish_effect_scans(active_scans, upper_frame, upper_source, upper_box,
                                          fallback_groups, fallback, now, *, retain_when_empty=False):
+                    nonlocal buff_hold_tc_rate
                     if active_scans:
                         def effect_crop(frame, box):
                             if frame is None:
@@ -2368,6 +2387,29 @@ class CaptureWorker:
                             # A covered HUD has nothing to read. Keep the last timer until a real badge returns.
                             if retain_when_empty and not observations:
                                 continue
+                            if group == "debuffs" and observations is not None:
+                                tc = [obs for obs in observations if obs.name == TEMPORAL_CHAINS]
+                                if not tc:
+                                    buff_hold_tc_rate = 1.0
+                                else:
+                                    mags = [abs(obs.magnitude_percent) for obs in tc if obs.magnitude_percent is not None]
+                                    if mags:
+                                        buff_hold_tc_rate = max(0.25, 1.0 - max(mags) / 100)
+                                buff_hold_tracker.set_countdown_rate(buff_hold_tc_rate, now)
+                            recorded = observations
+                            held_names = ()
+                            if group == "buffs" and observations is not None:
+                                holds = buff_weapon_set_holds(self.settings)
+                                buff_hold_tracker.set_duration_holds(holds)
+                                buff_hold_tracker.update(observations, now=now)
+                                present = {obs.name for obs in observations}
+                                extra = tuple(
+                                    view for view in buff_hold_tracker.current(now)
+                                    if view.name in holds and view.name not in present
+                                )
+                                if extra:
+                                    recorded = (*observations, *extra)
+                                    held_names = tuple(view.name for view in extra)
                             if observations == ():
                                 if scan.empty_since is None:
                                     scan.empty_since = now
@@ -2377,6 +2419,7 @@ class CaptureWorker:
                                 scan.visible
                                 and observations == scan.last_sent_obs
                                 and message == scan.last_sent_msg
+                                and held_names == scan.last_held_names
                             )
                             if same_payload:
                                 scan.same_obs_count += 1
@@ -2394,22 +2437,11 @@ class CaptureWorker:
                             else:
                                 scan.same_obs_count = 1
                             self.messages.put((group, (stop_event, now, observations, message, None)))
-                            if recap_recorder is not None and observations is not None:
-                                recorded = observations
-                                if group == "buffs":
-                                    holds = buff_weapon_set_holds(self.settings)
-                                    buff_hold_tracker.set_duration_holds(holds)
-                                    buff_hold_tracker.update(observations, now=now)
-                                    present = {obs.name for obs in observations}
-                                    extra = tuple(
-                                        view for view in buff_hold_tracker.current(now)
-                                        if view.name in holds and view.name not in present
-                                    )
-                                    if extra:
-                                        recorded = (*observations, *extra)
+                            if recap_recorder is not None and recorded is not None:
                                 recap_recorder.record_effects(now, group, recorded)
                             scan.last_sent_obs = observations
                             scan.last_sent_msg = message
+                            scan.last_held_names = held_names
                             scan.last_sent_at = now
                             scan.visible = True
 
@@ -2553,6 +2585,7 @@ class CaptureWorker:
                         if life_zero and in_safe_area is not True:
                             self.messages.put(("player_dead", (stop_event, True)))
                             save_death_recap(now, kind="death")
+                            clear_buff_holds()
                         elif (snap["life"][0] and snap["life"][0] > 0
                               and active_death_id is not None and (now - last_death_saved_at) >= 3.0):
                             active_death_watch_until = -math.inf
@@ -2609,9 +2642,11 @@ class CaptureWorker:
                                         scan.visible = False
                                     scan.last_sent_obs = None
                                     scan.last_sent_msg = None
+                                    scan.last_held_names = ()
                                     scan.last_sent_at = -math.inf
                                     scan.same_obs_count = 0
                                     scan.empty_since = None
+                                clear_buff_holds()
                                 last_union_cache = (None, None, -math.inf)
                                 if charm_views:
                                     charm_detector.clear()
@@ -2660,7 +2695,9 @@ class CaptureWorker:
                             death_revision = area_log.death_revision
                             self.messages.put(("player_dead", (stop_event, True)))
                             save_death_recap(started, kind="death", meta=getattr(area_log, "last_death", None))
+                            clear_buff_holds()
                         if character_relogged:
+                            clear_buff_holds(reset_overlay=True)
                             if recap_recorder is not None:
                                 recap_recorder.clear_live()
                                 active_death_watch_until = -math.inf
@@ -2679,6 +2716,7 @@ class CaptureWorker:
                                     gpu_crnn._corridor_cache.clear()
                             self.messages.put(("character_relogged", stop_event))
                         if area_loaded:
+                            clear_buff_holds(reset_overlay=True)
                             self.messages.put(("player_dead", (stop_event, False)))
                             if recap_recorder is not None:
                                 recap_recorder.clear_live()

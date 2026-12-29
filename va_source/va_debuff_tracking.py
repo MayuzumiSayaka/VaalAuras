@@ -81,6 +81,7 @@ class _DebuffState:
     countdown_rate: float = 1.0
     badge_since: float = 0.0
     timer_frozen: bool = False
+    held_unseen: bool = False
 
     def set_countdown_rate(self, rate: float, now: float) -> None:
         if self.deadline is not None and rate != self.countdown_rate:
@@ -90,35 +91,47 @@ class _DebuffState:
         self.countdown_rate = rate
 
     def update(self, observation: DebuffObservation, now: float) -> None:
+        was_held = self.held_unseen and (now - self.last_seen) > DEBUFF_MISS_GRACE
+        self.held_unseen = False
         self.observation = observation
         self.last_seen = now
         seconds = observation.duration_seconds
         if seconds is not None:
-            same_badge = self.last_seconds is not None and seconds == self.last_seconds
-            if not same_badge:
-                self.badge_since = now
             latest = now + seconds / self.countdown_rate
-            stalled = (
-                same_badge
-                and (now - self.badge_since) * self.countdown_rate > _TIMER_STALL_SECONDS
-            )
-            if stalled:
-                self.timer_frozen = True
-            else:
-                was_frozen = self.timer_frozen
+            if was_held:
+                # Reappeared after a weapon-swap hold: avoid stale stall freezes or shortening a refreshed timer.
                 self.timer_frozen = False
-                if (
-                    self.deadline is None
-                    or self.last_seconds is None
-                    or seconds > self.last_seconds
-                    or was_frozen
-                ):
+                self.badge_since = now
+                if self.deadline is None or latest > self.deadline + 1.0 / self.countdown_rate:
                     self.deadline = latest
-                    if self.last_seconds is None or seconds > self.last_seconds:
-                        self.starting_seconds = max(1, seconds)
-                elif seconds < self.last_seconds:
-                    # A lower badge can shorten the timer. Only a higher badge can extend it.
-                    self.deadline = min(self.deadline, latest)
+                    self.starting_seconds = max(self.starting_seconds, seconds)
+                elif latest < self.deadline:
+                    self.deadline = latest
+            else:
+                same_badge = self.last_seconds is not None and seconds == self.last_seconds
+                if not same_badge:
+                    self.badge_since = now
+                stalled = (
+                    same_badge
+                    and (now - self.badge_since) * self.countdown_rate > _TIMER_STALL_SECONDS
+                )
+                if stalled:
+                    self.timer_frozen = True
+                else:
+                    was_frozen = self.timer_frozen
+                    self.timer_frozen = False
+                    if (
+                        self.deadline is None
+                        or self.last_seconds is None
+                        or seconds > self.last_seconds
+                        or was_frozen
+                    ):
+                        self.deadline = latest
+                        if self.last_seconds is None or seconds > self.last_seconds:
+                            self.starting_seconds = max(1, seconds)
+                    elif seconds < self.last_seconds:
+                        # A lower badge can shorten the timer. Only a higher badge can extend it.
+                        self.deadline = min(self.deadline, latest)
             self.last_seconds = seconds
         elif not observation.timer_visible:
             self.deadline = None
@@ -251,7 +264,10 @@ class DebuffTracker:
                 held = self._unseen_hold_remaining(state, now)
                 if held is not None:
                     if held > 0:
+                        state.held_unseen = True
                         states.append(state)
+                    continue
+                if state.held_unseen:
                     continue
                 grace = DEBUFF_MISS_GRACE
                 if state.countdown_rate < 1.0 and state.deadline is not None and state.deadline > now:
@@ -264,13 +280,12 @@ class DebuffTracker:
     def current(self, now: float | None = None) -> list[TrackedDebuff]:
         """Order untimed, timed by nearest expiry, then effects with unread captions."""
         now = time.monotonic() if now is None else now
-        if self._duration_holds:
+        if any(state.held_unseen for state in self._states):
             alive = []
             for state in self._states:
-                if (state.observation.name in self._duration_holds
-                        and now - state.last_seen > DEBUFF_MISS_GRACE):
+                if state.held_unseen:
                     left = self._unseen_hold_remaining(state, now)
-                    if left is not None and left <= 0:
+                    if left is None or left <= 0:
                         continue
                 alive.append(state)
             self._states = alive

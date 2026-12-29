@@ -887,6 +887,7 @@ def analyze_telemetry(
         "total_ehp_lost": int(total_ehp_lost),
         "biggest_hit": biggest_chunk,
         "fatal_t_rel": round(float(fatal_t_rel), 3),
+        "raw_chunk_count": len(chunks),
         "chunks": sig_chunks[-24:],
         "curve": curve,
         "events": rel_events[-60:],
@@ -1744,7 +1745,7 @@ def export_recap_png(entry: dict, frames: list[tuple[float, bytes]], output_path
         f_small = _load_export_font(12)
         title = f"{entry.get('character') or 'VaalAuras'} - {entry.get('area_name') or 'Death Recap'}"
         draw.text((16, 16), title, fill=(242, 212, 156), font=f_bold)
-        draw.text((16, 48), f"Pattern: {entry.get('pattern', 'Unknown')}  ·  EHP Lost: {entry.get('total_ehp_lost', 0)}",
+        draw.text((16, 48), f"Pattern: {pattern_from_entry(entry)}  ·  EHP Lost: {entry.get('total_ehp_lost', 0)}",
                   fill=(230, 224, 218), font=f_small)
         audit = entry.get("defense_audit") or {}
         lines = (

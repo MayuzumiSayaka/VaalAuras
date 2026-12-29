@@ -510,9 +510,14 @@ class SettingsControls:
         style.configure("Vaal.TCombobox", fieldbackground=theme.panel_2, background=theme.panel_3,
                         foreground=theme.text, arrowcolor=theme.accent, bordercolor=theme.line,
                         lightcolor=theme.panel_2, darkcolor=theme.panel_2, padding=(8, 5))
-        style.map("Vaal.TCombobox", fieldbackground=[("readonly", theme.panel_2)],
-                  foreground=[("readonly", theme.text)], selectbackground=[("readonly", theme.panel_2)],
-                  selectforeground=[("readonly", theme.text)], bordercolor=[("focus", theme.accent)])
+        style.map("Vaal.TCombobox",
+                  fieldbackground=[("disabled", theme.panel_2), ("readonly", theme.panel_2)],
+                  background=[("disabled", theme.panel_2)],
+                  foreground=[("disabled", theme.muted), ("readonly", theme.text)],
+                  arrowcolor=[("disabled", theme.muted)],
+                  selectbackground=[("readonly", theme.panel_2)],
+                  selectforeground=[("readonly", theme.text)],
+                  bordercolor=[("focus", theme.accent), ("disabled", theme.line)])
         style.configure("Vaal.Vertical.TScrollbar", background=theme.panel_3, troughcolor=theme.panel,
                         arrowcolor=theme.accent, bordercolor=theme.panel, lightcolor=theme.panel_3,
                         darkcolor=theme.panel_3, gripcount=0, relief="flat")

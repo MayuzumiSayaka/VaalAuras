@@ -1336,6 +1336,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _appearance_changed(self, *, refit_preview=True):
         if refit_preview:
             self._preview_fit_key = None
+        buff_tracker = getattr(self, "_effect_trackers", {}).get("buffs")
+        if buff_tracker is not None and hasattr(buff_tracker, "set_duration_holds"):
+            buff_tracker.set_duration_holds(buff_weapon_set_holds(self.settings))
         self._ui_dirty_counter += 1
         self._apply_overlay_geometry()
         self._schedule_save()
@@ -3226,6 +3229,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 elif kind == "character_relogged":
                     if value is self.stop_event and not value.is_set():
                         self._player_dead = False
+                        for tracker in getattr(self, "_effect_trackers", {}).values():
+                            tracker.clear()
                         self._clear_skill_switch()
                         self._deferred_gc = None
                         self._run_main_thread_gc(cuda_empty_cache=True, trim=True)
@@ -3268,6 +3273,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if dead:
                             self._player_dead = True
                             self._player_dead_at = time.monotonic()
+                            for tracker in getattr(self, "_effect_trackers", {}).values():
+                                tracker.clear()
                             self._hide_overlay()
                         else:
                             self._player_dead = False

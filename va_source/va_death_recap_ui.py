@@ -31,6 +31,7 @@ from va_death_recap import (
     pattern_from_entry,
     summarize_death_history,
 )
+from va_skills import _skill_name_key
 from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
 
 
@@ -143,20 +144,23 @@ def debuffs_active_at(entry: dict | None, t_rel: float) -> list[str]:
         changes.append((when, kind, name))
     changes.sort(key=lambda item: item[0])
 
-    gained = {name for _when, kind, name in changes if kind == "debuff_gained"}
+    first_event: dict[str, str] = {}
+    for _when, kind, name in changes:
+        first_event.setdefault(name, kind)
+
     active: list[str] = []
     seen: set[str] = set()
+    for name, kind in first_event.items():
+        if kind != "debuff_gained" and name not in seen:
+            active.append(name)
+            seen.add(name)
     for debuff in entry.get("debuffs") or ():
         if not isinstance(debuff, dict):
             continue
         name = str(debuff.get("name") or "").strip()
-        if not name or name in gained or name in seen:
+        if not name or name in first_event or name in seen:
             continue
         if debuff.get("active_at_end", True):
-            active.append(name)
-            seen.add(name)
-    for _when, kind, name in changes:
-        if kind == "debuff_expired" and name not in gained and name not in seen:
             active.append(name)
             seen.add(name)
 
@@ -179,6 +183,13 @@ _VIDEO_RESOURCE_BARS = (
 )
 
 
+_VIDEO_BAR_OUTLINES = {
+    "life": "#6e2424",
+    "shield": "#255d6b",
+    "ward": "#2f4570",
+}
+
+
 def _positive_number(value) -> bool:
     try:
         return value is not None and float(value) > 0
@@ -189,8 +200,8 @@ def _positive_number(value) -> bool:
 def replay_resource_bars(curve) -> list[tuple[str, str, str, str]]:
     """Life, Energy Shield, and Ward bars to draw, from the bottom up.
 
-    Life is omitted when every sample in the replay is 1/1. Energy Shield and
-    Ward are included only when that resource is actually present.
+    Life is omitted for 1/1 Chaos Inoculation characters (including the 0/1 death
+    sample). Energy Shield and Ward are included only when present.
     """
     points = [point for point in (curve or ()) if isinstance(point, dict)]
     life_samples = [
@@ -198,7 +209,8 @@ def replay_resource_bars(curve) -> list[tuple[str, str, str, str]]:
         if point.get("life") is not None or point.get("max_life") is not None
     ]
     life_locked = bool(life_samples) and all(
-        point.get("life") == 1 and point.get("max_life") == 1 for point in life_samples
+        point.get("max_life") == 1 and point.get("life") in (0, 1, None)
+        for point in life_samples
     )
     shown = []
     for cur_key, max_key, fill, track in _VIDEO_RESOURCE_BARS:
@@ -267,7 +279,8 @@ def _status_icon_indexes() -> dict[str, dict[str, str]]:
 
 def _status_icon_path(kind: str, name: str) -> str | None:
     index = _status_icon_indexes().get(kind) or {}
-    for key in _icon_match_keys(name):
+    lookup = _skill_name_key(name) if kind == "skills" else name
+    for key in _icon_match_keys(lookup):
         path = index.get(key)
         if path:
             return path
@@ -310,16 +323,20 @@ class DeathRecapWindow:
         self._curve_bounds: tuple[float, float, int, int, int, int] | None = None
         self._timeline_markers: list[dict] = []
         self._timeline_drag = False
+        self._timeline_tip_state: tuple[int, int, str] | None = None
+        self._replay_bars: list[tuple[str, str, str, str]] = []
         self._nameplate_photo = None
         self._panel_photo = None
-        self._status_photos: dict[tuple[str, str], object] = {}
+        self._status_photos: dict[tuple[str, str, int], object] = {}
         self._video_debuff_photos: list = []
         self._list_row_widgets: dict[str, tk.Frame] = {}
 
         t = self.theme
         self.win = tk.Toplevel(parent, bg=t.bg)
         self.win.title("VaalAuras - Death Recap & Replay")
-        self.win.geometry("1180x980")
+        win_w = min(1180, max(960, self.win.winfo_screenwidth() - 40))
+        win_h = min(980, max(640, self.win.winfo_screenheight() - 80))
+        self.win.geometry(f"{win_w}x{win_h}")
         self.win.minsize(960, 640)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         if callable(self._style_title_bar):
@@ -360,6 +377,7 @@ class DeathRecapWindow:
         self._stop_playback()
         self._frame_photos.clear()
         self._status_photos.clear()
+        self._video_debuff_photos.clear()
         self._nameplate_photo = None
         self._panel_photo = None
         try:
@@ -495,11 +513,13 @@ class DeathRecapWindow:
         )
         style.map(
             "DeathRecap.TCombobox",
-            fieldbackground=[("readonly", t.panel_2)],
-            foreground=[("readonly", t.text)],
+            fieldbackground=[("disabled", t.panel_2), ("readonly", t.panel_2)],
+            background=[("disabled", t.panel_2)],
+            foreground=[("disabled", t.muted), ("readonly", t.text)],
+            arrowcolor=[("disabled", t.muted)],
             selectbackground=[("readonly", t.panel_2)],
             selectforeground=[("readonly", t.text)],
-            bordercolor=[("focus", t.accent), ("readonly", t.line)],
+            bordercolor=[("focus", t.accent), ("disabled", t.line), ("readonly", t.line)],
         )
         style.configure(
             "DeathRecap.ComboboxPopdownFrame",
@@ -846,15 +866,6 @@ class DeathRecapWindow:
             highlightthickness=1, highlightbackground=t.line, bd=0, cursor="sb_h_double_arrow",
         )
         self._timeline_canvas.pack(fill="x", pady=(4, 0))
-        self._timeline_tip = tk.Frame(
-            self._timeline_canvas, bg=t.panel,
-            highlightthickness=1, highlightbackground=t.accent_hi,
-        )
-        self._timeline_tip_label = tk.Label(
-            self._timeline_tip, bg=t.panel, fg=t.text, font=("Segoe UI", 8),
-            justify="left", anchor="w",
-        )
-        self._timeline_tip_label.pack(padx=8, pady=4)
         self._timeline_canvas.bind("<Button-1>", self._on_timeline_press)
         self._timeline_canvas.bind("<B1-Motion>", self._on_timeline_drag)
         self._timeline_canvas.bind("<ButtonRelease-1>", self._on_timeline_release)
@@ -900,12 +911,7 @@ class DeathRecapWindow:
         )
         self._analytics_canvas.pack(fill="x", pady=(0, 10))
         self._analytics_canvas.bind("<Configure>", lambda _e: self._render_analytics())
-        self._analytics_text = tk.Text(
-            wrap, wrap="word", padx=12, pady=10,
-            **text_area_options(t),
-        )
-        self._analytics_text.pack(fill="both", expand=True)
-        self._analytics_text.configure(state="disabled")
+        self._analytics_text = self._make_scroll_text(wrap, font=("Segoe UI", 9), padx=12, pady=10, top_pad=0)
 
     def _set_view_mode(self, mode: str) -> None:
         self._view_mode = mode
@@ -1028,6 +1034,7 @@ class DeathRecapWindow:
         self._hide_timeline_tip()
         self._selected_id = recap_id
         self._selected_entry = self.store.get_entry(recap_id) if recap_id else None
+        self._replay_bars = replay_resource_bars((self._selected_entry or {}).get("curve") or ())
         self._frame_photos.clear()
         self._frames = self.store.load_replay(recap_id) if recap_id else []
         self._highlight_selected_row()
@@ -1091,14 +1098,16 @@ class DeathRecapWindow:
         for sequence in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
             widget.bind(sequence, on_wheel)
 
-    def _make_scroll_text(self, parent, *, spacing1: int = 0) -> tk.Text:
+    def _make_scroll_text(
+        self, parent, *, spacing1: int = 0, font=("Segoe UI", 8), padx: int = 8, pady: int = 6, top_pad: int = 5,
+    ) -> tk.Text:
         t = self.theme
         body = tk.Frame(parent, bg=t.panel)
-        body.pack(fill="both", expand=True, pady=(5, 0))
+        body.pack(fill="both", expand=True, pady=(top_pad, 0))
         scroll = ttk.Scrollbar(body, orient="vertical", style="DeathRecap.Vertical.TScrollbar")
         text = tk.Text(
-            body, wrap="word", height=7, padx=8, pady=6,
-            **text_area_options(t, font=("Segoe UI", 8)),
+            body, wrap="word", height=7, padx=padx, pady=pady,
+            **text_area_options(t, font=font),
         )
         scroll.configure(command=text.yview)
         text.configure(yscrollcommand=scroll.set, spacing1=spacing1)
@@ -1117,8 +1126,8 @@ class DeathRecapWindow:
         widget.insert("1.0", content)
         widget.configure(state="disabled")
 
-    def _status_icon(self, kind: str, name: str):
-        key = (kind, " ".join(str(name).split()).casefold())
+    def _status_icon(self, kind: str, name: str, size: int = _STATUS_ICON_PX):
+        key = (kind, " ".join(str(name).split()).casefold(), size)
         cached = self._status_photos.get(key)
         if cached is not None or key in self._status_photos:
             return cached
@@ -1128,7 +1137,7 @@ class DeathRecapWindow:
             try:
                 with open_asset_image(path) as source:
                     image = source.convert("RGBA")
-                image.thumbnail((_STATUS_ICON_PX, _STATUS_ICON_PX), Image.Resampling.LANCZOS)
+                image.thumbnail((size, size), Image.Resampling.LANCZOS)
                 photo = ImageTk.PhotoImage(image, master=self.win)
             except (OSError, ValueError, tk.TclError):
                 photo = None
@@ -1156,7 +1165,7 @@ class DeathRecapWindow:
         if not self._frames or ImageTk is None:
             c.create_text(
                 cw // 2, ch // 2,
-                text="Visual replay not recorded for this entry.\nEnable 'Record visual replay' in Setup → Death Recap.",
+                text="Visual replay not recorded for this entry.\nEnable 'Record visual replay' in Settings -> Death Recap.",
                 fill=self.theme.muted, font=("Segoe UI", 9), justify="center",
             )
             self._frame_readout.configure(text="No replay frames")
@@ -1198,30 +1207,12 @@ class DeathRecapWindow:
         else:
             self._frame_readout.configure(text=f"Frame {idx + 1}/{len(self._frames)} ({t_rel:+.2f}s)")
 
-    def _video_debuff_icon(self, name: str):
-        key = ("video-debuff", " ".join(str(name).split()).casefold())
-        cached = self._status_photos.get(key)
-        if cached is not None or key in self._status_photos:
-            return cached
-        photo = None
-        path = _status_icon_path("debuffs", name) if ImageTk is not None else None
-        if path:
-            try:
-                with open_asset_image(path) as source:
-                    image = source.convert("RGBA")
-                image.thumbnail((_VIDEO_DEBUFF_PX, _VIDEO_DEBUFF_PX), Image.Resampling.LANCZOS)
-                photo = ImageTk.PhotoImage(image, master=self.win)
-            except (OSError, ValueError, tk.TclError):
-                photo = None
-        self._status_photos[key] = photo
-        return photo
-
     def _draw_video_debuffs(self, canvas, t_rel: float, width: int, height: int) -> int | None:
-        """Draw debuff icons along the bottom. Returns the top of that row."""
+        """Draw debuff icons along the bottom, wrapping if needed. Returns the top of the strip."""
         names = debuffs_active_at(self._selected_entry, t_rel)
         photos = []
         for name in names:
-            photo = self._video_debuff_icon(name)
+            photo = self._status_icon("debuffs", name, _VIDEO_DEBUFF_PX)
             if photo is not None:
                 photos.append(photo)
         self._video_debuff_photos = photos
@@ -1229,22 +1220,29 @@ class DeathRecapWindow:
             return None
         size = _VIDEO_DEBUFF_PX
         gap = 6
-        count = len(photos)
-        row_w = count * size + (count - 1) * gap
-        x0 = max(8, (width - row_w) // 2)
-        y0 = height - 10 - size
+        per_row = max(1, (width - 16 + gap) // (size + gap))
+        rows = [photos[i:i + per_row] for i in range(0, len(photos), per_row)]
+        max_cols = max(len(row) for row in rows)
+        box_w = max_cols * size + (max_cols - 1) * gap
+        box_h = len(rows) * size + (len(rows) - 1) * gap
+        box_x0 = max(8, (width - box_w) // 2)
+        box_y0 = max(36, height - 10 - box_h)
         canvas.create_rectangle(
-            x0 - 6, y0 - 5, x0 + row_w + 6, y0 + size + 5,
+            box_x0 - 6, box_y0 - 5, box_x0 + box_w + 6, box_y0 + box_h + 5,
             fill="#0d0c12", outline=self.theme.accent,
         )
-        for index, photo in enumerate(photos):
-            canvas.create_image(x0 + index * (size + gap), y0, image=photo, anchor="nw")
-        return y0 - 5
+        for row_idx, row in enumerate(rows):
+            row_w = len(row) * size + (len(row) - 1) * gap
+            rx0 = max(8, (width - row_w) // 2)
+            ry = box_y0 + row_idx * (size + gap)
+            for col_idx, photo in enumerate(row):
+                canvas.create_image(rx0 + col_idx * (size + gap), ry, image=photo, anchor="nw")
+        return box_y0 - 5
 
     def _draw_video_life_bar(self, canvas, t_rel: float, width: int, height: int, debuff_top: int | None) -> None:
         """Life, Energy Shield, and Ward bars, each 250 by 10, just above the debuffs."""
         curve = (self._selected_entry or {}).get("curve") or ()
-        bars = replay_resource_bars(curve)
+        bars = self._replay_bars
         if not bars:
             return
         bar_w, bar_h, gap = 250, 10, 3
@@ -1264,7 +1262,10 @@ class DeathRecapWindow:
             fill_w = int(round(bar_w * frac))
             if fill_w > 0:
                 canvas.create_rectangle(x0, y0, x0 + fill_w, y0 + bar_h, fill=fill, outline="")
-            canvas.create_rectangle(x0, y0, x0 + bar_w, y0 + bar_h, outline="#6e2424")
+            canvas.create_rectangle(
+                x0, y0, x0 + bar_w, y0 + bar_h,
+                outline=_VIDEO_BAR_OUTLINES.get(cur_key, "#6e2424"),
+            )
 
     def _render_poe_damage_card(self) -> None:
         entry = self._selected_entry
@@ -1354,19 +1355,32 @@ class DeathRecapWindow:
         lbl.pack(padx=8, pady=8)
 
     def _hide_timeline_tip(self) -> None:
-        tip = getattr(self, "_timeline_tip", None)
-        if tip is not None:
-            tip.place_forget()
+        self._timeline_tip_state = None
+        canvas = getattr(self, "_timeline_canvas", None)
+        if canvas is not None:
+            canvas.delete("timeline_tip")
 
     def _show_timeline_tip(self, x: int, y: int, text: str) -> None:
-        self._timeline_tip_label.configure(text=text)
-        tip = self._timeline_tip
-        tip.update_idletasks()
-        tw = tip.winfo_reqwidth()
-        th = tip.winfo_reqheight()
-        canvas = self._timeline_canvas
-        width = max(1, canvas.winfo_width())
-        height = max(1, canvas.winfo_height())
+        state = (x, y, text)
+        if self._timeline_tip_state == state:
+            return
+        self._timeline_tip_state = state
+        c = self._timeline_canvas
+        c.delete("timeline_tip")
+        t = self.theme
+        tid = c.create_text(
+            0, 0, text=text, fill=t.text, font=("Segoe UI", 8),
+            anchor="nw", tags=("timeline_tip",),
+        )
+        bbox = c.bbox(tid)
+        if not bbox:
+            c.delete("timeline_tip")
+            return
+        pad_x, pad_y = 8, 4
+        tw = (bbox[2] - bbox[0]) + pad_x * 2
+        th = (bbox[3] - bbox[1]) + pad_y * 2
+        width = max(1, c.winfo_width())
+        height = max(1, c.winfo_height())
         left = x + 14
         top = y - th - 10
         if left + tw > width - 2:
@@ -1377,8 +1391,12 @@ class DeathRecapWindow:
             top = y + 16
         if top + th > height - 2:
             top = max(2, height - th - 2)
-        tip.place(x=left, y=top)
-        tip.lift()
+        c.coords(tid, left + pad_x, top + pad_y)
+        rid = c.create_rectangle(
+            left, top, left + tw, top + th,
+            fill=t.panel, outline=t.accent_hi, width=1, tags=("timeline_tip",),
+        )
+        c.tag_raise(tid, rid)
 
     def _on_timeline_motion(self, event) -> None:
         if self._timeline_drag:
@@ -1406,6 +1424,7 @@ class DeathRecapWindow:
     def _draw_timeline(self) -> None:
         c = self._timeline_canvas
         c.delete("all")
+        self._timeline_tip_state = None
         self._timeline_markers = []
         entry = self._selected_entry
         if not entry:
@@ -1581,7 +1600,10 @@ class DeathRecapWindow:
             for name in active_buffs:
                 audit_runs.append(("buffs", name))
                 audit_runs.append(name + "\n")
-        named_debuffs = [debuff for debuff in debuffs if str(debuff.get("name") or "").strip()]
+        named_debuffs = [
+            debuff for debuff in debuffs
+            if str(debuff.get("name") or "").strip() and debuff.get("active_at_end", True)
+        ]
         if named_debuffs:
             if audit_runs:
                 audit_runs.append("\n")
