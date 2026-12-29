@@ -1,9 +1,11 @@
 """Resource OCR, HUD calibration, and confirmed resource readings."""
 
+import gc
 import math
 import os
 import re
 import sys
+import threading
 import time
 from functools import lru_cache
 from typing import NamedTuple
@@ -27,7 +29,44 @@ def _resource_white_support(min_channel):
     return cv2.dilate(min_channel, _RESOURCE_WHITE_KERNEL) >= RESOURCE_WHITE_LEVEL
 
 
-def _open_ocr_reader(use_gpu, *, quantize=True, detector=True, recognizer=True):
+def _attach_lazy_detector(reader):
+    """Defer loading EasyOCR's 80 MB CRAFT detector until detect()/readtext() is first called."""
+    orig_detect = getattr(reader, "detect", None)
+    if not callable(orig_detect) or getattr(reader, "_vaalauras_lazy_detector", False):
+        return reader
+    lock = threading.Lock()
+
+    def ensure_detector():
+        det = getattr(reader, "detector", None)
+        if det is not None:
+            return det
+        with lock:
+            det = getattr(reader, "detector", None)
+            if det is None:
+                import torch
+                with torch.inference_mode(False):
+                    detector_path = reader.getDetectorPath("craft")
+                    det = reader.initDetector(detector_path)
+                    reader.detector = det
+                gc.collect()
+                if str(getattr(reader, "device", "cpu")).startswith("cuda"):
+                    try:
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+        return det
+
+    def lazy_detect(*args, **kwargs):
+        ensure_detector()
+        return orig_detect(*args, **kwargs)
+
+    reader.detect = lazy_detect
+    reader._ensure_detector = ensure_detector
+    reader._vaalauras_lazy_detector = True
+    return reader
+
+
+def _open_ocr_reader(use_gpu, *, quantize=True, detector=True, recognizer=True, lazy_detector=False):
     import easyocr
 
     if not use_gpu and not quantize and detector and recognizer:
@@ -41,11 +80,12 @@ def _open_ocr_reader(use_gpu, *, quantize=True, detector=True, recognizer=True):
         except Exception:
             pass
 
+    defer_detector = bool(lazy_detector and detector)
     options = {
         "gpu": use_gpu,
         "verbose": False,
         "quantize": quantize,
-        "detector": detector,
+        "detector": False if defer_detector else detector,
         "recognizer": recognizer,
     }
     if getattr(sys, "frozen", False):
@@ -53,6 +93,8 @@ def _open_ocr_reader(use_gpu, *, quantize=True, detector=True, recognizer=True):
         if os.path.isdir(models):
             options.update(model_storage_directory=models, user_network_directory=models, download_enabled=False)
     reader = easyocr.Reader(["en"], **options)
+    if defer_detector:
+        _attach_lazy_detector(reader)
     if use_gpu and recognizer:
         try:
             import torch

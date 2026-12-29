@@ -642,7 +642,7 @@ class CaptureWorker:
                 gpu_idx = backend.torch_gpu_index if backend.torch_gpu_index is not None else 0
                 self.messages.put(("diagnostic", ("Starting the overlay…",
                                                   f"Loading EasyOCR ({backend.active_system} · {backend.gpu_name})...")))
-                ocr = _install_cuda_ocr_gpu_timer(_open_ocr_reader(f"cuda:{gpu_idx}"))
+                ocr = _install_cuda_ocr_gpu_timer(_open_ocr_reader(f"cuda:{gpu_idx}", lazy_detector=True))
             elif backend.use_directml:
                 self.messages.put(("diagnostic", ("Starting the overlay…",
                                                   f"Loading EasyOCR (DirectML · {backend.gpu_name})...")))
@@ -659,14 +659,20 @@ class CaptureWorker:
                     if incidents is not None:
                         incidents.record("ocr_backend_fallback", target="DirectML", active_backend="CPU")
                     if getattr(ocr, "detector", None) is None or getattr(ocr, "recognizer", None) is None:
-                        ocr = _open_ocr_reader(False)
+                        ocr = _open_ocr_reader(False, lazy_detector=True)
                     if dml_backend.error:
                         self.messages.put(("log", ("Using your processor to read the game screen.",
                                                    f"DirectML unavailable ({dml_backend.error}); using CPU.")))
             else:
                 self.messages.put(("diagnostic", ("Starting the overlay…", "Loading EasyOCR (CPU)...")))
-                ocr = _open_ocr_reader(False)
+                ocr = _open_ocr_reader(False, lazy_detector=True)
             gpu_crnn = _crnn_cls(ocr, device)
+            if not (dml_backend is not None and dml_backend.enabled):
+                # Trim cold PyTorch/EasyOCR loader pages before waiting for PoE2 or calibrating.
+                gc.collect()
+                if use_gpu:
+                    _reclaim_cuda_idle_cache(_torch, device, force=True)
+                trim_process_working_set()
         except Exception as error:
             if incidents is not None:
                 incidents.record("ocr_backend_failed", exception=type(error).__name__)
