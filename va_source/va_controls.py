@@ -1812,11 +1812,8 @@ class SettingsControls:
             row = self._field(parent, label)
             spin = tk.Spinbox(
                 row, from_=low, to=high, increment=inc, textvariable=var, width=6,
-                bg=theme.panel_2, fg=theme.text, buttonbackground=theme.panel_3,
-                insertbackground=theme.text, relief="flat", bd=0,
-                highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
-                font=("Segoe UI", 9),
                 command=self._on_death_recap_settings_changed,
+                **self._text_field_options(spin=True),
             )
             spin.bind("<FocusOut>", lambda _e: self._on_death_recap_settings_changed())
             spin.bind("<Return>", lambda _e: self._on_death_recap_settings_changed())
@@ -2161,9 +2158,7 @@ class SettingsControls:
         filter_row = tk.Frame(parent, bg=theme.panel)
         filter_row.pack(fill="x", pady=(2, 2))
         tk.Entry(
-            filter_row, textvariable=search_var, bg=theme.panel_2, fg=theme.text,
-            insertbackground=theme.text, relief="flat", highlightthickness=1,
-            highlightbackground=theme.line, highlightcolor=theme.accent, width=10,
+            filter_row, textvariable=search_var, width=10, **self._text_field_options(),
         ).pack(side="left", padx=(0, 4))
         add_combo = ttk.Combobox(
             filter_row, textvariable=add_var, values=all_debuffs, state="readonly",
@@ -2438,8 +2433,7 @@ class SettingsControls:
             show_saved_alerts()
 
         self._choice(panel, "Event", event, tuple(SOUND_EVENTS), choose_event, width=22)
-        search_entry = tk.Entry(self._field(panel, "Search"), textvariable=search, bg=theme.panel_2, fg=theme.text,
-                                insertbackground=theme.text, relief="flat", font=("Segoe UI", 9))
+        search_entry = tk.Entry(self._field(panel, "Search"), textvariable=search, **self._text_field_options())
         search_entry.pack(side="right", fill="x", expand=True, ipady=3)
         target_picker = self._choice(panel, "Target", target, (), show_sound, width=22)
         sound_picker = self._choice(panel, "Sound", sound, (), choose_sound, width=22)
@@ -2453,10 +2447,7 @@ class SettingsControls:
         self._label(cd_row, "s", theme.muted, 8).pack(side="right", padx=(4, 0))
         cooldown_spin = tk.Spinbox(
             cd_row, from_=0.0, to=60.0, increment=0.5, textvariable=cooldown_var, width=6,
-            bg=theme.panel_2, fg=theme.text, buttonbackground=theme.panel_3,
-            insertbackground=theme.text, relief="flat", bd=0,
-            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
-            font=("Segoe UI", 9), command=change_cooldown,
+            command=change_cooldown, **self._text_field_options(spin=True),
         )
         cooldown_spin.bind("<FocusOut>", change_cooldown)
         cooldown_spin.bind("<Return>", change_cooldown)
@@ -2793,9 +2784,8 @@ class SettingsControls:
             self._choice(parent, "Damage type", ui.damage, ("Any type", *DAMAGE_TYPES, "Unspecified"),
                          lambda: self._filter_effect_catalog(group), width=15)
         row = self._field(parent, "Search")
-        tk.Entry(row, textvariable=ui.search, bg=theme.panel_2, fg=theme.text, insertbackground=theme.text,
-                 relief="flat", highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
-                 font=("Segoe UI", 9)).pack(side="right", fill="x", expand=True, ipady=3)
+        tk.Entry(row, textvariable=ui.search, **self._text_field_options()).pack(
+            side="right", fill="x", expand=True, ipady=3)
         ui.picker = self._choice(parent, singular.title(), ui.choice, (),
                                  lambda: self._select_catalog_effect(group), width=23)
         ui.display_picker = self._choice(parent, "Overlay position", ui.display,
@@ -2835,10 +2825,7 @@ class SettingsControls:
 
         ui.expire_spin = tk.Spinbox(
             exp_row, from_=0.0, to=EXPIRE_SECONDS_RANGE[1], increment=0.5, textvariable=ui.expire_var, width=5,
-            bg=theme.panel_2, fg=theme.text, buttonbackground=theme.panel_3,
-            insertbackground=theme.text, relief="flat", bd=0,
-            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
-            font=("Segoe UI", 9), command=commit_expire,
+            command=commit_expire, **self._text_field_options(spin=True),
         )
         ui.expire_spin.bind("<FocusOut>", commit_expire)
         ui.expire_spin.bind("<Return>", commit_expire)
@@ -2867,10 +2854,7 @@ class SettingsControls:
         ui.thr_unit_picker.pack(side="right", padx=(3, 0))
         ui.thr_unit_picker.bind("<<ComboboxSelected>>", commit_threshold)
         ui.thr_val_entry = tk.Entry(
-            thr_row, textvariable=ui.thr_val, width=5, bg=theme.panel_2, fg=theme.text,
-            insertbackground=theme.text, relief="flat", bd=0, justify="center",
-            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent,
-            font=("Segoe UI", 9),
+            thr_row, textvariable=ui.thr_val, width=5, justify="center", **self._text_field_options(),
         )
         ui.thr_val_entry.pack(side="right", padx=(3, 0))
         ui.thr_val_entry.bind("<FocusOut>", commit_threshold)
@@ -2925,24 +2909,22 @@ class SettingsControls:
         sb_row = tk.Frame(parent, bg=theme.panel)
         sb_row.pack(fill="x", pady=(0, 4))
         self._label(sb_row, "Seg", theme.muted, 8).pack(side="left")
+        field_font = ("Segoe UI", 8)
         ui.sb_seg_entry = tk.Entry(
-            sb_row, textvariable=ui.sb_segments, width=3, bg=theme.panel_2, fg=theme.text,
-            insertbackground=theme.text, relief="flat", bd=0, justify="center",
-            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent, font=("Segoe UI", 8),
+            sb_row, textvariable=ui.sb_segments, width=3, justify="center",
+            **self._text_field_options(font=field_font),
         )
         ui.sb_seg_entry.pack(side="left", padx=(2, 6))
         self._label(sb_row, "W", theme.muted, 8).pack(side="left")
         ui.sb_w_entry = tk.Entry(
-            sb_row, textvariable=ui.sb_width, width=4, bg=theme.panel_2, fg=theme.text,
-            insertbackground=theme.text, relief="flat", bd=0, justify="center",
-            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent, font=("Segoe UI", 8),
+            sb_row, textvariable=ui.sb_width, width=4, justify="center",
+            **self._text_field_options(font=field_font),
         )
         ui.sb_w_entry.pack(side="left", padx=(2, 6))
         self._label(sb_row, "H", theme.muted, 8).pack(side="left")
         ui.sb_h_entry = tk.Entry(
-            sb_row, textvariable=ui.sb_height, width=3, bg=theme.panel_2, fg=theme.text,
-            insertbackground=theme.text, relief="flat", bd=0, justify="center",
-            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent, font=("Segoe UI", 8),
+            sb_row, textvariable=ui.sb_height, width=3, justify="center",
+            **self._text_field_options(font=field_font),
         )
         ui.sb_h_entry.pack(side="left", padx=(2, 6))
         for ent in (ui.sb_seg_entry, ui.sb_w_entry, ui.sb_h_entry):
@@ -3235,10 +3217,10 @@ class SettingsControls:
             card.pack(fill="x", pady=(0, 5))
             card.columnconfigure(1, weight=1)
             key_entry = tk.Entry(
-                card, textvariable=self._skill_key_vars[sid], width=5,
-                bg=theme.panel_2, fg=theme.accent_hi, insertbackground=theme.accent_hi,
-                relief="flat", bd=0, highlightthickness=1, highlightbackground=theme.line,
-                highlightcolor=theme.accent, font=("Segoe UI", 8, "bold"), justify="center",
+                card, textvariable=self._skill_key_vars[sid], width=5, justify="center",
+                **self._text_field_options(
+                    fg=theme.accent_hi, insertbackground=theme.accent_hi, font=("Segoe UI", 8, "bold"),
+                ),
             )
             key_entry.grid(row=0, column=0, sticky="ns")
             self._skill_key_labels[sid] = key_entry
@@ -3256,10 +3238,10 @@ class SettingsControls:
             cooldown = tk.Frame(options, bg=theme.panel)
             cooldown.grid(row=0, column=0, sticky="w")
             self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 3))
-            tk.Entry(cooldown, textvariable=self._skill_cd_vars[sid], width=5, bg=theme.panel_2, fg=theme.text,
-                     insertbackground=theme.text, relief="flat", bd=0,
-                     highlightthickness=1, highlightbackground=theme.line,
-                     highlightcolor=theme.accent, font=("Segoe UI", 8), justify="center").pack(side="left")
+            tk.Entry(
+                cooldown, textvariable=self._skill_cd_vars[sid], width=5, justify="center",
+                **self._text_field_options(font=("Segoe UI", 8)),
+            ).pack(side="left")
             dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
             self._skill_dynamic_cd_vars[sid] = dynamic
             switch = tk.Checkbutton(options, text="Dynamic CD", variable=dynamic, bg=theme.panel, fg=theme.text,
@@ -4484,13 +4466,32 @@ class SettingsControls:
             self._layout_controls[key] = lambda value: variable.set(str(value))
         self._spinbox(row, variable, low, high, step)
 
-    def _spinbox(self, parent, variable, low, high, step, **options):
+    def _text_field_options(self, *, spin=False, **overrides):
         theme = self._app_theme()
-        spinbox = tk.Spinbox(parent, from_=low, to=high, increment=step, textvariable=variable, width=8,
-                             bg=theme.panel_2, fg=theme.text, insertbackground=theme.text,
-                             buttonbackground=theme.panel_3,
-                             relief="flat", bd=0, highlightthickness=1, highlightbackground=theme.line,
-                             highlightcolor=theme.accent, font=("Segoe UI", 9), **options)
+        options = {
+            "bg": theme.panel_2,
+            "fg": theme.text,
+            "insertbackground": theme.text,
+            "disabledbackground": theme.panel_2,
+            "disabledforeground": theme.muted,
+            "readonlybackground": theme.panel_2,
+            "relief": "flat",
+            "bd": 0,
+            "highlightthickness": 1,
+            "highlightbackground": theme.line,
+            "highlightcolor": theme.accent,
+            "font": ("Segoe UI", 9),
+        }
+        if spin:
+            options["buttonbackground"] = theme.panel_3
+        options.update(overrides)
+        return options
+
+    def _spinbox(self, parent, variable, low, high, step, **options):
+        spinbox = tk.Spinbox(
+            parent, from_=low, to=high, increment=step, textvariable=variable, width=8,
+            **self._text_field_options(spin=True), **options,
+        )
         spinbox.pack(side="right")
         return spinbox
 
