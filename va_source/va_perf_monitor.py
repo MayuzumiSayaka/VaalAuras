@@ -222,10 +222,21 @@ if sys.platform == "win32":
     except Exception:
         _KERNEL32 = None
         _CURR_PROC = None
+    _LIBC_MALLOC_TRIM = None
 else:
     _USER32 = None
     _KERNEL32 = None
     _CURR_PROC = None
+    _LIBC_MALLOC_TRIM = None
+    if sys.platform.startswith("linux"):
+        try:
+            _libc = ctypes.CDLL("libc.so.6")
+            _trim = _libc.malloc_trim
+            _trim.argtypes = [ctypes.c_size_t]
+            _trim.restype = ctypes.c_int
+            _LIBC_MALLOC_TRIM = _trim
+        except Exception:
+            _LIBC_MALLOC_TRIM = None
 
 
 _QPC_FREQ_CACHE: float | None = None
@@ -275,10 +286,15 @@ def monitor_refresh_hz(monitor: dict | None = None) -> float:
 
 
 def trim_process_working_set() -> None:
-    """Ask Windows to trim cold/unused pages from this process's physical working set."""
+    """Release cold/unused memory back to the OS (Windows working-set trim / Linux glibc malloc_trim)."""
     if sys.platform == "win32" and _KERNEL32 is not None and _CURR_PROC is not None:
         try:
             _KERNEL32.SetProcessWorkingSetSize(_CURR_PROC, ctypes.c_size_t(-1), ctypes.c_size_t(-1))
+        except Exception:
+            pass
+    elif _LIBC_MALLOC_TRIM is not None:
+        try:
+            _LIBC_MALLOC_TRIM(0)
         except Exception:
             pass
 

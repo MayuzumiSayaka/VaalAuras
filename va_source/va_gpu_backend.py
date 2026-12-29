@@ -74,12 +74,40 @@ def _ensure_torch_classes():
 
         is_directml = True
 
-        def __init__(self, session, *, onnx_path: Path | None = None):
+        def __init__(self, session, *, onnx_path: Path | None = None, dml_index: int | None = None):
             super().__init__()
             self._session = session
             self._onnx_path = onnx_path
+            self._dml_index = int(dml_index) if dml_index is not None else None
+            self._dml_failed = False
+            self._released = False
+            self._init_lock = threading.Lock()
             self._cpu_fallback = None
             self.on_fallback = None
+
+        def _ensure_dml_session(self):
+            session = self._session
+            if session is not None or self._dml_failed or self._released or self._dml_index is None:
+                return session
+            if self._onnx_path is None or not self._onnx_path.is_file():
+                return None
+            with self._init_lock:
+                if self._session is not None or self._dml_failed or self._released:
+                    return self._session
+                try:
+                    sess = _acquire_pooled_session(
+                        ("dml", str(self._onnx_path), self._dml_index),
+                        lambda p=self._onnx_path, idx=self._dml_index: _create_dml_session(p, idx),
+                    )
+                    self._session = sess
+                except Exception as error:
+                    self._dml_failed = True
+                    if self.on_fallback is not None:
+                        self.on_fallback("CRAFT", type(error).__name__)
+                    return None
+                _safe_gc_collect()
+                trim_process_working_set()
+                return sess
 
         def _run_cpu_fallback(self, arr: np.ndarray):
             if self._cpu_fallback is None and self._onnx_path is not None and self._onnx_path.is_file():
@@ -93,25 +121,30 @@ def _ensure_torch_classes():
 
         def forward(self, x: _torch.Tensor):
             arr = np.ascontiguousarray(x.detach().cpu().numpy(), dtype=np.float32)
-            if self._session is not None:
+            session = self._ensure_dml_session()
+            if session is not None:
                 try:
-                    y_np, feat_np = self._session.run(["y", "feature"], {"input": arr})
+                    y_np, feat_np = session.run(["y", "feature"], {"input": arr})
                     return _torch.from_numpy(y_np), _torch.from_numpy(feat_np)
                 except Exception as error:
                     if self._onnx_path is None:
                         raise
                     # Release the failed DirectML session before retrying on CPU.
-                    session, self._session = self._session, None
-                    if isinstance(session, _PooledOrtSession):
-                        _release_pooled_session(session)
+                    with self._init_lock:
+                        self._dml_failed = True
+                        cur, self._session = self._session, None
+                    if isinstance(cur, _PooledOrtSession):
+                        _release_pooled_session(cur)
                     if self.on_fallback is not None:
                         self.on_fallback("CRAFT", type(error).__name__)
             y_np, feat_np = self._run_cpu_fallback(arr)
             return _torch.from_numpy(y_np), _torch.from_numpy(feat_np)
 
         def release(self):
-            session, self._session = self._session, None
-            cpu_fb, self._cpu_fallback = self._cpu_fallback, None
+            with self._init_lock:
+                self._released = True
+                session, self._session = self._session, None
+                cpu_fb, self._cpu_fallback = self._cpu_fallback, None
             if isinstance(session, _PooledOrtSession):
                 _release_pooled_session(session)
             if isinstance(cpu_fb, _PooledOrtSession):
@@ -1269,8 +1302,9 @@ def _model_signature_for_dir(storage: str, img_h: int = 64) -> str:
 class DirectMLOcrBackend:
     """Exports/caches EasyOCR CRAFT & CRNN models as ONNX and attaches DirectML sessions."""
 
-    def __init__(self, ocr, dml_index: int = 0):
+    def __init__(self, ocr, dml_index: int = 0, *, lazy_craft: bool = False):
         self.dml_index = int(dml_index)
+        self._lazy_craft = bool(lazy_craft)
         self.enabled = False
         self.craft_on_dml = False
         self.crnn_on_dml = False
@@ -1372,21 +1406,27 @@ class DirectMLOcrBackend:
                         },
                     )
                     del det_copy
-                craft_sess = _acquire_pooled_session(
-                    ("dml", str(craft_path), self.dml_index),
-                    lambda p=craft_path: _create_dml_session(p, self.dml_index),
-                )
-                self.craft_on_dml = "DmlExecutionProvider" in craft_sess.get_providers()
-                self._craft_mod = craft_cls(craft_sess, onnx_path=craft_path).eval()
+                if self._lazy_craft and craft_path.is_file():
+                    self._craft_mod = craft_cls(None, onnx_path=craft_path, dml_index=self.dml_index).eval()
+                else:
+                    craft_sess = _acquire_pooled_session(
+                        ("dml", str(craft_path), self.dml_index),
+                        lambda p=craft_path: _create_dml_session(p, self.dml_index),
+                    )
+                    self.craft_on_dml = "DmlExecutionProvider" in craft_sess.get_providers()
+                    self._craft_mod = craft_cls(craft_sess, onnx_path=craft_path).eval()
                 ocr.detector = self._craft_mod
                 replaced_torch_weights = True
             elif det is None and craft_path.is_file():
-                craft_sess = _acquire_pooled_session(
-                    ("dml", str(craft_path), self.dml_index),
-                    lambda p=craft_path: _create_dml_session(p, self.dml_index),
-                )
-                self.craft_on_dml = "DmlExecutionProvider" in craft_sess.get_providers()
-                self._craft_mod = craft_cls(craft_sess, onnx_path=craft_path).eval()
+                if self._lazy_craft:
+                    self._craft_mod = craft_cls(None, onnx_path=craft_path, dml_index=self.dml_index).eval()
+                else:
+                    craft_sess = _acquire_pooled_session(
+                        ("dml", str(craft_path), self.dml_index),
+                        lambda p=craft_path: _create_dml_session(p, self.dml_index),
+                    )
+                    self.craft_on_dml = "DmlExecutionProvider" in craft_sess.get_providers()
+                    self._craft_mod = craft_cls(craft_sess, onnx_path=craft_path).eval()
                 ocr.detector = self._craft_mod
                 self._ensure_easyocr_runtime(ocr, img_h)
             det = raw_det = None
@@ -1477,6 +1517,8 @@ class DirectMLOcrBackend:
                     _safe_gc_collect()
                 # Release cold PyTorch/CUDA DLL pages from the physical working set when running DirectML.
                 trim_process_working_set()
+            elif self._craft_mod is not None and self._lazy_craft:
+                self._craft_mod._dml_failed = True
         except Exception as error:
             self.error = str(error)
             self.release()

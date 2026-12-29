@@ -647,7 +647,7 @@ class CaptureWorker:
                 self.messages.put(("diagnostic", ("Starting the overlay…",
                                                   f"Loading EasyOCR (DirectML · {backend.gpu_name})...")))
                 ocr = _open_ocr_reader(False, quantize=False)
-                dml_backend = DirectMLOcrBackend(ocr, dml_index=backend.dml_index or 0)
+                dml_backend = DirectMLOcrBackend(ocr, dml_index=backend.dml_index or 0, lazy_craft=True)
                 if dml_backend.enabled and incidents is not None:
                     def report_dml_failure(stage, exception):
                         incidents.record("ocr_backend_runtime_fallback", target=stage,
