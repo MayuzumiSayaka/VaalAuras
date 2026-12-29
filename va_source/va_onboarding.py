@@ -172,7 +172,7 @@ def onboarding_readiness(app) -> dict:
     buffs_ok = effect_count > 0
     buffs_detail = (
         f"{len(buff_now)} buff(s), {len(debuff_now)} debuff(s) reading" if buffs_ok else
-        ("Listening — cast a buff or enter combat to confirm" if tracking else "Start tracking to verify")
+        ("Listening - cast a buff or enter combat to confirm" if tracking else "Start tracking to verify")
     )
 
     flasks = getattr(app, "_flask_views", ()) or ()
@@ -457,7 +457,7 @@ class FirstRunSetupDialog:
         self._step_badge.configure(text="STEP 3 OF 3  ·  LIVE SETUP CHECK")
         self._title_lbl.configure(text="Verify live tracking")
         self._sub_lbl.configure(
-            text="Start tracking and switch to Path of Exile 2 — checkmarks turn green automatically as each HUD group reads cleanly."
+            text="Start tracking and switch to Path of Exile 2 - checkmarks turn green automatically as each HUD group reads cleanly."
         )
 
         card = tk.Frame(self._content, bg=theme.panel_2, padx=16, pady=12,

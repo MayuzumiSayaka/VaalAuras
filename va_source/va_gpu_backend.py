@@ -533,22 +533,22 @@ def rocm_setup_issue() -> str:
             return ""
         if is_rocm_torch():
             if sys.platform == "win32" and directml_available():
-                return "ROCm/HIP GPU is unavailable (check AMD driver / GPU support) — will fall back to DirectML."
-            return "PyTorch ROCm/HIP GPU is unavailable — will fall back to CPU."
+                return "ROCm/HIP GPU is unavailable (check AMD driver / GPU support) - will fall back to DirectML."
+            return "PyTorch ROCm/HIP GPU is unavailable - will fall back to CPU."
         if sys.platform == "win32":
             if directml_available():
-                return "PyTorch ROCm/HIP is not installed — will fall back to DirectML."
-            return "PyTorch ROCm/HIP is not installed — will fall back to CPU."
-        return "PyTorch ROCm/HIP build is not installed — will fall back to CPU."
+                return "PyTorch ROCm/HIP is not installed - will fall back to DirectML."
+            return "PyTorch ROCm/HIP is not installed - will fall back to CPU."
+        return "PyTorch ROCm/HIP build is not installed - will fall back to CPU."
     is_rocm_pkg = _torch_dist_is_rocm()
     if is_rocm_pkg is True:
         return ""
     if sys.platform == "win32":
         if directml_available():
-            return "PyTorch ROCm/HIP is not installed — will fall back to DirectML."
-        return "PyTorch ROCm/HIP is not installed — will fall back to CPU."
+            return "PyTorch ROCm/HIP is not installed - will fall back to DirectML."
+        return "PyTorch ROCm/HIP is not installed - will fall back to CPU."
     if is_rocm_pkg is False:
-        return "PyTorch ROCm/HIP build is not installed — will fall back to CPU."
+        return "PyTorch ROCm/HIP build is not installed - will fall back to CPU."
     return ""
 
 
@@ -750,9 +750,9 @@ def directml_setup_issue(storage: str = "") -> str:
     if sys.platform != "win32":
         return ""
     if not directml_available():
-        return "onnxruntime-directml is not installed — DirectML will fall back to CPU."
+        return "onnxruntime-directml is not installed - DirectML will fall back to CPU."
     if not DirectMLOcrBackend.has_cached_models(storage=storage) and importlib.util.find_spec("onnx") is None:
-        return "First-time DirectML setup requires 'onnx' (pip install onnx) — otherwise falls back to CPU."
+        return "First-time DirectML setup requires 'onnx' (pip install onnx) - otherwise falls back to CPU."
     return ""
 
 

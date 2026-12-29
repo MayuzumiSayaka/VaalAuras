@@ -3879,14 +3879,14 @@ class SettingsControls:
                         mb = plan.estimated_download_bytes / 1_048_576.0
                         if plan.needs_full_installer:
                             delta_lbl.configure(
-                                text=f"Installer update ({mb:.1f} MB) — existing Python & GPU runtime will be reused."
+                                text=f"Installer update ({mb:.1f} MB) - existing Python & GPU runtime will be reused."
                                 if mb > 0 else "Installer update ready to download from vaalauras.com."
                             )
                             update_btn.configure(state="normal", text="Download Installer")
                         else:
                             scope = "compiled app + updated assets" if plan.need_assets_pak else "compiled app only (assets unchanged)"
                             delta_lbl.configure(
-                                text=f"Delta update: {mb:.1f} MB — {scope}. Python & GPU runtime reused."
+                                text=f"Delta update: {mb:.1f} MB - {scope}. Python & GPU runtime reused."
                             )
                             update_btn.configure(state="normal", text="Update & Restart")
                     elif kind == "status":
@@ -3987,9 +3987,9 @@ class SettingsControls:
             f"{reason}\n\n"
             "Supported GPUs for AMD ROCm on Windows (Windows 11 + Adrenalin 26.2.2+):\n"
             "• Radeon RX 9000 series (RX 9060 / 9070)\n"
-            "• Radeon RX 7000 series (RX 7600 – 7900)\n"
+            "• Radeon RX 7000 series (RX 7600 - 7900)\n"
             "• Radeon PRO R9700 & Radeon PRO W7000 series\n"
-            "• Radeon 880M / 890M / 8040S – 8060S graphics\n\n"
+            "• Radeon 880M / 890M / 8040S - 8060S graphics\n\n"
             "VaalAuras has automatically switched you to DirectML."
         )
         self._label(body, detail, theme.text, 9, wraplength=400, justify="left").pack(anchor="w", pady=(0, 14))

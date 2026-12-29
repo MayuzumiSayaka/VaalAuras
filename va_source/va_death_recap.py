@@ -1147,7 +1147,7 @@ class DeathRecapRecorder:
                         else:
                             break
                     if recovered_tail >= _NEAR_DEATH_RECOVER_CANCEL_S or now >= pending["release_at"]:
-                        # Transient OCR misread autocorrected before sustaining — discard without cooldown.
+                        # Transient OCR misread autocorrected before sustaining - discard without cooldown.
                         self._pending_near_death = None
                     return None
                 if now >= pending["release_at"]:
@@ -1586,7 +1586,7 @@ def _render_annotated_frame(entry: dict, t_rel: float, jpeg_bytes: bytes) -> Ima
                 draw.rectangle([bx + 1, y0 + 1, bx + 1 + int((bw - 2) * frac), y0 + 17], fill=col)
                 txt = f"{label} {cur}/{mx}"
             else:
-                txt = f"{label} —"
+                txt = f"{label} -"
             draw.text((bx + 6, y0 + 2), txt, fill=(248, 244, 240), font=f_small)
 
     # Footer metadata line (Area, Pattern, PoE2 summary if present).
@@ -1660,7 +1660,7 @@ def export_recap_png(entry: dict, frames: list[tuple[float, bytes]], output_path
         draw = ImageDraw.Draw(card)
         f_bold = _load_export_font(16, bold=True)
         f_small = _load_export_font(12)
-        title = f"{entry.get('character') or 'VaalAuras'} — {entry.get('area_name') or 'Death Recap'}"
+        title = f"{entry.get('character') or 'VaalAuras'} - {entry.get('area_name') or 'Death Recap'}"
         draw.text((16, 16), title, fill=(242, 212, 156), font=f_bold)
         draw.text((16, 48), f"Pattern: {entry.get('pattern', 'Unknown')}  ·  EHP Lost: {entry.get('total_ehp_lost', 0)}",
                   fill=(230, 224, 218), font=f_small)

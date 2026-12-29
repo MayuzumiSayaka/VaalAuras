@@ -1502,7 +1502,7 @@ class PerfGraphWidget(tk.Frame):
         )
         self._scale_text = self.canvas.create_text(
             self._graph_w - 9, 12,
-            text="0–2 ms" if init_ms else "0–10%", fill=self._MUTED_TEXT,
+            text="0-2 ms" if init_ms else "0-10%", fill=self._MUTED_TEXT,
             font=("Segoe UI", 7, "bold"), anchor="e",
         )
 
@@ -1670,7 +1670,7 @@ class PerfGraphWidget(tk.Frame):
             self.canvas.coords(self._cpu_fill, self._gx0 + 1, y, self._gx1 - 1, y, self._gx0 + 1, y)
             self.canvas.itemconfigure(self._gpu_line, state="hidden")
             self.canvas.itemconfigure(self._gpu_fill, state="hidden")
-            scale_label = "0–2 ms" if ms_mode else "0–10%"
+            scale_label = "0-2 ms" if ms_mode else "0-10%"
             if self._last_texts.get("_scale") != scale_label:
                 self._last_texts["_scale"] = scale_label
                 self.canvas.itemconfigure(self._scale_text, text=scale_label)
@@ -1701,11 +1701,11 @@ class PerfGraphWidget(tk.Frame):
         if ms_mode:
             peak = max((max(s.cpu_ms, s.gpu_ms) for s in samples), default=0.0)
             scale = self._pick_scale(peak, ms_mode=True)
-            scale_label = f"0–{int(round(scale))} ms"
+            scale_label = f"0-{int(round(scale))} ms"
         else:
             peak = max((max(s.cpu_pct, s.gpu_pct) for s in samples), default=0.0)
             scale = self._pick_scale(peak, ms_mode=False)
-            scale_label = f"0–{int(round(scale))}%"
+            scale_label = f"0-{int(round(scale))}%"
         if self._last_texts.get("_scale") != scale_label:
             self._last_texts["_scale"] = scale_label
             self.canvas.itemconfigure(self._scale_text, text=scale_label)

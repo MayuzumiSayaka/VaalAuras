@@ -494,7 +494,7 @@ class BossTracker:
             self._present_streak = 0
             absence = now - self._last_boss_seen
             if absence >= self._boss_absence_grace:
-                # Boss died or disengaged — reset active debuffs silently (no drop-off spam).
+                # Boss died or disengaged - reset active debuffs silently (no drop-off spam).
                 self._boss_present = False
                 self._hp_pct = None
                 self._cull_streak = 0

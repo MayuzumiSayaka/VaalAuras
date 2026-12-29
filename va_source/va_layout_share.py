@@ -486,7 +486,7 @@ def summarize_share_code(code: str) -> dict:
         return {
             "type": "effect_bar",
             "kind": kind,
-            "title": f"Single {kind[:-1].title()} Bar — {payload['name']}",
+            "title": f"Single {kind[:-1].title()} Bar - {payload['name']}",
             "lines": lines,
             "payload": payload,
         }

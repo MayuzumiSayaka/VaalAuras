@@ -281,7 +281,7 @@ def _trim_badge(glyphs, threshold=70):
     return glyphs[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
 
 
-# Antialiasing levels (0–9) from native HUD digits. The badge and resource rows
+# Antialiasing levels (0-9) from native HUD digits. The badge and resource rows
 # use the same numeral shapes, with the resource row supplying larger samples.
 _HUD_DIGITS = (
     "0069940 0794993 0940097 5900099 7900089 6900089 5940097 0980393 0598950 0005000",

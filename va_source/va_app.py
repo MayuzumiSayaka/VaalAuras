@@ -1356,7 +1356,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if tray is None or not tray.active:
             return
         tracking = bool(self.stop_event is not None and not self.stop_event.is_set() and not self._calibration_only)
-        tray.set_tooltip("VaalAuras — Tracking" if tracking else "VaalAuras — Stopped")
+        tray.set_tooltip("VaalAuras - Tracking" if tracking else "VaalAuras - Stopped")
 
     def _sync_tray_icon(self):
         enabled = bool(self.settings.get("minimize_to_tray", False))
@@ -1448,7 +1448,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             return False
         self.start()
         if getattr(self, "detection_note", None) is not None:
-            self.detection_note.config(text="Path of Exile 2 detected — tracking started.")
+            self.detection_note.config(text="Path of Exile 2 detected - tracking started.")
         return True
 
     def _poll_poe2_launch(self):

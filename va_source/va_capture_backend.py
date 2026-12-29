@@ -312,7 +312,7 @@ class _DxgiMultiRoiCapture:
 
     Copies only the requested HUD rectangles from the duplicated desktop VRAM texture into
     one persistent D3D11 staging texture, maps it once, and copies only those ROI rows into
-    reusable double-buffered NumPy arrays — cutting VRAM->RAM traffic by ~70% on 1080p/4K
+    reusable double-buffered NumPy arrays - cutting VRAM->RAM traffic by ~70% on 1080p/4K
     with zero per-tick full-frame heap allocations.
     """
 

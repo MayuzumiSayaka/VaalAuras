@@ -47,7 +47,7 @@ def _speed_factor(label: str) -> float:
 
 def _fmt_num(value) -> str:
     if value is None:
-        return "—"
+        return "-"
     try:
         return f"{int(value):,}"
     except (TypeError, ValueError):
@@ -155,7 +155,7 @@ class DeathRecapWindow:
 
         t = self.theme
         self.win = tk.Toplevel(parent, bg=t.bg)
-        self.win.title("VaalAuras — Death Recap & Replay")
+        self.win.title("VaalAuras - Death Recap & Replay")
         self.win.geometry("1180x780")
         self.win.minsize(960, 640)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
@@ -663,7 +663,7 @@ class DeathRecapWindow:
         g_head = tk.Frame(graph_card, bg=t.panel)
         g_head.pack(fill="x")
         tk.Label(
-            g_head, text="100 Hz Resource Timeline (click or drag to scrub replay)",
+            g_head, text="100 Hz Resource Timeline",
             bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
         tk.Label(
@@ -699,7 +699,7 @@ class DeathRecapWindow:
         audit_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
                               highlightthickness=1, highlightbackground=t.panel_border)
         audit_card.pack(side="left", fill="both", expand=True)
-        tk.Label(audit_card, text="Defense Audit (Buffs · Debuffs · Flasks · Charms · Skills)",
+        tk.Label(audit_card, text="Defense Audit (Buffs, Debuffs, Flasks, Charms, Skills)",
                  bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold")).pack(anchor="w")
         self._audit_text = tk.Text(
             audit_card, wrap="word", height=7, padx=8, pady=6,
@@ -875,7 +875,7 @@ class DeathRecapWindow:
         char = entry.get("character") or "Character"
         area = entry.get("area_name") or "Unknown Area"
         lvl = f" (Lv {entry['area_level']})" if entry.get("area_level") else ""
-        self._head_title.configure(text=f"{kind_lbl}: {char} — {area}{lvl}")
+        self._head_title.configure(text=f"{kind_lbl}: {char} - {area}{lvl}")
 
         badges = [entry.get("pattern") or "Unknown"]
         if entry.get("zone_seconds") is not None:
@@ -1042,7 +1042,7 @@ class DeathRecapWindow:
             lines = [f"Attacker: {a['name']} ({_fmt_num(a.get('total'))})" for a in attackers[:3]]
             self._attackers_lbl.configure(text="\n".join(lines))
         else:
-            self._attackers_lbl.configure(text="Tip: Hover an Attackers slice in PoE2 to also record monster name.")
+            self._attackers_lbl.configure(text="")
 
     def _render_nameplate(self) -> None:
         self._nameplate_photo = None
@@ -1225,7 +1225,7 @@ class DeathRecapWindow:
                 audit_runs.append(("skills", name.strip()))
                 audit_runs.append(f"{name.strip()}: {rest}\n")
             else:
-                audit_line(f"• Skill — {note}")
+                audit_line(f"• Skill - {note}")
         active_buffs = [str(name).strip() for name in (audit.get("active_buffs") or ()) if str(name).strip()]
         if active_buffs:
             if audit_runs:
@@ -1256,7 +1256,7 @@ class DeathRecapWindow:
             kind=kind_map.get(self._filter_kind.get(), "death"),
         )
         self._analytics_head.configure(
-            text=f"Build Weakness Analytics — {summary['total_entries']} entries "
+            text=f"Build Weakness Analytics - {summary['total_entries']} entries "
                  f"({summary['scraped_count']} with PoE2 Death Summary)"
         )
         c = self._analytics_canvas
