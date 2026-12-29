@@ -34,7 +34,7 @@ _PRERELEASE_SUFFIX_RE = re.compile(r"-?(alpha|beta|rc)(?:[.-]?(\d+))?$", re.IGNO
 _PRERELEASE_RANK = {"alpha": 0, "beta": 1, "rc": 2}
 
 # Fingerprint of the Python runtime dependency stack (bumped only when pip packages change).
-DEPS_FINGERPRINT = "py312-torch-easyocr-cv-dml-audio-v4"
+DEPS_FINGERPRINT = "py312-torch-easyocr-cv-dml-audio-v5"
 
 PYTORCH_CUDA_INDEX = "https://download.pytorch.org/whl/cu128"
 PYTORCH_ROCM_WIN_FIND_LINKS = "https://repo.radeon.com/rocm/windows/rocm-rel-7.2.1/"

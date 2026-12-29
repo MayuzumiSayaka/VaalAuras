@@ -3609,32 +3609,39 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._stop_hotkeys()
 
     def _close(self):
-        self._sound_player.stop()
-        self._stop_hotkeys()
-        self._stop_tray()
-        self._release_single_instance()
-        self._dismiss_hotkey_notice()
-        if self.stop_event: self.stop_event.set()
-        if self.worker is not None and self.worker.is_alive():
-            self.worker.join(timeout=4.0)
-        self.worker = None
-        if self.save_job:
-            try: self.root.after_cancel(self.save_job)
-            except tk.TclError: pass
-        for job_field in ("_update_check_job", "_update_countdown_job", "_poe2_launch_job"):
-            if (job := getattr(self, job_field, None)) is not None:
-                try: self.root.after_cancel(job)
-                except tk.TclError: pass
-                setattr(self, job_field, None)
-        self._save_settings()
-        if getattr(self, "_death_recap_window", None) is not None:
-            self._death_recap_window.close()
-            self._death_recap_window = None
-        self._destroy_overlay()
-        if getattr(self, "_perf_overlay", None) is not None:
-            self._perf_overlay.destroy()
-            self._perf_overlay = None
-        if getattr(self, "perf_monitor", None) is not None:
-            self.perf_monitor.close()
-        clear_window_taskbar_identity(self.root)
-        self.root.destroy()
+        def _safe(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+
+        try:
+            _safe(self._sound_player.stop)
+            _safe(self._stop_hotkeys)
+            _safe(self._stop_tray)
+            _safe(self._release_single_instance)
+            _safe(self._dismiss_hotkey_notice)
+            if self.stop_event:
+                _safe(self.stop_event.set)
+            if self.worker is not None and self.worker.is_alive():
+                _safe(lambda: self.worker.join(timeout=4.0))
+            self.worker = None
+            if self.save_job:
+                _safe(lambda: self.root.after_cancel(self.save_job))
+            for job_field in ("_update_check_job", "_update_countdown_job", "_poe2_launch_job"):
+                if (job := getattr(self, job_field, None)) is not None:
+                    _safe(lambda j=job: self.root.after_cancel(j))
+                    setattr(self, job_field, None)
+            _safe(self._save_settings)
+            if getattr(self, "_death_recap_window", None) is not None:
+                _safe(self._death_recap_window.close)
+                self._death_recap_window = None
+            _safe(self._destroy_overlay)
+            if getattr(self, "_perf_overlay", None) is not None:
+                _safe(self._perf_overlay.destroy)
+                self._perf_overlay = None
+            if getattr(self, "perf_monitor", None) is not None:
+                _safe(self.perf_monitor.close)
+            _safe(lambda: clear_window_taskbar_identity(self.root))
+        finally:
+            self.root.destroy()
