@@ -8,7 +8,6 @@ from tkinter import ttk
 
 from va_charms import sample_charms
 from va_config import (
-    BAR_COLORS,
     BAR_LABELS,
     CHARM_SLOT_KEYS,
     CONTROL_MASK,
@@ -49,7 +48,7 @@ from va_overlay import (
 )
 from va_perf_monitor import PerfGraphWidget
 from va_preview_layer import PreviewOpacityLayer
-from va_theme import get_app_theme, render_modern_canvas_backdrop
+from va_theme import get_app_theme, render_modern_canvas_backdrop, text_field_options
 
 
 def _preview_axis_pixels(rects, scale, axis):
@@ -153,24 +152,6 @@ class LayoutPreview:
         for key, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.preview.bind(f"<{key}>", lambda _event, dx=dx, dy=dy: self._nudge_bars(dx, dy))
 
-        self.stats_panel = tk.Frame(parent, bg=theme.panel)
-        self.stats_panel.pack(side="bottom", fill="x", padx=15, pady=(10, 13))
-        self.stat_labels = {}
-        self.stat_tiles = []
-        self._stat_columns = None
-        for name, title in BAR_LABELS.items():
-            tile = tk.Frame(self.stats_panel, bg=theme.panel_2, highlightbackground=theme.line, highlightthickness=1)
-            tile.pack_propagate(False)
-            tile.config(height=48)
-            tk.Frame(tile, bg=BAR_COLORS[name], height=2).pack(fill="x")
-            self._label(tile, title, theme.muted, 8, True).pack(anchor="w", padx=7, pady=(3, 1))
-            value = self._label(tile, "—", theme.text, 9, True)
-            value.pack(anchor="w", padx=7)
-            self.stat_labels[name] = value
-            self.stat_tiles.append(tile)
-        self.stats_panel.bind("<Configure>", self._arrange_stat_tiles)
-        self._arrange_stat_tiles()
-
         perf_cfg = self.settings.get("perf_monitor", {})
         perf_unit = "pct" if perf_cfg.get("unit") == "pct" else "ms"
         self._perf_dock = tk.Frame(
@@ -207,7 +188,7 @@ class LayoutPreview:
         )
         self._perf_pct_chk.pack(anchor="w", pady=(6, 0))
 
-        self.preview.pack(fill="both", expand=True, padx=15)
+        self.preview.pack(fill="both", expand=True, padx=15, pady=(0, 13))
         if perf_cfg.get("enabled", False):
             self._perf_dock.pack(side="bottom", fill="x", padx=15, pady=(6, 0), before=self.preview)
 
@@ -216,7 +197,7 @@ class LayoutPreview:
         row = tk.Frame(parent, bg=theme.panel)
         row.pack(fill="x", pady=(4, 0))
         self._preview_position = None
-        self._position_label = self._label(row, "Select one element", theme.muted, 9, anchor="w")
+        self._position_label = self._label(row, "", theme.muted, 9, anchor="w")
         self._position_label.pack(side="left", padx=(0, 8))
         self._label(row, f"{REFERENCE_SIZE[0]}×{REFERENCE_SIZE[1]}", theme.muted, 8).pack(side="right")
         controls = tk.Frame(parent, bg=theme.panel)
@@ -226,11 +207,10 @@ class LayoutPreview:
         for axis in ("X", "Y"):
             self._label(controls, axis, theme.muted, 8).pack(side="left", padx=(0, 3))
             value = tk.StringVar()
-            entry = tk.Entry(controls, width=6, font=("Segoe UI", 9), textvariable=value,
-                             bg=theme.panel_2, fg=theme.text,
-                             insertbackground=theme.text,
-                             disabledbackground=theme.panel, disabledforeground=theme.muted,
-                             relief="flat", state="disabled")
+            entry = tk.Entry(
+                controls, width=6, textvariable=value, state="disabled",
+                **text_field_options(theme),
+            )
             entry.pack(side="left", padx=(0, 6))
             entry.bind("<Return>", self._apply_preview_position)
             entry.bind("<Escape>", self._preview_escape)
@@ -254,7 +234,7 @@ class LayoutPreview:
 
     def _preview_position_label(self, key):
         if key is None:
-            return "Select one element"
+            return ""
         if key in BAR_LABELS:
             if self.settings["resource_display"] == "Globe":
                 return "Left Resource Globe" if key == "life" else "Right Resource Globe"
@@ -336,18 +316,6 @@ class LayoutPreview:
         y = button.winfo_rooty() - self.root.winfo_rooty() + button.winfo_height() + 3
         menu = self._preview_layout_menu
         menu.open(x, y, "Layouts", self._layout_entries(self.settings, self._apply_saved_layout, menu=menu))
-
-    def _arrange_stat_tiles(self, event=None):
-        columns = len(self.stat_tiles) if event and event.width >= 650 else 4
-        if columns == self._stat_columns:
-            return
-        self._stat_columns = columns
-        for col in range(len(self.stat_tiles)):
-            self.stats_panel.columnconfigure(col, weight=int(col < columns), uniform="stat")
-        for i, tile in enumerate(self.stat_tiles):
-            row, col = divmod(i, columns)
-            tile.grid(row=row, column=col, sticky="ew", padx=(0, 5 if col < columns - 1 else 0),
-                      pady=(5 if row else 0, 0))
 
     def _reset_bar_layout(self):
         self.settings["layout_anchors"].clear()
@@ -730,11 +698,6 @@ class LayoutPreview:
         canvases = self._preview_module_canvases
         for name, info in self._preview_bar_views.items():
             _update_resource_bar(canvases["bars"], name, info, values, self.settings)
-        for name, label in self.stat_labels.items():
-            current, maximum = values[name]
-            text = f"{current:,} / {maximum:,}" if current is not None and maximum is not None else "?"
-            if label.cget("text") != text:
-                label.configure(text=text)
         now = time.monotonic()
         exerted_by_skill, exerted_by_slot = (
             self._sample_exerted_counts() if sample else self._live_exerted_counts()

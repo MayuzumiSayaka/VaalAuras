@@ -343,6 +343,53 @@ def get_app_theme(name: str | None = None) -> AppTheme:
     return APP_THEMES.get(name, APP_THEMES[DEFAULT_APP_THEME])
 
 
+def text_field_options(theme: AppTheme, *, spin: bool = False, **overrides) -> dict:
+    """Colors for themed Entry and Spinbox fields, including the disabled state."""
+    options = {
+        "bg": theme.panel_2,
+        "fg": theme.text,
+        "insertbackground": theme.text,
+        "disabledbackground": theme.panel_2,
+        "disabledforeground": theme.muted,
+        "readonlybackground": theme.panel_2,
+        "selectbackground": theme.primary,
+        "selectforeground": theme.primary_fg,
+        "relief": "flat",
+        "bd": 0,
+        "highlightthickness": 1,
+        "highlightbackground": theme.line,
+        "highlightcolor": theme.accent,
+        "font": ("Segoe UI", 9),
+    }
+    if spin:
+        options["buttonbackground"] = theme.panel_3
+    options.update(overrides)
+    if "bg" in overrides and "disabledbackground" not in overrides:
+        options["disabledbackground"] = overrides["bg"]
+    if "bg" in overrides and "readonlybackground" not in overrides:
+        options["readonlybackground"] = overrides["bg"]
+    return options
+
+
+def text_area_options(theme: AppTheme, **overrides) -> dict:
+    """Colors for themed multiline text fields."""
+    options = {
+        "bg": theme.panel_2,
+        "fg": theme.text,
+        "insertbackground": theme.text,
+        "selectbackground": theme.primary,
+        "selectforeground": theme.primary_fg,
+        "relief": "flat",
+        "bd": 0,
+        "highlightthickness": 1,
+        "highlightbackground": theme.line,
+        "highlightcolor": theme.accent,
+        "font": ("Segoe UI", 9),
+    }
+    options.update(overrides)
+    return options
+
+
 def hex_to_rgba(color: str, alpha: int = 255) -> tuple[int, int, int, int]:
     """Convert a #rrggbb hex string into an RGBA 4-tuple."""
     raw = color.lstrip("#")

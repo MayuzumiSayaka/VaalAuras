@@ -13,6 +13,7 @@ from va_theme import (
     build_panel_sheen,
     get_app_theme,
     render_header_backdrop,
+    text_field_options,
 )
 
 HEX_COLOR_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
@@ -163,9 +164,10 @@ class ThemedColorPicker:
         tk.Label(hex_row, text="Hex", bg=t.panel, fg=t.muted, font=("Segoe UI", 9, "bold"),
                  width=4, anchor="w").pack(side="left")
         self.hex_var = tk.StringVar(win, self._current_hex.upper())
-        self.hex_entry = tk.Entry(hex_row, textvariable=self.hex_var, width=9, bg=t.panel_3, fg=t.text,
-                                  insertbackground=t.accent_hi, relief="flat", font=("Consolas", 9, "bold"),
-                                  highlightthickness=1, highlightbackground=t.line, highlightcolor=t.accent)
+        self.hex_entry = tk.Entry(
+            hex_row, textvariable=self.hex_var, width=9,
+            **text_field_options(t, bg=t.panel_3, insertbackground=t.accent_hi, font=("Consolas", 9, "bold")),
+        )
         self.hex_entry.pack(side="right", ipady=2)
         self.hex_var.trace_add("write", self._on_hex_typed)
         self.hex_entry.bind("<Return>", lambda _e: self.confirm())
@@ -179,9 +181,10 @@ class ThemedColorPicker:
             tk.Label(row, text=label, bg=t.panel, fg=t.muted, font=("Segoe UI", 9, "bold"),
                      width=4, anchor="w").pack(side="left")
             var = tk.StringVar(win)
-            entry = tk.Entry(row, textvariable=var, width=9, bg=t.panel_3, fg=t.text,
-                             insertbackground=t.accent_hi, relief="flat", font=("Consolas", 9),
-                             highlightthickness=1, highlightbackground=t.line, highlightcolor=t.accent)
+            entry = tk.Entry(
+                row, textvariable=var, width=9,
+                **text_field_options(t, bg=t.panel_3, insertbackground=t.accent_hi, font=("Consolas", 9)),
+            )
             entry.pack(side="right", ipady=2)
             var.trace_add("write", self._on_rgb_typed)
             entry.bind("<Return>", lambda _e: self.confirm())

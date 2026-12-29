@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from va_layout_share import IMPORT_SECTIONS
-from va_theme import SmoothCanvasScroller, get_app_theme
+from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options, text_field_options
 
 
 class LayoutMenu:
@@ -130,12 +130,11 @@ class LayoutMenu:
         theme = self.theme
         self._start(x, y)
         tk.Label(self.frame, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5).pack(anchor="w")
-        field = tk.Entry(self.frame, bg=theme.panel_3, fg=theme.text, insertbackground=theme.text,
-                         relief="flat", width=22)
+        field = tk.Entry(self.frame, width=22, **text_field_options(theme, bg=theme.panel_3))
         field.insert(0, str(value))
         field.selection_range(0, "end")
         field.pack(fill="x", padx=7)
-        hint = tk.Label(self.frame, text=f"{low} to {high}", bg=theme.panel, fg=theme.muted, pady=4)
+        hint = tk.Label(self.frame, text="", bg=theme.panel, fg=theme.red, pady=4)
         hint.pack()
 
         def submit(_event=None):
@@ -161,14 +160,10 @@ class LayoutMenu:
         tk.Frame(self.frame, bg=theme.panel_glow, height=2).pack(fill="x", pady=(0, 3))
         tk.Label(self.frame, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        field = tk.Entry(self.frame, bg=theme.panel_3, fg=theme.text, insertbackground=theme.text,
-                         relief="flat", width=26, font=("Segoe UI", 9))
+        field = tk.Entry(self.frame, width=26, **text_field_options(theme, bg=theme.panel_3))
         field.insert(0, str(value or ""))
         field.selection_range(0, "end")
         field.pack(fill="x", padx=7, ipady=3)
-        if hint:
-            tk.Label(self.frame, text=hint, bg=theme.panel, fg=theme.muted, padx=7, pady=4,
-                     font=("Segoe UI", 8), wraplength=210, justify="left").pack(anchor="w")
 
         def submit(_event=None):
             cleaned = " ".join(field.get().split())[:max_length]
@@ -199,12 +194,11 @@ class LayoutMenu:
         self._start(*loc)
         frame = self.frame
         heading = title or ("Export layout" if exporting else "Import layout")
-        subtitle = message or ("Copy this code to share your layout and settings." if exporting else
-                               "Paste a layout or bar share code to preview and import.")
         tk.Label(frame, text=heading, bg=theme.panel, fg=theme.accent, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=5)
-        tk.Label(frame, text=subtitle, bg=theme.panel, fg=theme.muted, wraplength=400, justify="left").pack(anchor="w", padx=5)
-        field = tk.Text(frame, width=54, height=5, wrap="char", undo=not exporting, bg=theme.panel_2, fg=theme.text,
-                        insertbackground=theme.text, font=("Consolas", 9), relief="flat", padx=5, pady=5)
+        field = tk.Text(
+            frame, width=54, height=5, wrap="char", undo=not exporting, padx=5, pady=5,
+            **text_area_options(theme, font=("Consolas", 9)),
+        )
         field.pack(fill="x", padx=5, pady=6)
         sections = {}
         choices_wrap = None
@@ -248,9 +242,6 @@ class LayoutMenu:
                                bg=theme.panel, fg=theme.text, activebackground=theme.panel, activeforeground=theme.text,
                                selectcolor=theme.panel_2, anchor="w", relief="flat").grid(
                     row=index // 3, column=index % 3, padx=(0, 10), sticky="w")
-            tk.Label(choices_wrap, text="Positioning includes the overlay origin and placements for checked sections. "
-                     "Selecting all sections also replaces setup and saved layouts.", bg=theme.panel, fg=theme.muted,
-                     wraplength=400, justify="left").pack(anchor="w", pady=(3, 6))
         note = tk.Label(frame, text=export_error or "", bg=theme.panel, fg=theme.red if export_error else theme.muted,
                         wraplength=400, justify="left")
 

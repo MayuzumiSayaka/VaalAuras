@@ -27,7 +27,7 @@ from va_death_recap import (
     interpolate_curve_at,
     summarize_death_history,
 )
-from va_theme import SmoothCanvasScroller, get_app_theme
+from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
 
 
 _PLAYBACK_SPEEDS = ("0.25x", "0.5x", "1.0x")
@@ -612,10 +612,8 @@ class DeathRecapWindow:
         tk.Label(hits_card, text="Hits & Active Debuffs", bg=t.panel, fg=t.accent_hi,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
         self._hits_text = tk.Text(
-            hits_card, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
-            font=("Segoe UI", 8), wrap="word", height=7, padx=8, pady=6,
-            highlightthickness=1, highlightbackground=t.line,
-            insertbackground=t.text, selectbackground=t.primary, selectforeground=t.primary_fg,
+            hits_card, wrap="word", height=7, padx=8, pady=6,
+            **text_area_options(t, font=("Segoe UI", 8)),
         )
         self._hits_text.pack(fill="both", expand=True, pady=(5, 0))
         self._hits_text.configure(state="disabled")
@@ -626,10 +624,8 @@ class DeathRecapWindow:
         tk.Label(audit_card, text="Defense Audit (Buffs · Flasks · Charms · Skills)",
                  bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold")).pack(anchor="w")
         self._audit_text = tk.Text(
-            audit_card, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
-            font=("Segoe UI", 8), wrap="word", height=7, padx=8, pady=6,
-            highlightthickness=1, highlightbackground=t.line,
-            insertbackground=t.text, selectbackground=t.primary, selectforeground=t.primary_fg,
+            audit_card, wrap="word", height=7, padx=8, pady=6,
+            **text_area_options(t, font=("Segoe UI", 8)),
         )
         self._audit_text.pack(fill="both", expand=True, pady=(5, 0))
         self._audit_text.configure(state="disabled")
@@ -649,10 +645,8 @@ class DeathRecapWindow:
         self._analytics_canvas.pack(fill="x", pady=(0, 10))
         self._analytics_canvas.bind("<Configure>", lambda _e: self._render_analytics())
         self._analytics_text = tk.Text(
-            wrap, bg=t.panel_2, fg=t.text, relief="flat", bd=0,
-            font=("Segoe UI", 9), wrap="word", padx=12, pady=10,
-            highlightthickness=1, highlightbackground=t.line,
-            insertbackground=t.text, selectbackground=t.primary, selectforeground=t.primary_fg,
+            wrap, wrap="word", padx=12, pady=10,
+            **text_area_options(t),
         )
         self._analytics_text.pack(fill="both", expand=True)
         self._analytics_text.configure(state="disabled")
@@ -713,7 +707,7 @@ class DeathRecapWindow:
         if not self._filtered:
             tk.Label(
                 self._list_inner,
-                text="No recaps match this filter.\nDie (or survive a big hit) while live tracking is running to record automatically.",
+                text="No recaps match this filter.",
                 bg=t.panel, fg=t.muted, font=("Segoe UI", 8), wraplength=245, justify="left",
                 padx=12, pady=14,
             ).pack(anchor="w")
@@ -891,10 +885,7 @@ class DeathRecapWindow:
         poe = entry.get("poe_summary")
         if not isinstance(poe, dict) or not poe.get("elements"):
             inferred = [ELEMENT_LABELS[e] for e in entry.get("inferred_elements", ()) if e in ELEMENT_LABELS]
-            hint = "Click PoE2's stats icon beside Resurrect to auto-attach exact server damage & mitigation."
-            if inferred:
-                hint = f"Inferred from debuffs: {', '.join(inferred)}\n{hint}"
-            self._poe_meta.configure(text=hint)
+            self._poe_meta.configure(text=f"Inferred from debuffs: {', '.join(inferred)}" if inferred else "")
             self._attackers_lbl.configure(text="")
             return
 

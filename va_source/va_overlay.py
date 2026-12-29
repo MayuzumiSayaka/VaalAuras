@@ -96,7 +96,7 @@ from va_linux import configure_linux_overlay, set_linux_overlay_shape
 from va_overlay_style import overlay_frame, resource_globe_art, resource_globe_liquid, resource_ornament_width, slot_recess
 from va_preview_layer import _picture_font
 from va_skills import _GLORY_SKILLS, _skill_name_key
-from va_theme import GOLD_HI, KEY, build_ornament_rail, get_app_theme
+from va_theme import GOLD_HI, KEY, build_ornament_rail, get_app_theme, text_field_options
 
 
 try:
@@ -2225,10 +2225,9 @@ class OverlayRenderer:
                         highlightthickness=1, highlightbackground=theme.panel_border)
         tk.Label(card, text="Less cooldown recovery rate (%)", bg=theme.panel, fg=theme.accent_hi,
                  font=("Segoe UI", 10, "bold")).grid(row=0, columnspan=2, sticky="w")
-        entry = tk.Entry(card, width=8, bg=theme.panel_2, fg=theme.text, insertbackground=theme.text,
-                         relief="flat", font=("Segoe UI", 11))
+        entry = tk.Entry(card, width=8, **text_field_options(theme, font=("Segoe UI", 11)))
         entry.grid(row=1, column=0, sticky="w", pady=(4, 0), padx=(0, 8))
-        hint = tk.Label(card, text="Enter to apply · Esc to cancel", bg=theme.panel, fg=theme.muted)
+        hint = tk.Label(card, text="", bg=theme.panel, fg=theme.muted)
         hint.grid(row=1, column=1, sticky="w")
 
         def submit(_event):

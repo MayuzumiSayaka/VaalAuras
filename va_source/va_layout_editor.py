@@ -24,7 +24,7 @@ from va_layout_anchors import (
 )
 from va_layout_menu import LayoutMenu
 from va_linux import toplevel_window_id as _linux_toplevel_window_id
-from va_theme import KEY, build_ornament_rail, build_panel_sheen, get_app_theme, render_header_backdrop
+from va_theme import KEY, build_ornament_rail, build_panel_sheen, get_app_theme, render_header_backdrop, text_field_options
 
 
 GRID_SIZES = {"Small": (16, LAYOUT_GRID), "Medium": (32, 8), "Large": (64, 16)}
@@ -277,18 +277,14 @@ class LayoutEditor:
         tk.Label(fields, text="From screen center", fg=theme.muted, bg=theme.panel).pack(side="left", padx=(6, 0))
         for axis in ("X", "Y"):
             tk.Label(fields, text=axis, fg=theme.muted, bg=theme.panel).pack(side="left", padx=(6, 2))
-            field = tk.Entry(fields, width=6, bg=theme.panel_3, fg=theme.text,
-                             insertbackground=theme.text, relief="flat",
-                             highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent)
+            field = tk.Entry(fields, width=6, **text_field_options(theme, bg=theme.panel_3))
             field.pack(side="left")
             field.bind("<Return>", self.apply_offsets)
             self.entries.append(field)
         self.button(fields, "Apply", self.apply_offsets)
         tk.Label(fields, text="Filter", fg=theme.muted, bg=theme.panel).pack(side="left", padx=(10, 2))
         self.query = tk.StringVar(self.window)
-        self.filter_entry = tk.Entry(fields, textvariable=self.query, width=15, bg=theme.panel_3, fg=theme.text,
-                                     insertbackground=theme.text, relief="flat",
-                                     highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.accent)
+        self.filter_entry = tk.Entry(fields, textvariable=self.query, width=15, **text_field_options(theme, bg=theme.panel_3))
         self.filter_entry.pack(side="left")
         self.query.trace_add("write", self.filter_changed)
         self.note = tk.Label(body, bg=theme.panel, fg=theme.muted, font=("Segoe UI", 9))
@@ -719,7 +715,7 @@ class LayoutEditor:
         self.selector.configure(text=label + "  \u25be")
         self.actions.configure(state="normal" if count == 1 else "disabled")
         if count > 1:
-            self.note.configure(text="Drag or use arrow keys to move the group   /   Esc to clear selection")
+            self.note.configure(text="")
             self.set_fields("", "")
         elif self.selected:
             placement = self.anchors.get(self.selected, {})
@@ -728,10 +724,9 @@ class LayoutEditor:
             rect = self.rects[self.selected]
             ax, ay = centered_position_origin(rect, self.screen)
             self.set_fields(rect[0] - ax, rect[1] - ay)
-            self.note.configure(text=f'{self.label(self.selected)}   /   {attachments}   /   Arrow keys move 1 px')
+            self.note.configure(text=f'{self.label(self.selected)}   /   {attachments}')
         else:
-            self.note.configure(text="Drag to move   /   Shift + click to group   /   Right-click for options\n"
-                                     "Ctrl + Shift + click to toggle a module or effect bar")
+            self.note.configure(text="")
             self.set_fields("", "")
 
     def selector_entries(self):
@@ -900,7 +895,7 @@ class LayoutEditor:
 
     def pick_target(self):
         self.picking_target = True
-        self.note.configure(text="Click an element to snap to its nearest edge.")
+        self.note.configure(text="")
         self.canvas.focus_set()
 
     def change_size(self, title, settings, field, low, high):

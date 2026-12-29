@@ -152,6 +152,7 @@ from va_theme import (
     get_app_theme,
     hex_to_rgba,
     render_header_backdrop,
+    text_field_options,
 )
 
 _SCALE_TRACK_WIDTH = 240
@@ -1876,12 +1877,6 @@ class SettingsControls:
 
     def _build_keybinds_settings(self, parent):
         theme = self._app_theme()
-        self._label(
-            parent,
-            "Choose Rebind, then press one key with up to two modifiers (Ctrl, Shift, Alt).",
-            theme.muted, 8, wraplength=250, justify="left",
-        ).pack(anchor="w", pady=(0, 6))
-
         self._hotkey_active_action = None
         self._hotkey_rows = {}
 
@@ -2104,8 +2099,6 @@ class SettingsControls:
         self._check(parent, "Show active boss debuffs on overlay", "boss_tracking.debuff_show_overlay", nested=True)
         self._slider(parent, "Boss icon size", "boss_tracking.debuff_icon_size", *BOSS_ICON_SIZE_RANGE, 1, " px")
 
-        self._label(parent, "Watched boss debuffs (defaults: curses, exposure, ailments)", theme.muted, 8,
-                    wraplength=260, justify="left").pack(anchor="w", pady=(6, 2))
         preset_row = tk.Frame(parent, bg=theme.panel)
         preset_row.pack(fill="x", pady=(0, 4))
         watched_list = tk.Frame(parent, bg=theme.panel)
@@ -2122,10 +2115,6 @@ class SettingsControls:
             for child in watched_list.winfo_children():
                 child.destroy()
             names = self.settings["boss_tracking"].get("watched_debuffs", [])
-            if not names:
-                self._label(watched_list, "Watching all recognized boss debuffs.", theme.muted, 8).pack(anchor="w")
-                return
-            self._label(watched_list, f"{len(names)} watched (click × to remove):", theme.muted, 8).pack(anchor="w", pady=(0, 2))
             for eff_name in names:
                 row = tk.Frame(watched_list, bg=theme.panel_2, padx=6, pady=2)
                 row.pack(fill="x", pady=1)
@@ -2356,25 +2345,6 @@ class SettingsControls:
             group = SOUND_EVENTS[event.get()]
             searchable = ("skills", "glory", *BUFF_SOUND_GROUPS, "debuffs", "charms_empty", *BOSS_DEBUFF_SOUND_GROUPS)
             search_entry.configure(state="normal" if group in searchable else "disabled")
-            help_text = {
-                "glory": "Assign a Glory skill in Skills. The sound plays when it reaches 100% Glory.",
-                "life": "Uses the Low life threshold setting in Bars.",
-                "mana": "Uses the Low mana threshold setting in Bars.",
-                "shield": "Uses the Low Energy Shield threshold setting in Bars.",
-                "ward": "Uses the Low Ward threshold setting in Bars.",
-                "flasks_low": "Uses the Low flask threshold setting in Utility.",
-                "buffs_expiring": "Uses the buff's 'Flash when expiring' seconds (or 3s by default).",
-                "buffs_missing": "Plays in combat areas when the selected buff is not active (silent in hideouts).",
-                "charms_empty": "Plays when a charm's charges drop to 0.",
-                "boss_cull": "Overrides the default Cull sound in Utility → Boss Tracking when a boss enters Culling Strike range.",
-                "boss_debuffs_lost": "Overrides the default drop-off chime for a specific boss debuff (or any watched boss debuff).",
-                "boss_debuffs_gained": "Optional alert when a watched debuff or ailment is applied to a boss.",
-            }.get(group)
-            if help_text:
-                note.configure(text=help_text)
-                note.pack(anchor="w", before=notice)
-            else:
-                note.pack_forget()
 
         def edit_alert(event_name, key):
             event.set(event_name)
@@ -2459,7 +2429,6 @@ class SettingsControls:
         preview = self._button(row, "Preview sound",
                                lambda: self._play_sound_alert(*selection(), preview=True), compact=True)
         preview.pack(side="left")
-        note = self._label(panel, "", theme.muted, 8, wraplength=250, justify="left")
         self._sound_alert_notice = tk.StringVar()
         notice = self._label(panel, "", theme.red, 8, textvariable=self._sound_alert_notice, wraplength=250, justify="left")
         notice.pack(anchor="w")
@@ -3278,11 +3247,6 @@ class SettingsControls:
         warcry_skills = active_warcry_skills(self.settings)
         self._rendered_warcry_keys = tuple(warcry_skills)
         if not warcry_skills:
-            self._label(
-                frame,
-                "Assign a Warcry skill above (e.g. Infernal Cry, Fortifying Cry, Seismic Cry) to configure its Exerted Attack Counter.",
-                theme.muted, 8, wraplength=250, justify="left",
-            ).pack(anchor="w", pady=(0, 4))
             return
 
         def update_counter(skill_key, **changes):
@@ -3400,11 +3364,6 @@ class SettingsControls:
                     "width_var": w_var, "width_spin": w_spin,
                     "color_btn": color_btn,
                 })
-            elif cfg["mode"] == "Number":
-                self._label(
-                    card, "Displays the active exerted count above this skill on CDM.",
-                    theme.muted, 8, bg=theme.panel_2, wraplength=230, justify="left",
-                ).pack(anchor="w", pady=(3, 0))
             self._exerted_counter_widgets[skill_key] = widgets
 
     def _reset_skill_positions(self):
@@ -4467,25 +4426,7 @@ class SettingsControls:
         self._spinbox(row, variable, low, high, step)
 
     def _text_field_options(self, *, spin=False, **overrides):
-        theme = self._app_theme()
-        options = {
-            "bg": theme.panel_2,
-            "fg": theme.text,
-            "insertbackground": theme.text,
-            "disabledbackground": theme.panel_2,
-            "disabledforeground": theme.muted,
-            "readonlybackground": theme.panel_2,
-            "relief": "flat",
-            "bd": 0,
-            "highlightthickness": 1,
-            "highlightbackground": theme.line,
-            "highlightcolor": theme.accent,
-            "font": ("Segoe UI", 9),
-        }
-        if spin:
-            options["buttonbackground"] = theme.panel_3
-        options.update(overrides)
-        return options
+        return text_field_options(self._app_theme(), spin=spin, **overrides)
 
     def _spinbox(self, parent, variable, low, high, step, **options):
         spinbox = tk.Spinbox(
