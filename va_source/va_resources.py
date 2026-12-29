@@ -82,7 +82,8 @@ _NON_DIGIT_RE = re.compile(r"\D")
 
 def _valid_resource_pair(current, maximum):
     return (0 <= current <= MAX_RESOURCE_VALUE and 0 <= maximum <= MAX_RESOURCE_VALUE
-            and (maximum > 0 or current == 0))
+            and (maximum > 0 or current == 0)
+            and (maximum == 0 or current <= maximum * 5))
 
 
 def _parse_number_pair(raw, prev_max=None):
@@ -688,7 +689,7 @@ def _read_hud_labels(ocr, rgb):
     return labels
 
 
-def _left_hud_column(bgr, zone_left, scale, *, check_normal=True):
+def _left_hud_column(bgr, zone_left, scale, *, check_normal=True, expected_y=None):
     """Return the layout and row centers only for aligned, outlined HUD digits."""
     # The last digits move from x204 to x248 at 1080p. A single bright patch
     # or a third row (Ward) alone is insufficient evidence of a layout change.
@@ -699,22 +700,53 @@ def _left_hud_column(bgr, zone_left, scale, *, check_normal=True):
         right = round((edge + 4) * scale) - zone_left
         if left < 0 or right > bgr.shape[1] or right <= left:
             continue
-        if not shifted:
-            # Wider values also have digits at x204 while the column is shifted.
-            tail = bgr[:, right:round(252 * scale) - zone_left]
-            if tail.size and np.count_nonzero(_resource_glyph_ink(tail) == 2) >= 16 * scale:
-                continue
         ink = _resource_glyph_ink(bgr[:, left:right])
         active = (ink > 0).any(axis=1)
-        if active.sum() < required * 6 * scale:
+        min_active = (6 if (not shifted and expected_y is not None) else required * 6) * scale
+        if active.sum() < min_active:
             continue
         kernel = np.ones((2 * round(scale) + 1, 1), np.uint8)
         active = cv2.morphologyEx(active[:, None].astype(np.uint8), cv2.MORPH_CLOSE, kernel).ravel()
         limits = np.flatnonzero(np.diff(active, prepend=False, append=False))
         centers = [(a + b) / 2 for a, b in limits.reshape(-1, 2)
                    if 6 * scale <= b - a <= 19 * scale]
-        if len(centers) >= required and all(18 * scale <= gap <= 28 * scale for gap in np.diff(centers)):
-            return shifted, centers
+        if not centers:
+            continue
+        # Find the longest contiguous HUD stack run so stray bright sparks elsewhere in the zone don't break matching.
+        best_run = [centers[0]]
+        cur_run = [centers[0]]
+        for c in centers[1:]:
+            if 18 * scale <= c - cur_run[-1] <= 28 * scale:
+                cur_run.append(c)
+                if len(cur_run) > len(best_run):
+                    best_run = cur_run
+            else:
+                cur_run = [c]
+        if len(best_run) >= required:
+            matched = best_run
+        elif not shifted and expected_y is not None:
+            near = [c for c in centers if abs(c - expected_y) <= 8 * scale]
+            if not near:
+                continue
+            matched = [min(near, key=lambda c: abs(c - expected_y))]
+        else:
+            continue
+        if not shifted:
+            # Check for shifted digits past x208 only in the matched rows' vertical bands so scenery/orb glow cannot block unshifting.
+            tail_left = round((edge + 8) * scale) - zone_left
+            tail_right = round(252 * scale) - zone_left
+            if tail_right > tail_left >= 0:
+                pad_y = round(9 * scale)
+                tail_core = 0
+                for c in matched:
+                    ty0 = max(0, round(c) - pad_y)
+                    ty1 = min(bgr.shape[0], round(c) + pad_y)
+                    if ty1 > ty0:
+                        tail_core += int(np.count_nonzero(_resource_glyph_ink(bgr[ty0:ty1, tail_left:tail_right]) == 2))
+                limit = (8 if len(matched) == 1 else 16) * scale
+                if tail_core >= limit:
+                    continue
+        return shifted, matched
     return None
 
 
@@ -1099,7 +1131,7 @@ def _read_life_digits(bgr, scale):
         gaps = np.flatnonzero(np.diff(columns) > 9 * scale)
         groups = np.split(columns, gaps + 1)
         group = next((g for g in groups if g[0] <= center <= g[-1]), None)
-        if group is None:
+        if group is None or int(group[0]) <= pad:
             continue
         chars = []
         for run in np.split(group, np.flatnonzero(np.diff(group) > 1) + 1):

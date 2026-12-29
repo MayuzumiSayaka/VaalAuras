@@ -1689,7 +1689,8 @@ class CaptureWorker:
                     else:
                         note = "Couldn’t find the skill rows. Kept the saved positions."
                     if identify:
-                        note += f" Identified {len(matches)} skills." if matches else " Couldn’t identify the skill names."
+                        identified = sum(1 for name in matches.values() if name)
+                        note += f" Identified {identified} skills." if identified else " Couldn’t identify the skill names."
                     if perf_mon is not None:
                         perf_mon.record_event("skill_calibration", "Scanned skill bar", regions=regions,
                                               auto_identify=identify, matches=matches, startup_rechecked=rechecked)
@@ -2011,7 +2012,35 @@ class CaptureWorker:
                                 span = _life_digit_span(_resource_glyph_ink(crop), scale)
                                 if _life_read_mismatch(life_pair, span, scale):
                                     glyph_boxes.pop("life", None)
-                                    readings["life"] = recover_full_life(crop, span, maximum)
+                                    recovered = recover_full_life(crop, span, maximum)
+                                    if recovered is None:
+                                        strips.pop("life", None)
+                                        readings.pop("life", None)
+                                        numbered_rows.discard("life")
+                                    else:
+                                        readings["life"] = recovered
+                    if "corrupted blood" in strips:
+                        cb_pair = readings.get("corrupted blood")
+                        cb_strip = strips["corrupted blood"]
+                        scale = layout["scale"][1]
+                        life_strip = strips.get("life")
+                        invalid_cb = (
+                            (cb_pair is not None and cb_pair[0] > cb_pair[1])
+                            or (life_strip is not None and (
+                                zone[0] + life_strip[3] - rx0 <= round(215 * scale)
+                                or life_strip[0] - cb_strip[1] > round(18 * scale)
+                            ))
+                        )
+                        if invalid_cb:
+                            strips.pop("corrupted blood", None)
+                            readings.pop("corrupted blood", None)
+                            glyph_boxes.pop("corrupted blood", None)
+                            numbered_rows.discard("corrupted blood")
+                            label_names.discard("corrupted blood")
+                            side_labels["left"] = label_names
+                            if self.stats["corrupted blood"].cur is not None:
+                                self.stats["corrupted blood"].reset()
+                                self._bump_stats_version()
                     calibrated_strips.update(strips)
                     verified_number_rows.update(numbered_rows)
                     now_cal = time.monotonic()
@@ -3343,13 +3372,20 @@ class CaptureWorker:
                             gray_candidate = gray
 
                         t_after_cap = time.perf_counter() if track_perf else 0.0
-                        if resuming_hud or now - last_left_col_probe >= 0.10:
+                        has_blood = "corrupted blood" in side_labels.get("left", ())
+                        if has_blood or resuming_hud or now - last_left_col_probe >= 0.10:
                             last_left_col_probe = now
                             lx, ly, lr, lb = layout["abs_zones"]["left"]
                             gx, gy = lower_box[:2]
                             left_crop = cpu_frame[ly - gy:lb - gy, lx - gx:lr - gx, :3]
-                            has_blood = "corrupted blood" in side_labels.get("left", ())
-                            column = _left_hud_column(left_crop, lx, layout["scale"][1], check_normal=has_blood)
+                            life_strip = calibrated_strips.get("life")
+                            life_y = (
+                                (life_strip[0] + life_strip[1]) / 2 - layout["rel_zones"]["left"][1]
+                                if life_strip is not None else None
+                            )
+                            column = _left_hud_column(
+                                left_crop, lx, layout["scale"][1], check_normal=has_blood, expected_y=life_y,
+                            )
                             if column is not None and column[0] != has_blood:
                                 # Rebind before the old crops can publish truncated numbers from this frame.
                                 result = run_side_calibration(None, "left", force_reset=True, left_crop=left_crop)

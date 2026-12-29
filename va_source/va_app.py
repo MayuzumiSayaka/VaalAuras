@@ -2767,10 +2767,18 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         crash_log = handle.read(128_000)
                 except OSError:
                     pass
+            gpus = getattr(self, "gpu_options", ())
+            if "torch" in sys.modules and any(
+                (g.vendor == "NVIDIA" and g.cuda_index is None)
+                or (g.vendor == "AMD" and g.rocm_index is None)
+                for g in gpus
+            ):
+                gpus = enumerate_gpus(probe_torch=True)
+                self.gpu_options = gpus
             saved = perf_mon.save_session_log(
                 path,
                 settings=self.settings,
-                gpus=getattr(self, "gpu_options", ()),
+                gpus=gpus,
                 monitors=getattr(self, "monitor_options", ()),
                 status=self.status,
                 crash_log=crash_log,

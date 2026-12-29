@@ -2207,12 +2207,12 @@ class OverlayRenderer:
         window.lift()
         if sys.platform != "win32":
             configure_linux_overlay(window)
-        self._hotkey_notice = window, self.root.after(1800, self._dismiss_hotkey_notice)
+        self._hotkey_toast = window, self.root.after(1800, self._dismiss_hotkey_notice)
 
     def _dismiss_hotkey_notice(self):
-        notice = getattr(self, "_hotkey_notice", None)
+        notice = getattr(self, "_hotkey_toast", None)
         if notice is not None:
-            self._hotkey_notice = None
+            self._hotkey_toast = None
             window, job = notice
             self.root.after_cancel(job)
             window.destroy()
@@ -2365,7 +2365,7 @@ class OverlayRenderer:
                 if canvas in shapes:
                     set_linux_overlay_shape(window, shapes[canvas])
         self._overlay_shown = True
-        if raised and (notice := getattr(self, "_hotkey_notice", None)) is not None:
+        if raised and (notice := getattr(self, "_hotkey_toast", None)) is not None:
             notice[0].lift()
 
     def _check_overlay_incidents(self, incidents, cooldowns, render_pending):
