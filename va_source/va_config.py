@@ -370,7 +370,7 @@ def active_stack_bars(settings) -> list[tuple[str, str, str, dict]]:
                 seen.add(key)
                 result.append((key, kind, name, sb))
     return result
-EFFECT_SCAN_INTERVAL = 0.008
+EFFECT_SCAN_INTERVAL = 0.033
 EFFECT_CAPTURE_PROBE_INTERVAL = 15.0
 RESOURCE_MAX_CONFIRM_WINDOW = 0.45
 RESOURCE_MAX_RECHECK_INTERVAL = 0.08
@@ -411,7 +411,7 @@ LAYOUT_CONFIG_MODULES = (*OVERLAY_ALPHA_MODULES, "sounds")
 DEFAULT_LAYOUT_SPECIFIC_CONFIG = {module: False for module in LAYOUT_CONFIG_MODULES}
 APP_THEMES = OVERLAY_GRAPHICS
 DEFAULT_OVERLAY_THEME = "Vaal"
-APP_VERSION = "1.1.8"
+APP_VERSION = "1.1.9"
 APP_USER_MODEL_ID = "VaalAuras.Poe2Overlay"
 DEFAULT_APP_THEME = "Vaal"
 
