@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 import time
 import tkinter as tk
 from tkinter import filedialog, ttk
@@ -15,6 +16,8 @@ try:
 except ImportError:
     ImageTk = None
 
+from va_assets import asset_join, is_asset_uri, list_packed_dir, open_asset_image
+from va_config import BUNDLED_ICON_DIRS, EFFECT_CATALOGS
 from va_death_recap import (
     DAMAGE_ELEMENTS,
     ELEMENT_COLORS,
@@ -31,6 +34,8 @@ from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
 
 
 _PLAYBACK_SPEEDS = ("0.25x", "0.5x", "1.0x")
+_STATUS_ICON_PX = 16
+_ICON_INDEXES: dict[str, dict[str, str]] | None = None
 
 
 def _speed_factor(label: str) -> float:
@@ -47,6 +52,77 @@ def _fmt_num(value) -> str:
         return f"{int(value):,}"
     except (TypeError, ValueError):
         return str(value)
+
+
+def _icon_match_keys(name: str) -> tuple[str, ...]:
+    spaced = " ".join(str(name).replace("_", " ").split()).casefold()
+    plain = spaced.replace("'", "").replace("’", "")
+    if plain and plain != spaced:
+        return (spaced, plain)
+    return (spaced,) if spaced else ()
+
+
+def _remember_icon(index: dict[str, str], stem: str, path: str) -> None:
+    for key in _icon_match_keys(stem):
+        index.setdefault(key, path)
+
+
+def _index_icon_dir(directory: str) -> dict[str, str]:
+    index: dict[str, str] = {}
+    if not directory:
+        return index
+    if is_asset_uri(directory):
+        for filename in list_packed_dir(directory):
+            if str(filename).casefold().endswith(".png"):
+                _remember_icon(index, str(filename)[:-4], asset_join(directory, filename))
+        return index
+    if not os.path.isdir(directory):
+        return index
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_file() and entry.name.casefold().endswith(".png"):
+                    _remember_icon(index, entry.name[:-4], entry.path)
+    except OSError:
+        return index
+    return index
+
+
+def _status_icon_indexes() -> dict[str, dict[str, str]]:
+    global _ICON_INDEXES
+    if _ICON_INDEXES is None:
+        skills: dict[str, str] = {}
+        for directory in BUNDLED_ICON_DIRS:
+            for key, path in _index_icon_dir(directory).items():
+                skills.setdefault(key, path)
+        buff_dir, _buff_list = EFFECT_CATALOGS["buffs"]
+        debuff_dir, _debuff_list = EFFECT_CATALOGS["debuffs"]
+        _ICON_INDEXES = {
+            "skills": skills,
+            "buffs": _index_icon_dir(buff_dir),
+            "debuffs": _index_icon_dir(debuff_dir),
+        }
+    return _ICON_INDEXES
+
+
+def _status_icon_path(kind: str, name: str) -> str | None:
+    index = _status_icon_indexes().get(kind) or {}
+    for key in _icon_match_keys(name):
+        path = index.get(key)
+        if path:
+            return path
+    return None
+
+
+def _debuff_detail(debuff: dict) -> str:
+    mags = []
+    if debuff.get("magnitude_flat") is not None:
+        mags.append(f"{debuff['magnitude_flat']} stacks")
+    if debuff.get("magnitude_percent") is not None:
+        mags.append(f"{debuff['magnitude_percent']}%")
+    mag_s = f" ({', '.join(mags)})" if mags else ""
+    dts = f" [{', '.join(debuff['damage_types'])}]" if debuff.get("damage_types") else ""
+    return f"{debuff.get('name', '')}{mag_s}{dts}"
 
 
 class DeathRecapWindow:
@@ -74,6 +150,7 @@ class DeathRecapWindow:
         self._curve_bounds: tuple[float, float, int, int, int, int] | None = None
         self._nameplate_photo = None
         self._panel_photo = None
+        self._status_photos: dict[tuple[str, str], object] = {}
         self._list_row_widgets: dict[str, tk.Frame] = {}
 
         t = self.theme
@@ -119,6 +196,7 @@ class DeathRecapWindow:
     def close(self) -> None:
         self._stop_playback()
         self._frame_photos.clear()
+        self._status_photos.clear()
         self._nameplate_photo = None
         self._panel_photo = None
         try:
@@ -621,14 +699,14 @@ class DeathRecapWindow:
         audit_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
                               highlightthickness=1, highlightbackground=t.panel_border)
         audit_card.pack(side="left", fill="both", expand=True)
-        tk.Label(audit_card, text="Defense Audit (Buffs · Flasks · Charms · Skills)",
+        tk.Label(audit_card, text="Defense Audit (Buffs · Debuffs · Flasks · Charms · Skills)",
                  bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold")).pack(anchor="w")
         self._audit_text = tk.Text(
             audit_card, wrap="word", height=7, padx=8, pady=6,
             **text_area_options(t, font=("Segoe UI", 8)),
         )
         self._audit_text.pack(fill="both", expand=True, pady=(5, 0))
-        self._audit_text.configure(state="disabled")
+        self._audit_text.configure(state="disabled", spacing1=1)
 
     def _build_analytics_stage(self, parent) -> None:
         t = self.theme
@@ -827,6 +905,37 @@ class DeathRecapWindow:
         widget.configure(state="normal")
         widget.delete("1.0", "end")
         widget.insert("1.0", content)
+        widget.configure(state="disabled")
+
+    def _status_icon(self, kind: str, name: str):
+        key = (kind, " ".join(str(name).split()).casefold())
+        cached = self._status_photos.get(key)
+        if cached is not None or key in self._status_photos:
+            return cached
+        photo = None
+        path = _status_icon_path(kind, name) if ImageTk is not None else None
+        if path:
+            try:
+                with open_asset_image(path) as source:
+                    image = source.convert("RGBA")
+                image.thumbnail((_STATUS_ICON_PX, _STATUS_ICON_PX), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(image, master=self.win)
+            except (OSError, ValueError, tk.TclError):
+                photo = None
+        self._status_photos[key] = photo
+        return photo
+
+    def _set_runs(self, widget: tk.Text, runs: list) -> None:
+        widget.configure(state="normal")
+        widget.delete("1.0", "end")
+        for run in runs:
+            if isinstance(run, tuple):
+                kind, name = run
+                photo = self._status_icon(kind, name)
+                if photo is not None:
+                    widget.image_create("end", image=photo, padx=2)
+            else:
+                widget.insert("end", run)
         widget.configure(state="disabled")
 
     def _render_video_frame(self) -> None:
@@ -1076,38 +1185,67 @@ class DeathRecapWindow:
             hit_lines.append("No large discrete EHP drops captured in telemetry.")
 
         debuffs = entry.get("debuffs") or []
+        hit_runs: list = [line + "\n" for line in hit_lines]
         if debuffs:
-            hit_lines.append("\nDebuffs active / applied:")
-            for d in debuffs:
-                mags = []
-                if d.get("magnitude_flat") is not None:
-                    mags.append(f"{d['magnitude_flat']} stacks")
-                if d.get("magnitude_percent") is not None:
-                    mags.append(f"{d['magnitude_percent']}%")
-                mag_s = f" ({', '.join(mags)})" if mags else ""
-                dts = f" [{', '.join(d['damage_types'])}]" if d.get("damage_types") else ""
-                hit_lines.append(f"  • {d['name']}{mag_s}{dts}")
-        self._set_text(self._hits_text, "\n".join(hit_lines))
+            if hit_runs:
+                hit_runs.append("\n")
+            hit_runs.append("Debuffs active / applied:\n")
+            for debuff in debuffs:
+                name = str(debuff.get("name") or "").strip()
+                if not name:
+                    continue
+                hit_runs.append("  ")
+                hit_runs.append(("debuffs", name))
+                hit_runs.append(_debuff_detail(debuff) + "\n")
+        self._set_runs(self._hits_text, hit_runs)
 
         audit = entry.get("defense_audit") or {}
-        audit_lines = []
+        audit_runs: list = []
+
+        def audit_line(text: str) -> None:
+            audit_runs.append(text + "\n")
+
         if audit.get("es_broke_at") is not None:
-            audit_lines.append(f"• Energy Shield broke at {audit['es_broke_at']:+.2f}s")
+            audit_line(f"• Energy Shield broke at {audit['es_broke_at']:+.2f}s")
         if audit.get("mana_emptied_at") is not None:
-            audit_lines.append(f"• Mana emptied at {audit['mana_emptied_at']:+.2f}s")
-        for b in audit.get("expired_buffs", ()):
-            audit_lines.append(f"• Buff expired: {b['name']} ({b['t_rel']:+.1f}s before end)")
+            audit_line(f"• Mana emptied at {audit['mana_emptied_at']:+.2f}s")
+        for buff in audit.get("expired_buffs", ()):
+            name = str(buff.get("name") or "").strip()
+            audit_runs.append("• Buff expired: ")
+            if name:
+                audit_runs.append(("buffs", name))
+            audit_runs.append(f"{name} ({buff['t_rel']:+.1f}s before end)\n")
         for note in audit.get("flask_notes", ()):
-            audit_lines.append(f"• {note}")
+            audit_line(f"• {note}")
         for note in audit.get("charm_notes", ()):
-            audit_lines.append(f"• {note}")
+            audit_line(f"• {note}")
         for note in audit.get("skill_notes", ())[:6]:
-            audit_lines.append(f"• Skill — {note}")
-        if audit.get("active_buffs"):
-            audit_lines.append(f"\nActive buffs ({len(audit['active_buffs'])}): {', '.join(audit['active_buffs'][:12])}")
-        if not audit_lines:
-            audit_lines.append("No defensive state notes captured.")
-        self._set_text(self._audit_text, "\n".join(audit_lines))
+            name, sep, rest = str(note).partition(": ")
+            if sep and name.strip():
+                audit_runs.append(("skills", name.strip()))
+                audit_runs.append(f"{name.strip()}: {rest}\n")
+            else:
+                audit_line(f"• Skill — {note}")
+        active_buffs = [str(name).strip() for name in (audit.get("active_buffs") or ()) if str(name).strip()]
+        if active_buffs:
+            if audit_runs:
+                audit_runs.append("\n")
+            audit_runs.append(f"Active buffs ({len(active_buffs)}):\n")
+            for name in active_buffs[:12]:
+                audit_runs.append(("buffs", name))
+                audit_runs.append(name + "\n")
+        named_debuffs = [debuff for debuff in debuffs if str(debuff.get("name") or "").strip()]
+        if named_debuffs:
+            if audit_runs:
+                audit_runs.append("\n")
+            audit_runs.append(f"Active debuffs ({len(named_debuffs)}):\n")
+            for debuff in named_debuffs[:12]:
+                name = str(debuff.get("name")).strip()
+                audit_runs.append(("debuffs", name))
+                audit_runs.append(_debuff_detail(debuff) + "\n")
+        if not audit_runs:
+            audit_line("No defensive state notes captured.")
+        self._set_runs(self._audit_text, audit_runs)
 
     def _render_analytics(self) -> None:
         t = self.theme
