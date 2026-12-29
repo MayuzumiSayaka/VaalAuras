@@ -36,6 +36,7 @@ from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
 
 _PLAYBACK_SPEEDS = ("0.25x", "0.5x", "1.0x")
 _STATUS_ICON_PX = 16
+_VIDEO_DEBUFF_PX = 28
 _ICON_INDEXES: dict[str, dict[str, str]] | None = None
 
 
@@ -115,6 +116,60 @@ def _marker_hit_text(chunk: dict) -> str:
     if pct:
         return f"{size} ({float(pct):.1f}% EHP)"
     return size
+
+
+def debuffs_active_at(entry: dict | None, t_rel: float) -> list[str]:
+    """Debuff names on the player at a replay time.
+
+    A debuff shows from when it appears until it drops. One that is still on at
+    the end, with no appear event in the clip, stays visible the whole time.
+    """
+    if not entry:
+        return []
+    changes = []
+    for ev in entry.get("events") or ():
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("kind")
+        if kind not in ("debuff_gained", "debuff_expired", "debuff_updated"):
+            continue
+        name = str(ev.get("name") or "").strip()
+        if not name:
+            continue
+        try:
+            when = float(ev["t_rel"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        changes.append((when, kind, name))
+    changes.sort(key=lambda item: item[0])
+
+    gained = {name for _when, kind, name in changes if kind == "debuff_gained"}
+    active: list[str] = []
+    seen: set[str] = set()
+    for debuff in entry.get("debuffs") or ():
+        if not isinstance(debuff, dict):
+            continue
+        name = str(debuff.get("name") or "").strip()
+        if not name or name in gained or name in seen:
+            continue
+        if debuff.get("active_at_end", True):
+            active.append(name)
+            seen.add(name)
+    for _when, kind, name in changes:
+        if kind == "debuff_expired" and name not in gained and name not in seen:
+            active.append(name)
+            seen.add(name)
+
+    shown = list(active)
+    for when, kind, name in changes:
+        if when > t_rel + 1e-4:
+            break
+        if kind in ("debuff_gained", "debuff_updated"):
+            if name not in shown:
+                shown.append(name)
+        elif kind == "debuff_expired":
+            shown = [item for item in shown if item != name]
+    return shown
 
 
 def _icon_match_keys(name: str) -> tuple[str, ...]:
@@ -216,12 +271,13 @@ class DeathRecapWindow:
         self._nameplate_photo = None
         self._panel_photo = None
         self._status_photos: dict[tuple[str, str], object] = {}
+        self._video_debuff_photos: list = []
         self._list_row_widgets: dict[str, tk.Frame] = {}
 
         t = self.theme
         self.win = tk.Toplevel(parent, bg=t.bg)
         self.win.title("VaalAuras - Death Recap & Replay")
-        self.win.geometry("1180x780")
+        self.win.geometry("1180x980")
         self.win.minsize(960, 640)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         if callable(self._style_title_bar):
@@ -1084,6 +1140,7 @@ class DeathRecapWindow:
         pill_bg = "#961e1e" if abs(t_rel) < 0.15 else "#14121a"
         c.create_rectangle(8, 8, 90, 30, fill=pill_bg, outline=self.theme.accent)
         c.create_text(49, 19, text=stamp, fill="#faf3e8", font=("Segoe UI", 9, "bold"))
+        self._draw_video_debuffs(c, t_rel, cw, ch)
 
         point = interpolate_curve_at(self._selected_entry.get("curve", ()), t_rel)
         if point:
@@ -1097,6 +1154,47 @@ class DeathRecapWindow:
             self._frame_readout.configure(text="  ·  ".join(parts))
         else:
             self._frame_readout.configure(text=f"Frame {idx + 1}/{len(self._frames)} ({t_rel:+.2f}s)")
+
+    def _video_debuff_icon(self, name: str):
+        key = ("video-debuff", " ".join(str(name).split()).casefold())
+        cached = self._status_photos.get(key)
+        if cached is not None or key in self._status_photos:
+            return cached
+        photo = None
+        path = _status_icon_path("debuffs", name) if ImageTk is not None else None
+        if path:
+            try:
+                with open_asset_image(path) as source:
+                    image = source.convert("RGBA")
+                image.thumbnail((_VIDEO_DEBUFF_PX, _VIDEO_DEBUFF_PX), Image.Resampling.LANCZOS)
+                photo = ImageTk.PhotoImage(image, master=self.win)
+            except (OSError, ValueError, tk.TclError):
+                photo = None
+        self._status_photos[key] = photo
+        return photo
+
+    def _draw_video_debuffs(self, canvas, t_rel: float, width: int, height: int) -> None:
+        names = debuffs_active_at(self._selected_entry, t_rel)
+        photos = []
+        for name in names:
+            photo = self._video_debuff_icon(name)
+            if photo is not None:
+                photos.append(photo)
+        self._video_debuff_photos = photos
+        if not photos:
+            return
+        size = _VIDEO_DEBUFF_PX
+        gap = 6
+        count = len(photos)
+        row_w = count * size + (count - 1) * gap
+        x0 = max(8, (width - row_w) // 2)
+        y0 = height - 10 - size
+        canvas.create_rectangle(
+            x0 - 6, y0 - 5, x0 + row_w + 6, y0 + size + 5,
+            fill="#0d0c12", outline=self.theme.accent,
+        )
+        for index, photo in enumerate(photos):
+            canvas.create_image(x0 + index * (size + gap), y0, image=photo, anchor="nw")
 
     def _render_poe_damage_card(self) -> None:
         entry = self._selected_entry
