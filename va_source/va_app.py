@@ -1007,6 +1007,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._cached_monitor = monitors[selected]
             if getattr(self, "perf_monitor", None) is not None:
                 self.perf_monitor.set_monitor_refresh_hz(monitor_refresh_hz(self._cached_monitor))
+        if hasattr(self, "_sync_hardware_badge"):
+            self._sync_hardware_badge()
 
     def _refresh_monitors(self):
         try:
@@ -1073,6 +1075,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     hint_lbl.pack(anchor="w", pady=(0, 4), after=self.gpu_combo.master)
             elif hint_lbl.winfo_manager():
                 hint_lbl.pack_forget()
+        if hasattr(self, "_sync_hardware_badge"):
+            self._sync_hardware_badge()
 
     def _restart_worker_if_running(self):
         was_running = self.stop_event is not None and not self.stop_event.is_set()
@@ -2588,9 +2592,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._perf_pos_var.set(position)
         if hasattr(self, "_perf_pct_var"):
             self._perf_pct_var.set(unit == "pct")
+        if hasattr(self, "_perf_unit_var") and self._perf_unit_var.get() != unit:
+            self._perf_unit_var.set(unit)
         mode_lbl = getattr(self, "_perf_mode_label", None)
         if mode_lbl is not None and mode_lbl.winfo_exists():
-            mode_text = "System load (%)" if unit == "pct" else "Frame equivalent (ms)"
+            mode_text = "System load (%)" if unit == "pct" else "Frame eq. (ms)"
             if mode_lbl.cget("text") != mode_text:
                 mode_lbl.configure(text=mode_text)
         perf_mon = getattr(self, "perf_monitor", None)
@@ -2601,14 +2607,16 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 perf_mon.record_event("perf", f"Performance graph {'enabled' if enabled else 'disabled'}.")
 
         dock = getattr(self, "_perf_dock", None)
+        pos_bar = getattr(self, "_position_bar", None)
         preview = getattr(self, "preview", None)
         if dock is not None and dock.winfo_exists():
             packed = bool(dock.winfo_manager())
             if enabled and not packed:
-                if preview is not None and preview.winfo_exists():
-                    dock.pack(side="bottom", fill="x", padx=15, pady=(6, 0), before=preview)
+                anchor_target = pos_bar if (pos_bar is not None and pos_bar.winfo_exists() and pos_bar.winfo_manager()) else preview
+                if anchor_target is not None and anchor_target.winfo_exists():
+                    dock.pack(side="bottom", fill="x", padx=14, pady=(0, 8), before=anchor_target)
                 else:
-                    dock.pack(side="bottom", fill="x", padx=15, pady=(6, 0))
+                    dock.pack(side="bottom", fill="x", padx=14, pady=(0, 8))
             elif not enabled and packed:
                 dock.pack_forget()
 

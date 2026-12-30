@@ -25,6 +25,7 @@ from va_layout_anchors import (
 from va_layout_menu import LayoutMenu
 from va_linux import toplevel_window_id as _linux_toplevel_window_id
 from va_theme import KEY, build_ornament_rail, build_panel_sheen, get_app_theme, render_header_backdrop, text_field_options
+from va_ui_kit import mix_hex
 
 
 GRID_SIZES = {"Small": (16, LAYOUT_GRID), "Medium": (32, 8), "Large": (64, 16)}
@@ -237,10 +238,10 @@ class LayoutEditor:
         self.slot_coordinate_fonts = [(font, font.metrics("linespace")) for font in fonts]
         self.slot_label_height = tkfont.Font(root=self.window, family="Segoe UI", size=10).metrics("linespace")
         panel = tk.Frame(self.window, bg=theme.panel,
-                         highlightthickness=1, highlightbackground=theme.panel_glow)
-        build_ornament_rail(panel, theme, height=7).pack(fill="x")
+                         highlightthickness=1, highlightbackground=theme.panel_border)
+        build_ornament_rail(panel, theme, height=6).pack(fill="x")
         self._build_toolbar_header(panel, logo, wordmark, theme)
-        build_panel_sheen(panel, theme, height=3).pack(fill="x") if theme.name == "Modern" else tk.Frame(panel, bg=theme.panel_border, height=1).pack(fill="x")
+        build_panel_sheen(panel, theme, height=2).pack(fill="x") if theme.name == "Modern" else tk.Frame(panel, bg=theme.line, height=1).pack(fill="x")
         body = tk.Frame(panel, bg=theme.panel, padx=10, pady=6)
         body.pack(fill="x")
         top = tk.Frame(body, bg=theme.panel)
@@ -250,11 +251,12 @@ class LayoutEditor:
         self.snap_elements = tk.BooleanVar(self.window, True)
         self.coordinates = tk.BooleanVar(self.window, True)
         self.grid_choice = self.dropdown(top, "Grid: Small", self.grid_entries)
-        for label, variable in (("Snap elements", self.snap_elements), ("Coordinates", self.coordinates)):
+        for label, variable in (("Snap", self.snap_elements), ("Coords", self.coordinates)):
             tk.Checkbutton(top, text=label, variable=variable, command=self.draw, bg=theme.panel,
                            fg=theme.text, selectcolor=theme.panel_2, activebackground=theme.panel,
-                           activeforeground=theme.text,
-                           font=("Segoe UI", 9), highlightthickness=0, bd=0).pack(side="left", padx=(4, 0))
+                           activeforeground=theme.accent_hi,
+                           font=("Segoe UI", 9, "bold"), highlightthickness=0, bd=0, cursor="hand2").pack(side="left", padx=(6, 2))
+        tk.Frame(top, bg=theme.line, width=1, height=18).pack(side="left", padx=6)
         self.dark_handles = tk.BooleanVar(self.window, True)
         self.bright_grid = tk.BooleanVar(self.window, False)
         self.cursor_light = tk.BooleanVar(self.window, False)
@@ -263,34 +265,42 @@ class LayoutEditor:
         self.dropdown(top, "View", self.view_entries)
         self.dropdown(top, "Layouts", lambda: layouts(self.anchors))
         if position_entries is not None:
-            self.dropdown(top, "Overlay position", position_entries)
+            self.dropdown(top, "Position", position_entries)
+        tk.Frame(top, bg=theme.line, width=1, height=18).pack(side="left", padx=6)
+        tk.Label(top, text="Filter", fg=theme.muted, bg=theme.panel, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 4))
+        self.query = tk.StringVar(self.window)
+        self.filter_entry = tk.Entry(top, textvariable=self.query, width=14, **text_field_options(theme, bg=theme.panel_2))
+        self.filter_entry.pack(side="left")
+        self.query.trace_add("write", self.filter_changed)
         self.panel = panel
         self.tab = tk.Label(self.window, text="Layout controls", bg=theme.panel, fg=theme.accent,
                             padx=12, pady=3, highlightthickness=1, highlightbackground=theme.panel_glow)
         self.tab.bind("<Enter>", lambda _: self.expand_toolbar())
         panel.bind("<Leave>", lambda _: self.window.after_idle(self.update_toolbar))
-        fields = tk.Frame(body, bg=theme.panel)
-        fields.pack(pady=(5, 0))
-        self.selector = self.dropdown(fields, "Select element", self.selector_entries)
-        self.actions = self.dropdown(fields, "Element options", self.action_entries)
+
+        # Contextual floating bottom dock for selected element, coordinates, anchor, and nudge hint.
+        bottom_dock = tk.Frame(
+            self.window, bg=theme.panel, padx=10, pady=6,
+            highlightthickness=1, highlightbackground=theme.panel_border,
+        )
+        self.bottom_dock = bottom_dock
+        self.selector = self.dropdown(bottom_dock, "Select element", self.selector_entries)
+        self.actions = self.dropdown(bottom_dock, "Options", self.action_entries)
+        tk.Frame(bottom_dock, bg=theme.line, width=1, height=18).pack(side="left", padx=8)
         self.entries = []
-        tk.Label(fields, text="From screen center", fg=theme.muted, bg=theme.panel).pack(side="left", padx=(6, 0))
         for axis in ("X", "Y"):
-            tk.Label(fields, text=axis, fg=theme.muted, bg=theme.panel).pack(side="left", padx=(6, 2))
-            field = tk.Entry(fields, width=6, **text_field_options(theme, bg=theme.panel_3))
-            field.pack(side="left")
+            tk.Label(bottom_dock, text=axis, fg=theme.muted, bg=theme.panel, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 3))
+            field = tk.Entry(bottom_dock, width=6, justify="center", **text_field_options(theme, bg=theme.panel_2))
+            field.pack(side="left", padx=(0, 6))
             field.bind("<Return>", self.apply_offsets)
+            field.bind("<FocusOut>", self.apply_offsets)
             self.entries.append(field)
-        self.button(fields, "Apply", self.apply_offsets)
-        tk.Label(fields, text="Filter", fg=theme.muted, bg=theme.panel).pack(side="left", padx=(10, 2))
-        self.query = tk.StringVar(self.window)
-        self.filter_entry = tk.Entry(fields, textvariable=self.query, width=15, **text_field_options(theme, bg=theme.panel_3))
-        self.filter_entry.pack(side="left")
-        self.query.trace_add("write", self.filter_changed)
-        self.note = tk.Label(body, bg=theme.panel, fg=theme.muted, font=("Segoe UI", 9))
-        self.note.pack(pady=(4, 0))
-        if theme.name == "Modern":
-            build_panel_sheen(panel, theme, height=2).pack(fill="x")
+        tk.Frame(bottom_dock, bg=theme.line, width=1, height=18).pack(side="left", padx=(2, 8))
+        self.note = tk.Label(bottom_dock, bg=theme.panel, fg=theme.accent_hi, font=("Segoe UI", 8, "bold"))
+        self.note.pack(side="left", padx=(0, 8))
+        tk.Frame(bottom_dock, bg=theme.line, width=1, height=18).pack(side="left", padx=(0, 8))
+        tk.Label(bottom_dock, text="Arrows nudge 1 px · Ctrl bypasses snap", fg=theme.muted, bg=theme.panel,
+                 font=("Segoe UI", 8)).pack(side="left")
         self.canvas.bind("<Button-1>", self.press)
         self.canvas.bind("<Shift-Button-1>", self.extend_selection)
         self.canvas.bind("<Control-Shift-Button-1>", self.select_module)
@@ -499,6 +509,12 @@ class LayoutEditor:
     def expand_toolbar(self, y=8):
         self.tab.place_forget()
         self.panel.place(relx=0.5, y=y, anchor="n")
+        dock = getattr(self, "bottom_dock", None)
+        if dock is not None and dock.winfo_exists():
+            if y >= 0:
+                dock.place(relx=0.5, rely=1.0, y=-14, anchor="s")
+            else:
+                dock.place_forget()
 
     def update_toolbar(self):
         if self.intro is not None or self.menu.frame is not None:
@@ -724,7 +740,7 @@ class LayoutEditor:
             rect = self.rects[self.selected]
             ax, ay = centered_position_origin(rect, self.screen)
             self.set_fields(rect[0] - ax, rect[1] - ay)
-            self.note.configure(text=f'{self.label(self.selected)}   /   {attachments}')
+            self.note.configure(text=f'{attachments}')
         else:
             self.note.configure(text="")
             self.set_fields("", "")
@@ -800,8 +816,10 @@ class LayoutEditor:
                 return "break"
             rect = self.rects[self.selected]
             ax, ay = centered_position_origin(rect, self.screen)
-            self.move_to(*self.limit_move(ax + dx, ay + dy, self.group))
-            self.canvas.focus_set()
+            if (rect[0] - ax, rect[1] - ay) != (dx, dy):
+                self.move_to(*self.limit_move(ax + dx, ay + dy, self.group))
+            if event is None or getattr(event, "type", None) == tk.EventType.KeyPress:
+                self.canvas.focus_set()
         return "break"
 
     def pick(self, event):

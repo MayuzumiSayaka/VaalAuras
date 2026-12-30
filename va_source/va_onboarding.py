@@ -16,7 +16,8 @@ from va_debuff_rules import build_starter_pack_rules, normalize_debuff_rules
 from va_effect_glow import EFFECT_GLOW_FPS
 from va_layout_presets import apply_layout, default_layout
 from va_overlay import _animate_resource_textures
-from va_theme import build_ornament_rail, build_panel_sheen
+from va_theme import build_ornament_rail, build_panel_sheen, get_app_theme
+from va_ui_kit import ThemeSwatchStrip, apply_dark_titlebar, mix_hex
 
 
 BUILD_STARTERS = (
@@ -218,22 +219,25 @@ class FirstRunSetupDialog:
         if icons := getattr(app, "_window_icons", None):
             win.iconphoto(False, *icons)
 
-        build_ornament_rail(win, theme).pack(fill="x")
-        self._header = tk.Frame(win, bg=theme.panel, padx=22, pady=14)
+        build_ornament_rail(win, theme, height=7).pack(fill="x")
+        self._stepper = tk.Frame(win, bg=theme.panel_2, padx=22, pady=10,
+                                 highlightthickness=1, highlightbackground=theme.line)
+        self._stepper.pack(fill="x")
+        self._header = tk.Frame(win, bg=theme.panel, padx=22, pady=12)
         self._header.pack(fill="x")
         self._step_badge = tk.Label(self._header, text="", bg=theme.panel, fg=theme.accent,
-                                    font=("Segoe UI", 9, "bold"))
-        self._step_badge.pack(anchor="w")
+                                    font=("Segoe UI", 8, "bold"))
         self._title_lbl = tk.Label(self._header, text="", bg=theme.panel, fg=theme.text,
-                                   font=(theme.title_font, 19, "bold"))
-        self._title_lbl.pack(anchor="w", pady=(2, 0))
-        self._sub_lbl = app._label(self._header, "", theme.muted, 9, wraplength=600, justify="left")
-        self._sub_lbl.pack(anchor="w", pady=(2, 0))
+                                   font=(theme.title_font, 18, "bold"))
+        self._title_lbl.pack(anchor="w")
+        self._sub_lbl = app._label(self._header, "", theme.muted, 9, bg=theme.panel, wraplength=600, justify="left")
+        self._sub_lbl.pack(anchor="w", pady=(3, 0))
 
         self._content = tk.Frame(win, bg=theme.panel, padx=22, pady=4)
         self._content.pack(fill="both", expand=True)
 
-        self._footer = tk.Frame(win, bg=theme.panel, padx=22, pady=14)
+        tk.Frame(win, bg=theme.line, height=1).pack(fill="x", pady=(10, 0))
+        self._footer = tk.Frame(win, bg=theme.panel, padx=22, pady=12)
         self._footer.pack(fill="x")
 
         win.protocol("WM_DELETE_WINDOW", self.finish)
@@ -246,6 +250,7 @@ class FirstRunSetupDialog:
         win.geometry(f"{x:+d}{y:+d}")
         win.deiconify()
         win.update_idletasks()
+        apply_dark_titlebar(win, theme)
         app._style_windows_title_bar(win)
         win.lift()
         win.grab_set()
@@ -269,8 +274,37 @@ class FirstRunSetupDialog:
             for child in frame.winfo_children():
                 child.destroy()
 
+    def _render_stepper(self):
+        theme = self.app._app_theme()
+        for child in self._stepper.winfo_children():
+            child.destroy()
+        self._stepper.configure(bg=theme.panel_2, highlightbackground=theme.line)
+        steps = ((1, "Display & theme"), (2, "Build starter"), (3, "Live check"))
+        for idx, (num, label) in enumerate(steps):
+            done = num < self.step
+            active = num == self.step
+            item = tk.Frame(self._stepper, bg=theme.panel_2)
+            item.pack(side="left")
+            pill_bg = theme.primary if active else (mix_hex(theme.panel_2, theme.green, 0.25) if done else theme.panel_3)
+            pill_fg = theme.primary_fg if active else (theme.green if done else theme.muted)
+            pill_rim = theme.accent if active else (theme.green if done else theme.line)
+            tk.Label(
+                item, text="✓" if done else str(num), bg=pill_bg, fg=pill_fg,
+                font=("Segoe UI", 8, "bold"), width=2, pady=1,
+                highlightthickness=1, highlightbackground=pill_rim,
+            ).pack(side="left", padx=(0, 6))
+            tk.Label(
+                item, text=label, bg=theme.panel_2,
+                fg=theme.text if active else (theme.accent_hi if done else theme.muted),
+                font=("Segoe UI", 9, "bold" if active else "normal"),
+            ).pack(side="left")
+            if idx < len(steps) - 1:
+                line_col = theme.accent if done else theme.line
+                tk.Frame(self._stepper, bg=line_col, height=1).pack(side="left", fill="x", expand=True, padx=12)
+
     def _render_step(self):
         self._clear()
+        self._render_stepper()
         if self.step == 1:
             self._build_step1()
         elif self.step == 2:
@@ -282,9 +316,10 @@ class FirstRunSetupDialog:
     def _build_step1(self):
         app = self.app
         theme = app._app_theme()
-        self._step_badge.configure(text="STEP 1 OF 3  ·  DISPLAY & THEME")
+        preview_theme = get_app_theme(self.theme_choice.get())
+        self._step_badge.configure(text="STEP 1 OF 3 · DISPLAY & THEME")
         self._title_lbl.configure(text="Choose your HUD style")
-        self._sub_lbl.configure(text="Pick Bars or Globes and a visual theme. You can customize everything later.")
+        self._sub_lbl.configure(text="Pick Globes or Bars and a visual theme. You can fine-tune every element later.")
 
         cards = tk.Frame(self._content, bg=theme.panel)
         cards.pack(fill="x")
@@ -292,11 +327,14 @@ class FirstRunSetupDialog:
             cards.columnconfigure(col, weight=1, uniform="setup_display")
 
         self._step1_cards = {}
+        self._step1_checks = {}
+        self._step1_canvases = {}
         for col, (mode, title, desc) in enumerate((
-            ("Globe", "Globes", "Group your resources into classic PoE globes."),
-            ("Bars", "Bars", "Show each resource in its own horizontal bar."),
+            ("Globe", "Globes", "Classic PoE split globes with Ward and Spirit crown arcs."),
+            ("Bars", "Bars", "Each resource rendered in its own crisp horizontal bar."),
         )):
             layout = default_layout(mode)
+            layout["overlay_graphics"] = preview_theme.name
             card = tk.Frame(cards, bg=theme.panel_2, highlightthickness=2,
                             highlightbackground=theme.panel_border, cursor="hand2")
             card.grid(row=0, column=col, padx=(0, 7) if col == 0 else (7, 0), sticky="nsew")
@@ -304,33 +342,55 @@ class FirstRunSetupDialog:
             sheen = build_panel_sheen(card, theme)
             sheen.configure(width=1)
             sheen.pack(fill="x")
-            preview = tk.Canvas(card, width=278, height=136, bg=theme.ink, highlightthickness=0, takefocus=False)
-            preview.pack(padx=10, pady=(10, 0))
-            self._previews.append((preview, app._resource_layout_preview(preview, layout, theme)))
-            details = tk.Frame(card, bg=theme.panel_2, padx=16, pady=10)
+            preview = tk.Canvas(card, width=286, height=144, bg=preview_theme.ink, highlightthickness=1,
+                                highlightbackground=theme.line, takefocus=False)
+            preview.pack(padx=12, pady=(12, 0))
+            self._step1_canvases[mode] = preview
+            self._previews.append((preview, app._resource_layout_preview(preview, layout, preview_theme)))
+            details = tk.Frame(card, bg=theme.panel_2, padx=14, pady=10)
             details.pack(fill="both", expand=True)
-            lbl = tk.Label(details, text=title, bg=theme.panel_2, fg=theme.text,
-                           font=(theme.title_font, 15, "bold"))
-            lbl.pack(anchor="w")
-            sub = app._label(details, desc, theme.muted, 9, wraplength=240, justify="left")
-            sub.pack(anchor="w", pady=(2, 0))
-            for widget in (card, preview, details, lbl, sub):
+            title_row = tk.Frame(details, bg=theme.panel_2)
+            title_row.pack(fill="x")
+            lbl = tk.Label(title_row, text=title, bg=theme.panel_2, fg=theme.text,
+                           font=(theme.title_font, 14, "bold"))
+            lbl.pack(side="left")
+            chk_badge = tk.Label(
+                title_row, text="✓ Selected", bg=theme.primary, fg=theme.primary_fg,
+                font=("Segoe UI", 8, "bold"), padx=7, pady=1,
+                highlightthickness=1, highlightbackground=theme.primary_border,
+            )
+            self._step1_checks[mode] = chk_badge
+            sub = app._label(details, desc, theme.muted, 9, bg=theme.panel_2, wraplength=250, justify="left")
+            sub.pack(anchor="w", pady=(3, 0))
+            for widget in (card, preview, details, title_row, lbl, sub, chk_badge):
                 widget.bind("<Button-1>", lambda _e, m=mode: self._select_display(m))
 
         self._sync_step1_borders()
 
-        theme_row = tk.Frame(self._content, bg=theme.panel)
-        theme_row.pack(fill="x", pady=(14, 0))
-        app._label(theme_row, "Overlay & App Theme", theme.text, 9, True).pack(side="left")
-        combo = ttk.Combobox(
-            theme_row, textvariable=self.theme_choice, values=APP_THEMES, state="readonly",
-            width=16, style="Vaal.TCombobox",
-        )
-        combo.pack(side="right")
+        theme_wrap = tk.Frame(self._content, bg=theme.panel)
+        theme_wrap.pack(fill="x", pady=(14, 0))
+        app._label(theme_wrap, "OVERLAY & APP THEME", theme.muted, 8, True, bg=theme.panel).pack(anchor="w", pady=(0, 6))
+        ThemeSwatchStrip(
+            theme_wrap, self.theme_choice, theme, command=self._refresh_step1_theme_previews, bg=theme.panel,
+        ).pack(fill="x")
 
         app._button(self._footer, "Skip", self.finish, compact=True).pack(side="left")
-        app._button(self._footer, "Next: Build Starter  ›", self._goto_step2, primary=True, compact=True).pack(side="right")
+        app._button(self._footer, "Next: Build starter  ›", self._goto_step2, primary=True, compact=True).pack(side="right")
         self._animate_step1()
+
+    def _refresh_step1_theme_previews(self):
+        if self.step != 1:
+            return
+        preview_theme = get_app_theme(self.theme_choice.get())
+        self._previews.clear()
+        for mode, canvas in getattr(self, "_step1_canvases", {}).items():
+            if not canvas.winfo_exists():
+                continue
+            canvas.delete("all")
+            canvas.configure(bg=preview_theme.ink)
+            layout = default_layout(mode)
+            layout["overlay_graphics"] = preview_theme.name
+            self._previews.append((canvas, self.app._resource_layout_preview(canvas, layout, preview_theme)))
 
     def _select_display(self, mode):
         self.display_mode.set(mode)
@@ -340,7 +400,15 @@ class FirstRunSetupDialog:
         theme = self.app._app_theme()
         chosen = self.display_mode.get()
         for mode, card in self._step1_cards.items():
-            card.configure(highlightbackground=theme.accent_hi if mode == chosen else theme.panel_border)
+            active = mode == chosen
+            card.configure(highlightbackground=theme.accent_hi if active else theme.line)
+            badge = getattr(self, "_step1_checks", {}).get(mode)
+            if badge is not None and badge.winfo_exists():
+                if active:
+                    if not badge.winfo_manager():
+                        badge.pack(side="right")
+                else:
+                    badge.pack_forget()
 
     def _animate_step1(self):
         now = time.monotonic()
@@ -365,25 +433,34 @@ class FirstRunSetupDialog:
             grid.columnconfigure(col, weight=1, uniform="starter_cards")
 
         self._step2_cards = {}
+        self._step2_checks = {}
         for idx, (key, title, desc) in enumerate(BUILD_STARTERS):
             row, col = divmod(idx, 2)
             card = tk.Frame(grid, bg=theme.panel_2, padx=14, pady=12,
-                            highlightthickness=2, highlightbackground=theme.panel_border, cursor="hand2")
+                            highlightthickness=2, highlightbackground=theme.line, cursor="hand2")
             card.grid(row=row, column=col, padx=(0, 6) if col == 0 else (6, 0),
                       pady=(0, 8) if row == 0 else (0, 0), sticky="nsew")
             self._step2_cards[key] = card
-            lbl = tk.Label(card, text=title, bg=theme.panel_2, fg=theme.text,
+            top_row = tk.Frame(card, bg=theme.panel_2)
+            top_row.pack(fill="x")
+            lbl = tk.Label(top_row, text=title, bg=theme.panel_2, fg=theme.text,
                            font=(theme.title_font, 13, "bold"))
-            lbl.pack(anchor="w")
-            sub = app._label(card, desc, theme.muted, 9, wraplength=260, justify="left")
-            sub.pack(anchor="w", pady=(4, 0))
-            for widget in (card, lbl, sub):
+            lbl.pack(side="left")
+            chk = tk.Label(
+                top_row, text="✓", bg=theme.primary, fg=theme.primary_fg,
+                font=("Segoe UI", 8, "bold"), padx=6, pady=0,
+                highlightthickness=1, highlightbackground=theme.primary_border,
+            )
+            self._step2_checks[key] = chk
+            sub = app._label(card, desc, theme.muted, 9, bg=theme.panel_2, wraplength=260, justify="left")
+            sub.pack(anchor="w", pady=(5, 0))
+            for widget in (card, top_row, lbl, sub, chk):
                 widget.bind("<Button-1>", lambda _e, k=key: self._select_starter(k))
 
         self._sync_step2_borders()
 
         app._button(self._footer, "‹  Back", self._goto_step1, compact=True).pack(side="left")
-        app._button(self._footer, "Apply & Check Live  ›", self._apply_and_goto_step3,
+        app._button(self._footer, "Apply & check live  ›", self._apply_and_goto_step3,
                     primary=True, compact=True).pack(side="right")
         app._button(self._footer, "Skip starter", self._apply_display_only_and_step3,
                     compact=True).pack(side="right", padx=(0, 6))
@@ -396,7 +473,15 @@ class FirstRunSetupDialog:
         theme = self.app._app_theme()
         chosen = self.starter_choice.get()
         for key, card in self._step2_cards.items():
-            card.configure(highlightbackground=theme.accent_hi if key == chosen else theme.panel_border)
+            active = key == chosen
+            card.configure(highlightbackground=theme.accent_hi if active else theme.line)
+            chk = getattr(self, "_step2_checks", {}).get(key)
+            if chk is not None and chk.winfo_exists():
+                if active:
+                    if not chk.winfo_manager():
+                        chk.pack(side="right")
+                else:
+                    chk.pack_forget()
 
     def _goto_step1(self):
         self.step = 1

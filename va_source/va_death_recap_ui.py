@@ -33,6 +33,7 @@ from va_death_recap import (
 )
 from va_skills import _skill_name_key
 from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
+from va_ui_kit import SegmentedControl, apply_dark_titlebar, mix_hex
 
 
 _PLAYBACK_SPEEDS = ("0.25x", "0.5x", "1.0x")
@@ -339,12 +340,15 @@ class DeathRecapWindow:
         self.win.geometry(f"{win_w}x{win_h}")
         self.win.minsize(960, 640)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
+        apply_dark_titlebar(self.win, self.theme)
         if callable(self._style_title_bar):
             try:
                 self._style_title_bar(self.win)
             except Exception:
                 pass
+        self.win.after_idle(lambda: apply_dark_titlebar(self.win, self.theme) if self.win.winfo_exists() else None)
 
+        self._view_mode_var = tk.StringVar(master=self.win, value="recap")
         self._filter_kind = tk.StringVar(master=self.win, value="All")
         self._filter_char = tk.StringVar(master=self.win, value="All characters")
         self._speed_var = tk.StringVar(master=self.win, value="0.5x")
@@ -370,6 +374,7 @@ class DeathRecapWindow:
     def lift(self) -> None:
         if self.exists():
             self.win.deiconify()
+            apply_dark_titlebar(self.win, self.theme)
             self.win.lift()
             self.win.focus_force()
 
@@ -465,6 +470,7 @@ class DeathRecapWindow:
             except Exception:
                 pass
         dialog.deiconify()
+        apply_dark_titlebar(dialog, self.theme)
         dialog.lift()
         try:
             dialog.grab_set()
@@ -665,55 +671,63 @@ class DeathRecapWindow:
     def _build_layout(self) -> None:
         t = self.theme
         self._install_theme_chrome()
-        top = tk.Frame(self.win, bg=t.panel_2, padx=14, pady=9,
+        top = tk.Frame(self.win, bg=t.panel, padx=16, pady=10,
                        highlightthickness=1, highlightbackground=t.panel_border)
         top.pack(fill="x")
 
         tk.Label(
-            top, text="Death Recap & Replay", bg=t.panel_2, fg=t.accent_hi,
-            font=(t.title_font, 13, "bold"),
+            top, text="Death recap & replay", bg=t.panel, fg=t.text,
+            font=(t.title_font, 14, "bold"),
         ).pack(side="left")
 
-        mode_bar = tk.Frame(top, bg=t.panel_2)
-        mode_bar.pack(side="left", padx=(18, 0))
-        self._recap_mode_btn = self._btn(mode_bar, "Recap & Replay", lambda: self._set_view_mode("recap"), primary=True)
-        self._recap_mode_btn.pack(side="left", padx=(0, 6))
-        self._analytics_mode_btn = self._btn(mode_bar, "Build Analytics", lambda: self._set_view_mode("analytics"))
-        self._analytics_mode_btn.pack(side="left")
+        mode_seg = SegmentedControl(
+            top,
+            self._view_mode_var,
+            (("recap", "Recap & replay"), ("analytics", "Build analytics")),
+            t,
+            command=lambda: self._set_view_mode(self._view_mode_var.get()),
+            compact=True,
+            equal_width=False,
+            bg=t.panel_2,
+        )
+        mode_seg.pack(side="left", padx=(18, 0))
 
-        right_top = tk.Frame(top, bg=t.panel_2)
+        right_top = tk.Frame(top, bg=t.panel)
         right_top.pack(side="right")
-        tk.Label(right_top, textvariable=self._status_var, bg=t.panel_2, fg=t.muted,
-                 font=("Segoe UI", 8)).pack(side="left", padx=(0, 10))
+        tk.Label(
+            right_top, textvariable=self._status_var, bg=t.panel_2, fg=t.muted,
+            font=("Segoe UI", 8, "bold"), padx=8, pady=3,
+            highlightthickness=1, highlightbackground=t.line,
+        ).pack(side="left", padx=(0, 8))
         self._btn(right_top, "Refresh", lambda: self.refresh(select_id=self._selected_id)).pack(side="left")
 
         main = tk.Frame(self.win, bg=t.bg)
-        main.pack(fill="both", expand=True, padx=10, pady=10)
+        main.pack(fill="both", expand=True, padx=12, pady=12)
 
-        # Left sidebar: filters + history list
-        sidebar = tk.Frame(main, bg=t.panel, width=285,
+        # Left sidebar: pill filters + history list
+        sidebar = tk.Frame(main, bg=t.panel, width=292,
                            highlightthickness=1, highlightbackground=t.panel_border)
-        sidebar.pack(side="left", fill="y", padx=(0, 10))
+        sidebar.pack(side="left", fill="y", padx=(0, 12))
         sidebar.pack_propagate(False)
 
-        filter_box = tk.Frame(sidebar, bg=t.panel, padx=10, pady=8)
+        filter_box = tk.Frame(sidebar, bg=t.panel, padx=10, pady=10)
         filter_box.pack(fill="x")
-        row1 = tk.Frame(filter_box, bg=t.panel)
-        row1.pack(fill="x", pady=(0, 5))
-        tk.Label(row1, text="Show", bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
-        kind_cb = self._attach_combo(ttk.Combobox(
-            row1, textvariable=self._filter_kind, values=("All", "Deaths", "Near-Deaths"),
-            state="readonly", width=13, style="DeathRecap.TCombobox",
-        ))
-        kind_cb.pack(side="right")
-        kind_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_filters())
+        SegmentedControl(
+            filter_box,
+            self._filter_kind,
+            (("All", "All"), ("Deaths", "Deaths"), ("Near-Deaths", "Near")),
+            t,
+            command=self._apply_filters,
+            compact=True,
+            bg=t.panel_2,
+        ).pack(fill="x", pady=(0, 8))
 
         row2 = tk.Frame(filter_box, bg=t.panel)
         row2.pack(fill="x")
-        tk.Label(row2, text="Character", bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
+        tk.Label(row2, text="Character", bg=t.panel, fg=t.muted, font=("Segoe UI", 8, "bold")).pack(side="left")
         self._char_cb = self._attach_combo(ttk.Combobox(
             row2, textvariable=self._filter_char, values=("All characters",),
-            state="readonly", width=15, style="DeathRecap.TCombobox",
+            state="readonly", width=16, style="DeathRecap.TCombobox",
         ))
         self._char_cb.pack(side="right")
         self._char_cb.bind("<<ComboboxSelected>>", lambda _e: self._apply_filters())
@@ -856,10 +870,18 @@ class DeathRecapWindow:
             g_head, text="Timeline",
             bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold"),
         ).pack(side="left")
-        tk.Label(
-            g_head, text="■ Life   ■ ES   ■ Ward   ■ Mana   ▼ Hit   ◆ Debuff",
-            bg=t.panel, fg=t.muted, font=("Segoe UI", 8),
-        ).pack(side="right")
+        legend = tk.Frame(g_head, bg=t.panel)
+        legend.pack(side="right")
+        for sym, sym_col, lbl_txt in (
+            ("■", "#ff2a22", "Life"),
+            ("■", "#5ce1ff", "ES"),
+            ("■", "#74a9ff", "Ward"),
+            ("■", "#2e80ee", "Mana"),
+            ("▼", "#ff5544", "Hit"),
+            ("◆", "#e59a3c", "Debuff"),
+        ):
+            tk.Label(legend, text=sym, bg=t.panel, fg=sym_col, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(8, 2))
+            tk.Label(legend, text=lbl_txt, bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
 
         self._timeline_canvas = tk.Canvas(
             graph_card, height=122, bg="#0d0c12",
@@ -877,20 +899,20 @@ class DeathRecapWindow:
         bottom = tk.Frame(parent, bg=t.bg)
         bottom.pack(fill="both", expand=True)
 
-        self._hits_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
+        self._hits_card = tk.Frame(bottom, bg=t.panel, padx=12, pady=10,
                                    highlightthickness=1, highlightbackground=t.panel_border)
-        self._hits_card.pack(side="left", fill="both", expand=True, padx=(0, 8))
-        hits_title = tk.Label(self._hits_card, text="Hits & Active Debuffs", bg=t.panel, fg=t.accent_hi,
+        self._hits_card.pack(side="left", fill="both", expand=True, padx=(0, 10))
+        hits_title = tk.Label(self._hits_card, text="Hits & active debuffs", bg=t.panel, fg=t.accent_hi,
                               font=("Segoe UI", 9, "bold"))
         hits_title.pack(anchor="w")
         self._hits_text = self._make_scroll_text(self._hits_card)
         self._bind_wheel_scroll(hits_title, self._hits_text)
 
-        self._audit_card = tk.Frame(bottom, bg=t.panel, padx=10, pady=8,
+        self._audit_card = tk.Frame(bottom, bg=t.panel, padx=12, pady=10,
                                     highlightthickness=1, highlightbackground=t.panel_border)
         self._audit_card.pack(side="left", fill="both", expand=True)
         audit_title = tk.Label(
-            self._audit_card, text="Defense Audit (Buffs, Debuffs, Flasks, Charms, Skills)",
+            self._audit_card, text="Defense audit",
             bg=t.panel, fg=t.accent_hi, font=("Segoe UI", 9, "bold"),
         )
         audit_title.pack(anchor="w")
@@ -915,6 +937,8 @@ class DeathRecapWindow:
 
     def _set_view_mode(self, mode: str) -> None:
         self._view_mode = mode
+        if hasattr(self, "_view_mode_var") and self._view_mode_var.get() != mode:
+            self._view_mode_var.set(mode)
         if mode == "analytics":
             self._stop_playback()
             self._recap_stage.pack_forget()
@@ -979,20 +1003,27 @@ class DeathRecapWindow:
             rid = entry["id"]
             is_near = entry.get("kind") == "near_death"
             card = tk.Frame(
-                self._list_inner, bg=t.panel_2, padx=8, pady=6, cursor="hand2",
+                self._list_inner, bg=t.panel_2, padx=9, pady=7, cursor="hand2",
                 highlightthickness=1, highlightbackground=t.line,
             )
-            card.pack(fill="x", padx=6, pady=(6, 0))
+            card.pack(fill="x", padx=8, pady=(6, 0))
             self._list_row_widgets[rid] = card
 
             top_line = tk.Frame(card, bg=t.panel_2)
             top_line.pack(fill="x")
             tag = "NEAR" if is_near else "DEATH"
-            tag_fg = t.accent_hi if is_near else t.red
+            tag_accent = t.accent_hi if is_near else t.red
+            tag_bg = mix_hex(t.panel_2, tag_accent, 0.22)
+            pill = tk.Label(
+                top_line, text=tag, bg=tag_bg, fg=tag_accent,
+                font=("Segoe UI", 7, "bold"), padx=5, pady=1,
+                highlightthickness=1, highlightbackground=mix_hex(t.panel_2, tag_accent, 0.55),
+            )
+            pill.pack(side="left", padx=(0, 6))
             area = entry.get("area_name") or "Unknown area"
             lvl = f" Lv{entry['area_level']}" if entry.get("area_level") else ""
             lbl1 = tk.Label(
-                top_line, text=f"[{tag}] {area}{lvl}", bg=t.panel_2, fg=tag_fg,
+                top_line, text=f"{area}{lvl}", bg=t.panel_2, fg=t.text,
                 font=("Segoe UI", 8, "bold"), anchor="w",
             )
             lbl1.pack(side="left", fill="x", expand=True)
@@ -1005,8 +1036,8 @@ class DeathRecapWindow:
             char = entry.get("character")
             if char:
                 sub = f"{char} · {sub}"
-            lbl2 = tk.Label(card, text=sub, bg=t.panel_2, fg=t.text, font=("Segoe UI", 8), anchor="w")
-            lbl2.pack(fill="x")
+            lbl2 = tk.Label(card, text=sub, bg=t.panel_2, fg=t.muted, font=("Segoe UI", 8), anchor="w")
+            lbl2.pack(fill="x", pady=(3, 0))
 
             meta_bits = [entry.get("logged_at", "")[-8:]]
             if entry.get("has_replay"):
@@ -1017,9 +1048,9 @@ class DeathRecapWindow:
                 card, text="  ·  ".join(b for b in meta_bits if b),
                 bg=t.panel_2, fg=t.muted, font=("Segoe UI", 7), anchor="w",
             )
-            lbl3.pack(fill="x")
+            lbl3.pack(fill="x", pady=(2, 0))
 
-            for w in (card, top_line, lbl1, lbl2, lbl3):
+            for w in (card, top_line, pill, lbl1, lbl2, lbl3):
                 w.bind("<Button-1>", lambda _e, target=rid: self.select_entry(target))
 
     def _highlight_selected_row(self) -> None:
@@ -1348,6 +1379,7 @@ class DeathRecapWindow:
             return
         top = tk.Toplevel(self.win, bg=self.theme.bg)
         top.title("Captured PoE2 Death Summary")
+        apply_dark_titlebar(top, self.theme)
         img = Image.open(io.BytesIO(raw)).convert("RGB")
         photo = ImageTk.PhotoImage(img, master=top)
         lbl = tk.Label(top, image=photo, bg=self.theme.bg)
@@ -1451,17 +1483,19 @@ class DeathRecapWindow:
             return pad_l + (t_val - t_min) / (t_max - t_min) * plot_w
 
         # Grid lines
+        grid_col = mix_hex(self.theme.panel, self.theme.line, 0.72)
         for frac in (0.0, 0.5, 1.0):
             yy = pad_t + plot_h * (1.0 - frac)
-            c.create_line(pad_l, yy, pad_l + plot_w, yy, fill="#22202a")
+            c.create_line(pad_l, yy, pad_l + plot_w, yy, fill=grid_col, dash=(2, 4) if frac == 0.5 else ())
             c.create_text(pad_l - 6, yy, text=f"{int(frac * 100)}%", fill=self.theme.muted,
-                          font=("Segoe UI", 7), anchor="e")
+                          font=("Segoe UI", 7, "bold"), anchor="e")
 
         # Time ticks
+        tick_col = mix_hex(self.theme.ink, self.theme.line, 0.45)
         for step in range(6):
             tv = t_min + (t_max - t_min) * (step / 5.0)
             xx = x_of(tv)
-            c.create_line(xx, pad_t, xx, pad_t + plot_h, fill="#1a1822")
+            c.create_line(xx, pad_t, xx, pad_t + plot_h, fill=tick_col)
             c.create_text(xx, h - 8, text=f"{tv:.1f}s", fill=self.theme.muted, font=("Segoe UI", 7))
 
         # Plot normalized resource curves (% of each resource's max so Life/ES/Mana all read clearly).

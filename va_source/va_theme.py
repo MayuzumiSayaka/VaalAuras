@@ -582,7 +582,7 @@ def build_panel_sheen(parent, theme: AppTheme, *, height: int = 3):
     if theme.name != "Modern" or ImageTk is None:
         return tk.Frame(parent, bg=theme.panel_glow, height=max(1, min(2, height)))
     h = max(2, min(3, height))
-    canvas = tk.Canvas(parent, height=h, bg=theme.panel, bd=0, highlightthickness=0)
+    canvas = tk.Canvas(parent, width=1, height=h, bg=theme.panel, bd=0, highlightthickness=0)
     state = {"width": 0, "photo": None}
 
     def redraw(event=None):

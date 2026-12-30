@@ -155,6 +155,20 @@ from va_theme import (
     render_header_backdrop,
     text_field_options,
 )
+from va_ui_kit import (
+    SegmentedControl,
+    ThemeSwatchStrip,
+    TogglePill,
+    ToggleRow,
+    apply_dark_titlebar,
+    make_keycap,
+    make_surface_card,
+    mix_hex,
+    render_nav_badge_icon,
+    render_status_dot,
+    render_tinted_glass_social_button,
+    render_vector_icon,
+)
 
 _SCALE_TRACK_WIDTH = 240
 
@@ -422,81 +436,81 @@ class SettingsControls:
     def _style(self):
         self.root.title("VaalAuras")
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        win_w, win_h = min(1232, sw - 60), min(804, sh - 90)
+        win_w, win_h = min(1360, sw - 48), min(830, sh - 80)
         self.root.geometry(f"{win_w}x{win_h}+{max(0, (sw - win_w) // 2)}+{max(0, (sh - win_h) // 2)}")
-        self.root.minsize(820, 560)
+        self.root.minsize(960, 580)
         self.root.protocol("WM_DELETE_WINDOW", self._request_close)
 
         style = ttk.Style(self.root)
         style.theme_use("clam")
         track = tk.PhotoImage(master=self.root, width=_SCALE_TRACK_WIDTH, height=14)
+        track_card = tk.PhotoImage(master=self.root, width=_SCALE_TRACK_WIDTH, height=14)
         thumbs = [tk.PhotoImage(master=self.root, width=12, height=14) for _ in range(2)]
+        thumbs_card = [tk.PhotoImage(master=self.root, width=12, height=14) for _ in range(2)]
         self._scale_art = (track, *thumbs)
+        self._scale_card_art = (track_card, *thumbs_card)
         try:
             style.element_create("Vaal.Scale.trough", "image", track, border=(2, 0, 2, 0), sticky="ew")
             style.element_create("Vaal.Scale.slider", "image", thumbs[0],
                                  ("active", thumbs[1]), ("focus", thumbs[1]))
+            style.element_create("VaalCard.Scale.trough", "image", track_card, border=(2, 0, 2, 0), sticky="ew")
+            style.element_create("VaalCard.Scale.slider", "image", thumbs_card[0],
+                                 ("active", thumbs_card[1]), ("focus", thumbs_card[1]))
         except tk.TclError:
             pass
         style.layout("Vaal.Horizontal.TScale", [
             ("Vaal.Scale.trough", {"sticky": "nswe", "children": [("Vaal.Scale.slider", {"side": "left", "sticky": ""})]}),
         ])
+        style.layout("VaalCard.Horizontal.TScale", [
+            ("VaalCard.Scale.trough", {"sticky": "nswe", "children": [("VaalCard.Scale.slider", {"side": "left", "sticky": ""})]}),
+        ])
         self._apply_ttk_theme()
 
-    def _repaint_scale_art(self, theme: AppTheme):
-        scale_art = getattr(self, "_scale_art", None)
-        if not scale_art:
-            return
-        track, thumb_normal, thumb_hi = scale_art
+    def _repaint_scale_set(self, art_tuple, theme: AppTheme, bg_hex: str):
+        track, thumb_normal, thumb_hi = art_tuple
         track_w = track.width()
-        if theme.slider_shape == "pill":
-            # Smooth 4x-supersampled anti-aliased rounded track and circular crimson orb knob (EllesmereUI style).
-            aa = 4
-            bg_rgba = hex_to_rgba(theme.panel)
-            t_img = Image.new("RGBA", (track_w * aa, 14 * aa), bg_rgba)
-            td = ImageDraw.Draw(t_img)
-            td.rounded_rectangle((1 * aa, 5 * aa, (track_w - 1) * aa - 1, 9 * aa - 1),
-                                 radius=2 * aa, fill=hex_to_rgba(theme.line),
-                                 outline=hex_to_rgba(theme.panel_border), width=aa // 2)
-            t_small = t_img.resize((track_w, 14), Image.Resampling.LANCZOS).convert("RGB")
-            tpx = t_small.load()
-            track.put(
-                " ".join("{" + " ".join(f"#{tpx[x, y][0]:02x}{tpx[x, y][1]:02x}{tpx[x, y][2]:02x}"
-                                        for x in range(track_w)) + "}" for y in range(14))
-            )
-            for thumb, ring_hex, core_hex in (
-                (thumb_normal, theme.accent, theme.accent_hi),
-                (thumb_hi, theme.accent_hi, theme.primary_fg),
-            ):
-                k_img = Image.new("RGBA", (12 * aa, 14 * aa), bg_rgba)
-                kd = ImageDraw.Draw(k_img)
-                # Subtle outer dark rim + glowing circular crimson knob + bright glossy center.
+        aa = 4
+        bg_rgba = hex_to_rgba(bg_hex)
+        t_img = Image.new("RGBA", (track_w * aa, 14 * aa), bg_rgba)
+        td = ImageDraw.Draw(t_img)
+        td.rounded_rectangle((1 * aa, 5 * aa, (track_w - 1) * aa - 1, 9 * aa - 1),
+                             radius=2 * aa, fill=hex_to_rgba(theme.line),
+                             outline=hex_to_rgba(theme.panel_border), width=aa // 2)
+        t_small = t_img.resize((track_w, 14), Image.Resampling.LANCZOS).convert("RGB")
+        tpx = t_small.load()
+        track.put(
+            " ".join("{" + " ".join(f"#{tpx[x, y][0]:02x}{tpx[x, y][1]:02x}{tpx[x, y][2]:02x}"
+                                    for x in range(track_w)) + "}" for y in range(14))
+        )
+        for thumb, ring_hex, core_hex in (
+            (thumb_normal, theme.accent, theme.accent_hi),
+            (thumb_hi, theme.accent_hi, theme.primary_fg),
+        ):
+            k_img = Image.new("RGBA", (12 * aa, 14 * aa), bg_rgba)
+            kd = ImageDraw.Draw(k_img)
+            if theme.slider_shape == "diamond":
+                pts = [(6 * aa, 1 * aa), (11 * aa, 7 * aa), (6 * aa, 13 * aa), (1 * aa, 7 * aa)]
+                kd.polygon(pts, fill=hex_to_rgba(ring_hex), outline=hex_to_rgba(theme.primary, 220))
+                inner = [(6 * aa, 4 * aa), (8.5 * aa, 7 * aa), (6 * aa, 10 * aa), (3.5 * aa, 7 * aa)]
+                kd.polygon(inner, fill=hex_to_rgba(core_hex, 215))
+            else:
                 kd.ellipse((0, 1 * aa, 12 * aa - 1, 13 * aa - 1),
                            fill=hex_to_rgba(ring_hex), outline=hex_to_rgba(theme.primary, 220), width=aa // 2)
                 kd.ellipse((3 * aa, 4 * aa, 9 * aa - 1, 10 * aa - 1), fill=hex_to_rgba(core_hex, 215))
-                k_small = k_img.resize((12, 14), Image.Resampling.LANCZOS).convert("RGB")
-                kpx = k_small.load()
-                thumb.put(
-                    " ".join("{" + " ".join(f"#{kpx[x, y][0]:02x}{kpx[x, y][1]:02x}{kpx[x, y][2]:02x}"
-                                            for x in range(12)) + "}" for y in range(14))
-                )
-            return
+            k_small = k_img.resize((12, 14), Image.Resampling.LANCZOS).convert("RGB")
+            kpx = k_small.load()
+            thumb.put(
+                " ".join("{" + " ".join(f"#{kpx[x, y][0]:02x}{kpx[x, y][1]:02x}{kpx[x, y][2]:02x}"
+                                        for x in range(12)) + "}" for y in range(14))
+            )
 
-        track.blank()
-        track.put(theme.panel, to=(0, 0, track_w, 14))
-        track.put(theme.line, to=(0, 5, track_w, 9))
-        track.put(theme.panel_border, to=(0, 6, track_w, 8))
-        for thumb, color in ((thumb_normal, theme.accent), (thumb_hi, theme.accent_hi)):
-            thumb.blank()
-            if theme.slider_shape == "diamond":
-                thumb.put(color, to=(5, 1, 7, 13))
-                thumb.put(color, to=(4, 2, 8, 12))
-                thumb.put(color, to=(3, 3, 9, 11))
-                thumb.put(color, to=(2, 4, 10, 10))
-                thumb.put(color, to=(1, 5, 11, 9))
-            else:
-                thumb.put(color, to=(2, 1, 10, 13))
-                thumb.put(color, to=(1, 3, 11, 11))
+    def _repaint_scale_art(self, theme: AppTheme):
+        scale_art = getattr(self, "_scale_art", None)
+        if scale_art:
+            self._repaint_scale_set(scale_art, theme, theme.panel)
+        card_art = getattr(self, "_scale_card_art", None)
+        if card_art:
+            self._repaint_scale_set(card_art, theme, theme.panel_2)
 
     def _apply_ttk_theme(self):
         theme = self._app_theme()
@@ -571,25 +585,7 @@ class SettingsControls:
         )
 
     def _style_windows_title_bar(self, window):
-        if sys.platform != "win32":
-            return
-        theme = self._app_theme()
-        window.update_idletasks()
-        # Tk wraps the client widget in a separate HWND for the native window frame.
-        hwnd = wintypes.HWND(int(window.wm_frame(), 16))
-        try:
-            set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
-        except (AttributeError, OSError):
-            return
-        DWMWA_USE_IMMERSIVE_DARK_MODE = 20
-        DWMWA_CAPTION_COLOR = 35
-        DWMWA_TEXT_COLOR = 36
-        dark_mode = wintypes.BOOL(True)
-        set_attribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ctypes.byref(dark_mode), ctypes.sizeof(dark_mode))
-        for attribute, color in ((DWMWA_CAPTION_COLOR, theme.panel), (DWMWA_TEXT_COLOR, theme.text)):
-            # A Windows COLORREF stores the red component in its low byte.
-            value = wintypes.DWORD(int.from_bytes(bytes.fromhex(color[1:]), "little"))
-            set_attribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
+        apply_dark_titlebar(window, self._app_theme())
 
     def _set_update_status(self, text, *, highlight=False):
         lbl = getattr(self, "_update_status_label", None)
@@ -672,25 +668,31 @@ class SettingsControls:
         shell = tk.Frame(self.root, bg=theme.bg)
         self._shell = shell
         shell.pack(fill="both", expand=True)
-        self._top_rail = build_ornament_rail(shell, theme, height=9)
+        self._top_rail = build_ornament_rail(shell, theme, height=8)
         self._top_rail.pack(fill="x")
         header = tk.Frame(shell, bg=theme.bg)
         self._build_header(header)
         header.pack(fill="x")
 
         footer = tk.Frame(shell, bg=theme.bg)
-        footer.pack(side="bottom", fill="x", padx=24, pady=(10, 10))
+        footer.pack(side="bottom", fill="x", padx=16, pady=(8, 10))
         self._build_footer(footer)
 
         content = tk.Frame(shell, bg=theme.bg)
-        content.pack(fill="both", expand=True, padx=24, pady=(4, 0))
-        content.columnconfigure(0, minsize=318)
-        content.columnconfigure(1, weight=1)
+        self._content_frame = content
+        content.pack(fill="both", expand=True, padx=16, pady=(6, 0))
+        self._nav_collapsed = bool(getattr(self, "_nav_collapsed", False))
+        content.columnconfigure(0, minsize=58 if self._nav_collapsed else 184)
+        content.columnconfigure(1, minsize=356)
+        content.columnconfigure(2, weight=1)
         content.rowconfigure(0, weight=1)
+
+        self._nav_panel = self._panel(content)
+        self._nav_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
         self._settings_panel = self._panel(content)
-        self._settings_panel.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        self._settings_panel.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
         self._preview_panel = self._panel(content)
-        self._preview_panel.grid(row=0, column=1, sticky="nsew")
+        self._preview_panel.grid(row=0, column=2, sticky="nsew")
         self._build_settings_tabs(self._settings_panel)
         self._build_preview(self._preview_panel)
         if not getattr(self, "_wheel_bound", False):
@@ -719,12 +721,12 @@ class SettingsControls:
             self._header_wordmark = wm_photo
             wm_height = wm_copy.height
 
-        banner_h = max(size + 34, wm_height)
+        banner_h = max(size + 30, wm_height)
         canvas = tk.Canvas(header, height=banner_h, bg=theme.bg, bd=0, highlightthickness=0)
         canvas.pack(fill="x")
         self._header_canvas = canvas
 
-        logo_x = 24
+        logo_x = 18
         logo_y = (banner_h - size) // 2
         text_x = logo_x + (size + 10 if logo is not None else 0)
         text_y = logo_y + size // 2
@@ -734,9 +736,18 @@ class SettingsControls:
             self._build_animated_logo(canvas, logo, size, logo_x, logo_y)
         if wm_photo is not None:
             canvas.create_image(text_x, text_y, image=wm_photo, anchor="w", tags="header_fg")
+            ver_x = text_x + wm_photo.width() + 8
         else:
             canvas.create_text(text_x, text_y, text="VaalAuras", font=title_font,
                                fill=theme.text, anchor="w", tags="header_fg")
+            ver_x = text_x + 178
+
+        ver_pill = tk.Label(
+            canvas, text=f"v{APP_VERSION}", bg=theme.panel_2, fg=theme.muted,
+            font=("Segoe UI", 8, "bold"), padx=7, pady=2,
+            highlightthickness=1, highlightbackground=theme.panel_border,
+        )
+        canvas.create_window(ver_x, text_y + 1, window=ver_pill, anchor="w", tags="header_ver")
 
         badge_border = 1
         dot_size = 10
@@ -748,22 +759,31 @@ class SettingsControls:
         self.status_text = self._label(badge, "Stopped", theme.muted, 9, True)
         self.status_text.pack(side="left", padx=(0, label_padding))
         badge_extra_width = 2 * badge_border + dot_size + sum(dot_padding) + label_padding
+
         self.death_recap_button = self._button(canvas, "Death Recap", self._open_death_recap, compact=True)
         self.launch_poe2_button = self._button(canvas, "Play PoE2", self._launch_poe2, compact=True)
-        btn_h = self.death_recap_button.winfo_reqheight()
-        btn_w = max(49, btn_h + 12)
+        if ImageTk is not None:
+            pulse_ico = ImageTk.PhotoImage(render_vector_icon("pulse", 14, theme.accent_hi), master=canvas)
+            play_ico = ImageTk.PhotoImage(render_vector_icon("play", 12, theme.accent_hi), master=canvas)
+            self.death_recap_button.image = pulse_ico
+            self.death_recap_button.configure(image=pulse_ico, compound="left", padx=10)
+            self.launch_poe2_button.image = play_ico
+            self.launch_poe2_button.configure(image=play_ico, compound="left", padx=10)
+
+        btn_h = max(32, self.death_recap_button.winfo_reqheight())
+        btn_w = max(36, btn_h + 4)
         icon_size = btn_h - 6
         self.discord_button = self._header_link(
-            canvas, "Discord", "https://discord.com/invite/zQyRMTszXk", "#5865f2", "va_assets/va_artwork/vaalauras_discord.png", icon_size
+            canvas, "Discord", "https://discord.com/invite/zQyRMTszXk", "#5865f2", "va_assets/va_artwork/vaalauras_discord.png", icon_size, btn_w, btn_h
         )
         self.twitch_button = self._header_link(
-            canvas, "Twitch", "https://www.twitch.tv/icddsayaka", "#5e3b99", "va_assets/va_artwork/vaalauras_twitch.png", icon_size
+            canvas, "Twitch", "https://www.twitch.tv/icddsayaka", "#9146ff", "va_assets/va_artwork/vaalauras_twitch.png", icon_size, btn_w, btn_h
         )
         self.patreon_button = self._header_link(
-            canvas, "Patreon", "https://patreon.com/SayakaNyokota", "#ff424d", "va_assets/va_artwork/vaalauras_patreon.png", icon_size
+            canvas, "Patreon", "https://patreon.com/SayakaNyokota", "#ff4d57", "va_assets/va_artwork/vaalauras_patreon.png", icon_size, btn_w, btn_h
         )
         self.website_button = self._header_website_button(
-            canvas, "https://vaalauras.com", icon_size
+            canvas, "https://vaalauras.com", icon_size, btn_w, btn_h
         )
 
         # Place each button directly on the canvas so the painted backdrop shows cleanly between them.
@@ -789,11 +809,10 @@ class SettingsControls:
             if not canvas.winfo_exists():
                 return
             w = max(1, width if width is not None else canvas.winfo_width())
-            cursor_x = max(24, w - 24)
+            cursor_x = max(18, w - 18)
             for win_id, widget, item_w in self._header_action_windows:
                 actual_w = item_w
                 if widget is badge:
-                    # The label request updates before the badge frame's pack geometry.
                     actual_w = max(92, self.status_text.winfo_reqwidth() + badge_extra_width)
                     canvas.itemconfigure(win_id, width=actual_w)
                 canvas.coords(win_id, cursor_x, banner_h // 2)
@@ -824,13 +843,27 @@ class SettingsControls:
         except OSError as error:
             messagebox.showerror("Couldn't launch Path of Exile 2", str(error), parent=self.root)
 
-    def _header_website_button(self, parent, url, icon_size):
-        button = self._button(parent, "", lambda: webbrowser.open_new_tab(url), compact=True)
-        button.configure(padx=0, pady=0)
-        icon = self._website_icon(max(16, round(icon_size * 0.78)), color=self._app_theme().text)
-        if icon is not None:
-            button.image = ImageTk.PhotoImage(icon, master=parent)
-            button.configure(image=button.image)
+    def _header_website_button(self, parent, url, icon_size, btn_w=36, btn_h=32):
+        theme = self._app_theme()
+        accent = theme.accent
+        tint_bg = mix_hex(theme.bg, accent, 0.24)
+        button = tk.Button(
+            parent, text="", command=lambda: webbrowser.open_new_tab(url),
+            bg=tint_bg, activebackground=mix_hex(theme.bg, accent, 0.36),
+            fg=theme.text, relief="flat", bd=0, padx=0, pady=0,
+            highlightthickness=0, cursor="hand2",
+        )
+        glyph = self._website_icon(max(18, round(icon_size * 0.86)), color=theme.text)
+        if glyph is not None and ImageTk is not None:
+            img_norm = render_tinted_glass_social_button(btn_w, btn_h, accent, theme.bg, glyph, hovered=False)
+            img_hov = render_tinted_glass_social_button(btn_w, btn_h, accent, theme.bg, glyph, hovered=True)
+            ph_norm = ImageTk.PhotoImage(img_norm, master=parent)
+            ph_hov = ImageTk.PhotoImage(img_hov, master=parent)
+            button.image = ph_norm
+            button._glass_photos = (ph_norm, ph_hov)
+            button.configure(image=ph_norm)
+            button.bind("<Enter>", lambda _e: button.configure(image=ph_hov))
+            button.bind("<Leave>", lambda _e: button.configure(image=ph_norm))
         else:
             button.configure(text="Web")
         return button
@@ -856,16 +889,29 @@ class SettingsControls:
         draw.line([(pad + 1, cy), (glyph - pad - 2, cy)], fill=ink, width=thin)
         return img.resize((size, size), Image.Resampling.LANCZOS)
 
-    def _header_link(self, parent, text, url, color, filename, icon_size):
-        button = self._button(parent, text, lambda: webbrowser.open_new_tab(url), compact=True)
-        button.configure(padx=0, pady=0, bg=color, activebackground=color, highlightbackground=color)
-        button.unbind("<Enter>")
-        button.unbind("<Leave>")
+    def _header_link(self, parent, text, url, color, filename, icon_size, btn_w=36, btn_h=32):
+        theme = self._app_theme()
+        tint_bg = mix_hex(theme.bg, color, 0.24)
+        button = tk.Button(
+            parent, text="", command=lambda: webbrowser.open_new_tab(url),
+            bg=tint_bg, activebackground=mix_hex(theme.bg, color, 0.36),
+            fg="#ffffff", relief="flat", bd=0, padx=0, pady=0,
+            highlightthickness=0, cursor="hand2",
+        )
         logo = self._load_brand_image(filename)
-        if logo is not None:
-            logo.thumbnail((icon_size, icon_size), Image.Resampling.LANCZOS)
-            button.image = ImageTk.PhotoImage(logo, master=parent)
-            button.configure(image=button.image)
+        if logo is not None and ImageTk is not None:
+            img_norm = render_tinted_glass_social_button(btn_w, btn_h, color, theme.bg, logo, hovered=False)
+            img_hov = render_tinted_glass_social_button(btn_w, btn_h, color, theme.bg, logo, hovered=True)
+            ph_norm = ImageTk.PhotoImage(img_norm, master=parent)
+            ph_hov = ImageTk.PhotoImage(img_hov, master=parent)
+            button.image = ph_norm
+            button._glass_photos = (ph_norm, ph_hov)
+            button.configure(image=ph_norm)
+            button.bind("<Enter>", lambda _e: button.configure(image=ph_hov))
+            button.bind("<Leave>", lambda _e: button.configure(image=ph_norm))
+        else:
+            button.configure(text=text[:1], font=("Segoe UI", 9, "bold"),
+                             highlightthickness=1, highlightbackground=color)
         return button
 
     def _open_hotkeys(self):
@@ -924,39 +970,32 @@ class SettingsControls:
 
     def _build_footer(self, footer):
         theme = self._app_theme()
-        build_ornament_rail(footer, theme, height=4).pack(fill="x", pady=(0, 10))
+        build_ornament_rail(footer, theme, height=3).pack(fill="x", pady=(0, 8))
         actions = tk.Frame(footer, bg=theme.bg)
         actions.pack(fill="x")
-        self.overlay_btn = self._button(actions, "Start overlay", self._toggle_overlay, primary=True)
-        self.overlay_btn.configure(width=17)
+        self.overlay_btn = self._button(actions, "▶  Start overlay", self._toggle_overlay, primary=True)
+        self.overlay_btn.configure(width=16)
         self.overlay_btn.pack(side="left")
+        toggle_hk = hotkey_label(self.settings.get("hotkeys", DEFAULT_HOTKEYS).get("overlay", DEFAULT_HOTKEYS["overlay"]))
+        self._footer_toggle_kbd = make_keycap(actions, toggle_hk, theme, bg=theme.panel_2)
+        self._footer_toggle_kbd.pack(side="left", padx=(6, 4))
         self.overlay_test_btn = self._button(actions, "Test overlay", self.toggle_test_overlay)
-        self.overlay_test_btn.pack(side="left", padx=(6, 0))
-        self._button(actions, "Unlock layout", self._open_layout_editor).pack(side="left", padx=6)
-        self.calibrate_btn = self._button(actions, "Recalibration", self.request_calibration)
-        self.calibrate_btn.pack(side="right")
-        self.setup_btn = self._button(actions, "Settings", lambda: self._select_settings_tab("Settings"))
-        self.settings_btn = self.setup_btn
-        self.setup_btn.pack(side="right", padx=(0, 6))
-        disclaimer = "This product isn't affiliated with or endorsed by Grinding Gear Games in any way."
+        self.overlay_test_btn.pack(side="left", padx=(4, 0))
+        self._button(actions, "Unlock layout", self._open_layout_editor).pack(side="left", padx=(6, 0))
+        self.calibrate_btn = self._button(actions, "Recalibrate", self.request_calibration)
+        self.calibrate_btn.pack(side="left", padx=(6, 0))
+
         self.affiliation_note = tk.Label(
             actions,
-            text="  ".join(disclaimer.split()),
+            text="Not affiliated with or endorsed by Grinding Gear Games",
             bg=theme.bg,
             fg=theme.muted,
-            font=("Segoe UI", 10, "bold italic"),
-            anchor="center",
-            justify="center",
-            width=1,
+            font=("Segoe UI", 8),
+            anchor="e",
+            justify="right",
         )
-        self.affiliation_note.pack(side="left", fill="both", expand=True, padx=10)
+        self.affiliation_note.pack(side="right", padx=(12, 0))
 
-        def wrap_disclaimer(event):
-            width = max(1, event.width - 4)
-            if int(self.affiliation_note.cget("wraplength")) != width:
-                self.affiliation_note.configure(wraplength=width)
-
-        self.affiliation_note.bind("<Configure>", wrap_disclaimer)
         self.detection_note = self._label(footer, "", theme.muted, 8, anchor="w", justify="left", width=1)
         self.detection_note.pack(fill="x", pady=(4, 0))
 
@@ -968,51 +1007,248 @@ class SettingsControls:
 
     def _sync_overlay_button(self):
         if self.stop_event is None or self.stop_event.is_set():
-            label = "Start overlay"
+            label = "▶  Start overlay"
         elif self._calibration_only:
             label = "Cancel calibration"
         else:
-            label = "Stop overlay"
+            label = "■  Stop overlay"
         self.overlay_btn.configure(text=label)
+
+    def _toggle_nav_collapse(self):
+        self._nav_collapsed = not bool(getattr(self, "_nav_collapsed", False))
+        content = getattr(self, "_content_frame", None)
+        if content is not None and content.winfo_exists():
+            content.columnconfigure(0, minsize=58 if self._nav_collapsed else 184)
+        self._rebuild_nav_rail()
+        self._sync_nav_selection()
+
+    def _sync_hardware_badge(self):
+        title_lbl = getattr(self, "_hw_title_lbl", None)
+        sub_lbl = getattr(self, "_hw_sub_lbl", None)
+        if title_lbl is None or not title_lbl.winfo_exists():
+            return
+        system = self.settings.get("detection_system", "CPU")
+        title_lbl.configure(text=f"{system} Ready" if system != "CPU" else "CPU Mode")
+        gpu_text = ""
+        if hasattr(self, "gpu_combo") and self.gpu_combo.winfo_exists():
+            raw = self.gpu_combo.get() or ""
+            gpu_text = raw.split("(")[0].strip()
+            for prefix in ("NVIDIA GeForce ", "AMD Radeon ", "Intel "):
+                if gpu_text.startswith(prefix):
+                    gpu_text = gpu_text[len(prefix):]
+                    break
+        mon_idx = int(self.settings.get("monitor", 1))
+        bits = [b for b in (gpu_text[:18] if gpu_text and gpu_text != "Auto" else "", f"Monitor {mon_idx}") if b]
+        if sub_lbl is not None and sub_lbl.winfo_exists():
+            sub_lbl.configure(text=" · ".join(bits))
+
+    def _rebuild_nav_rail(self):
+        nav_panel = getattr(self, "_nav_panel", None)
+        if nav_panel is None or not nav_panel.winfo_exists():
+            return
+        theme = self._app_theme()
+        for child in nav_panel.winfo_children():
+            child.destroy()
+        build_panel_sheen(nav_panel, theme, height=3).pack(fill="x")
+        collapsed = bool(getattr(self, "_nav_collapsed", False))
+
+        head = tk.Frame(nav_panel, bg=theme.panel, padx=10 if not collapsed else 8, pady=10)
+        head.pack(fill="x")
+        if not collapsed:
+            tk.Label(head, text="WORKSPACE", bg=theme.panel, fg=theme.muted,
+                     font=("Segoe UI", 8, "bold")).pack(side="left")
+        toggle_btn = tk.Button(
+            head, text=">" if collapsed else "<", command=self._toggle_nav_collapse,
+            bg=theme.panel_2, fg=theme.muted, activebackground=theme.panel_3, activeforeground=theme.text,
+            relief="flat", bd=0, width=2, cursor="hand2", font=("Segoe UI", 8, "bold"),
+            highlightthickness=1, highlightbackground=theme.line,
+        )
+        if ImageTk is not None:
+            ico = ImageTk.PhotoImage(
+                render_vector_icon("expand" if collapsed else "collapse", 12, theme.muted), master=nav_panel
+            )
+            toggle_btn.image = ico
+            toggle_btn.configure(image=ico, text="", width=20, height=20)
+        toggle_btn.pack(side="right" if not collapsed else "top")
+
+        tk.Frame(nav_panel, bg=theme.line, height=1).pack(fill="x")
+
+        body = tk.Frame(nav_panel, bg=theme.panel, padx=8 if not collapsed else 6, pady=8)
+        body.pack(fill="both", expand=True)
+
+        self._nav_items = {}
+        self._nav_icon_cache = []
+        self._settings_tabs = {}
+        self._settings_tab_dividers = []
+
+        skill_cnt = sum(1 for s in self.settings.get("skills", {}).get("slots", ()) if s.get("enabled", True))
+        buff_cnt = int(self.settings.get("buffs", {}).get("slot_count", 0))
+        debuff_cnt = int(self.settings.get("debuffs", {}).get("slot_count", 0))
+
+        hud_specs = (
+            ("Bars", "bars", "#e05c6a", None),
+            ("Skills", "skills", "#e3a857", str(skill_cnt) if skill_cnt else None),
+            ("Buffs", "buffs", "#5ec98f", str(buff_cnt) if buff_cnt else None),
+            ("Debuffs", "debuffs", "#eb756a", str(debuff_cnt) if debuff_cnt else None),
+            ("Utility", "utility", "#68b5f5", None),
+            ("Sounds", "sounds", "#a985f5", None),
+        )
+        sys_specs = (
+            ("Settings", "settings", theme.accent, None),
+            ("Keybinds", "keybinds", theme.muted, None),
+            ("Detection", "detection", theme.muted, None),
+        )
+
+        def add_group(group_label, specs, is_hud):
+            if not collapsed:
+                tk.Label(
+                    body, text=group_label, bg=theme.panel, fg=theme.muted,
+                    font=("Segoe UI", 7, "bold"), anchor="w",
+                ).pack(fill="x", padx=6, pady=(6 if not is_hud else 2, 4))
+            else:
+                if not is_hud:
+                    tk.Frame(body, bg=theme.line, height=1).pack(fill="x", pady=6)
+
+            for idx, (title, icon_key, accent_hex, count_text) in enumerate(specs):
+                if is_hud and idx > 0:
+                    div = tk.Frame(body, bg=theme.panel_border, height=0)
+                    self._settings_tab_dividers.append(div)
+                row = tk.Frame(body, bg=theme.panel, cursor="hand2", highlightthickness=1, highlightbackground=theme.panel)
+                row.pack(fill="x", pady=2)
+                stripe = tk.Frame(row, bg=theme.panel, width=3)
+                stripe.pack(side="left", fill="y")
+
+                btn_kwargs = {
+                    "text": "" if collapsed else title,
+                    "font": ("Segoe UI", 9, "bold"),
+                    "bg": theme.panel,
+                    "fg": theme.muted,
+                    "activebackground": theme.panel_3,
+                    "activeforeground": theme.text,
+                    "relief": "flat",
+                    "bd": 0,
+                    "cursor": "hand2",
+                    "anchor": "center" if collapsed else "w",
+                    "padx": 4 if collapsed else 6,
+                    "pady": 5,
+                    "highlightthickness": 0,
+                }
+                if title in ("Keybinds", "Detection"):
+                    cmd = lambda target=title: self._jump_to_settings_section(target)
+                else:
+                    cmd = lambda page=title: self._select_settings_tab(page)
+                button = tk.Button(row, command=cmd, **btn_kwargs)
+
+                icons_pair = None
+                if ImageTk is not None:
+                    pad_r = 0 if collapsed else 7
+                    img_off = render_nav_badge_icon(icon_key, 22, accent_hex, theme.panel, active=False, pad_right=pad_r)
+                    img_on = render_nav_badge_icon(icon_key, 22, accent_hex, theme.panel_3, active=True, pad_right=pad_r)
+                    ph_off = ImageTk.PhotoImage(img_off, master=nav_panel)
+                    ph_on = ImageTk.PhotoImage(img_on, master=nav_panel)
+                    self._nav_icon_cache.extend((ph_off, ph_on))
+                    icons_pair = (ph_off, ph_on)
+                    button.configure(image=ph_off, compound="left" if not collapsed else "none")
+                    if not collapsed:
+                        button.configure(text=title)
+                button.pack(side="left", fill="x", expand=True)
+
+                cnt_lbl = None
+                if count_text and not collapsed:
+                    cnt_lbl = tk.Label(row, text=count_text, bg=theme.panel, fg=theme.muted,
+                                       font=("Segoe UI", 8, "bold"), padx=6)
+                    cnt_lbl.pack(side="right")
+                    cnt_lbl.bind("<Button-1>", lambda _e, fn=cmd: fn())
+
+                if title == "Settings":
+                    self.setup_btn = button
+                    self.settings_btn = button
+                self._nav_items[title] = (row, stripe, button, cnt_lbl, icons_pair)
+                if is_hud:
+                    self._settings_tabs[title] = (button, stripe)
+
+        add_group("HUD MODULES", hud_specs, True)
+        add_group("SYSTEM", sys_specs, False)
+
+        # Bottom hardware status card
+        if not collapsed:
+            hw = tk.Frame(
+                nav_panel, bg=theme.panel_2, padx=10, pady=8,
+                highlightthickness=1, highlightbackground=theme.line,
+            )
+            hw.pack(side="bottom", fill="x", padx=8, pady=(4, 8))
+            top_hw = tk.Frame(hw, bg=theme.panel_2)
+            top_hw.pack(fill="x")
+            self._hw_title_lbl = tk.Label(top_hw, text="Ready", bg=theme.panel_2, fg=theme.text,
+                                          font=("Segoe UI", 8, "bold"), anchor="w")
+            self._hw_title_lbl.pack(side="left")
+            tk.Label(top_hw, text="●", bg=theme.panel_2, fg=theme.green, font=("Segoe UI", 7)).pack(side="right")
+            self._hw_sub_lbl = tk.Label(hw, text="Monitor 1", bg=theme.panel_2, fg=theme.muted,
+                                        font=("Segoe UI", 7), anchor="w")
+            self._hw_sub_lbl.pack(fill="x", pady=(2, 0))
+            self._sync_hardware_badge()
+
+    def _jump_to_settings_section(self, section: str):
+        self._active_nav_key = section
+        if getattr(self, "_settings_page", None) != "Settings":
+            self._select_settings_tab("Settings")
+        self._sync_nav_selection()
+        target = getattr(self, "_settings_section_anchors", {}).get(section)
+        if target is not None and target.winfo_exists() and self.scroll_canvas.winfo_exists():
+            self.scroll_inner.update_idletasks()
+            total_h = max(1, self.scroll_inner.winfo_height())
+            frac = max(0.0, min(1.0, target.winfo_y() / total_h))
+            self._scroll_settings_to(frac)
+
+    def _sync_nav_selection(self):
+        theme = self._app_theme()
+        selected = getattr(self, "_active_nav_key", None) or getattr(self, "_settings_page", "Settings")
+        active_fg = theme.text if theme.name == "Modern" else theme.accent_hi
+        for title, (row, stripe, button, cnt_lbl, icons_pair) in getattr(self, "_nav_items", {}).items():
+            if not row.winfo_exists():
+                continue
+            active = title == selected
+            bg = theme.panel_3 if active else theme.panel
+            border = theme.panel_border if active else theme.panel
+            row.configure(bg=bg, highlightbackground=border)
+            stripe.configure(bg=theme.accent if active else bg)
+            button.configure(bg=bg, fg=active_fg if active else theme.muted)
+            if icons_pair is not None:
+                button.configure(image=icons_pair[1 if active else 0])
+            if cnt_lbl is not None and cnt_lbl.winfo_exists():
+                cnt_lbl.configure(bg=bg, fg=theme.accent_hi if active else theme.muted)
 
     def _build_settings_tabs(self, parent):
         theme = self._app_theme()
-        tabs = tk.Frame(parent, bg=theme.panel_2)
-        tabs.pack(fill="x")
-        self._settings_tabs = {}
-        self._settings_tab_dividers = []
         pages = (("Bars", self._build_bar_settings), ("Skills", self._build_skill_settings),
-                 ("Buffs", lambda parent: self._build_effect_settings(parent, "buffs")),
-                 ("Debuffs", lambda parent: self._build_effect_settings(parent, "debuffs")),
+                 ("Buffs", lambda p: self._build_effect_settings(p, "buffs")),
+                 ("Debuffs", lambda p: self._build_effect_settings(p, "debuffs")),
                  ("Utility", self._build_utility_settings), ("Sounds", self._build_sound_settings))
-        for index, (title, _) in enumerate(pages):
-            if index > 0:
-                sep_col = tk.Frame(tabs, bg=theme.panel_2, width=1)
-                sep_col.pack(side="left", fill="y")
-                sep_col.pack_propagate(False)
-                tk.Frame(sep_col, bg=theme.line, height=2).pack(side="bottom", fill="x")
-                divider = tk.Frame(sep_col, bg=theme.panel_border, width=1)
-                divider.pack(side="top", fill="y", expand=True, pady=(7, 7))
-                self._settings_tab_dividers.append(divider)
-            holder = tk.Frame(tabs, bg=theme.panel_2)
-            holder.pack(side="left", fill="x", expand=True)
-            button = tk.Button(holder, text=title, font=("Segoe UI", 9, "bold"),
-                               bg=theme.panel_2, fg=theme.muted, cursor="hand2", relief="flat", bd=0,
-                               activeforeground=theme.text, activebackground=theme.panel_3, pady=10,
-                               highlightthickness=1, highlightbackground=theme.panel_2, highlightcolor=theme.accent,
-                               command=lambda page=title: self._select_settings_tab(page))
-            button.pack(fill="x")
-            rule = tk.Frame(holder, bg=theme.line, height=2)
-            rule.pack(fill="x")
-            self._settings_tabs[title] = button, rule
-            for key, offset in (("Left", -1), ("Right", 1)):
-                target = pages[(index + offset) % len(pages)][0]
-                button.bind(f"<{key}>", lambda _e, page=target: focus_tab(page))
 
-        def focus_tab(page):
-            self._settings_tabs[page][0].focus_set()
-            self._select_settings_tab(page)
-            return "break"
+        self._page_subtitles = {
+            "Settings": "General & layout",
+            "Bars": "Resource bars & globes",
+            "Skills": "Cooldowns & charges",
+            "Buffs": "Tracked player buffs",
+            "Debuffs": "Ailments & warnings",
+            "Utility": "Charms, flasks & boss",
+            "Sounds": "Audio alert triggers",
+        }
+        self._rebuild_nav_rail()
+
+        head = tk.Frame(parent, bg=theme.panel, padx=14, pady=10)
+        head.pack(fill="x")
+        self._inspector_title = tk.Label(
+            head, text="Settings", bg=theme.panel, fg=theme.text,
+            font=(theme.title_font, 15, "bold"), anchor="w",
+        )
+        self._inspector_title.pack(side="left")
+        self._inspector_subtitle = tk.Label(
+            head, text="General & layout", bg=theme.panel, fg=theme.muted,
+            font=("Segoe UI", 8), anchor="e",
+        )
+        self._inspector_subtitle.pack(side="right", pady=(3, 0))
+        tk.Frame(parent, bg=theme.line, height=1).pack(fill="x")
 
         scroll_wrap = tk.Frame(parent, bg=theme.panel)
         scroll_wrap.pack(fill="both", expand=True)
@@ -1048,11 +1284,12 @@ class SettingsControls:
     def _select_settings_tab(self, selected):
         if selected == "Setup":
             selected = "Settings"
+        self._active_nav_key = selected
         if getattr(self, "_settings_page", None) == selected:
+            self._sync_nav_selection()
             return
         if selected != "Settings":
             self._cancel_hotkey_capture()
-        theme = self._app_theme()
         self._settings_page = selected
         if selected == "Settings":
             self._refresh_hotkey_rows()
@@ -1060,16 +1297,14 @@ class SettingsControls:
             self._refresh_sound_settings()
         elif selected.lower() in self._configured_effect_lists:
             self._refresh_configured_effects(selected.lower())
-        self.setup_btn.configure(highlightbackground=theme.accent if selected == "Settings" else theme.btn_border)
-        active_fg = theme.text if theme.name == "Modern" else theme.accent_hi
-        for title, (button, rule) in self._settings_tabs.items():
-            active = selected == title
-            button.config(bg=theme.panel if active else theme.panel_2,
-                          fg=active_fg if active else theme.muted)
-            rule.config(bg=theme.accent if active else theme.line)
+        if hasattr(self, "_inspector_title") and self._inspector_title.winfo_exists():
+            self._inspector_title.configure(text=selected)
+        if hasattr(self, "_inspector_subtitle") and self._inspector_subtitle.winfo_exists():
+            self._inspector_subtitle.configure(text=self._page_subtitles.get(selected, ""))
+        self._sync_nav_selection()
         for title, page in self._settings_pages.items():
             if selected == title:
-                page.pack(fill="both", padx=15, pady=(8, 14))
+                page.pack(fill="both", padx=12, pady=(10, 14))
             else:
                 page.pack_forget()
         self._scroll_settings_to()
@@ -1101,9 +1336,10 @@ class SettingsControls:
 
     def _field(self, parent, title):
         theme = self._app_theme()
-        row = tk.Frame(parent, bg=theme.panel)
+        bg = parent.cget("bg")
+        row = tk.Frame(parent, bg=bg)
         row.pack(fill="x", pady=4)
-        self._label(row, title, theme.text, 9).pack(side="left", padx=(0, 8))
+        self._label(row, title, theme.text, 9, bg=bg).pack(side="left", padx=(0, 8))
         return row
 
     def _choice(self, parent, title, variable, choices, callback, width=15, editable=False):
@@ -1119,6 +1355,7 @@ class SettingsControls:
         return next(iter(themes)) if len(themes) == 1 else MIXED_VALUE
 
     def _build_theme_settings(self, parent):
+        theme = self._app_theme()
         overlay_var = tk.StringVar(value=self._current_overlay_theme_label())
         app_var = tk.StringVar(value=app_theme_name(self.settings))
 
@@ -1126,7 +1363,7 @@ class SettingsControls:
             visible = overlay_theme(self.settings, "bars") == "Divinity"
             if visible:
                 if not wings.winfo_manager():
-                    wings.pack(fill="x", pady=2, after=overlay_row)
+                    wings.pack(fill="x", pady=(4, 2), after=overlay_row)
             else:
                 wings.pack_forget()
 
@@ -1153,15 +1390,18 @@ class SettingsControls:
             self._schedule_save()
 
         self.overlay_theme_combo = self._choice(
-            parent, "Overlay theme", overlay_var, OVERLAY_GRAPHICS, change_overlay_theme, width=16
+            parent, "Overlay theme", overlay_var, OVERLAY_GRAPHICS, change_overlay_theme, width=15
         )
         overlay_row = self.overlay_theme_combo.master
         wings = self._check(parent, "Show wing ornaments", "show_divinity_wings")
         self.divinity_wings_check = wings
         update_wing_control()
         self.app_theme_combo = self._choice(
-            parent, "App Theme", app_var, APP_THEMES, change_app_theme, width=16
+            parent, "App theme", app_var, APP_THEMES, change_app_theme, width=15
         )
+        ThemeSwatchStrip(
+            parent, app_var, theme, command=change_app_theme, bg=parent.cget("bg"), compact=True,
+        ).pack(fill="x", pady=(4, 0))
 
     def _apply_app_theme(self):
         self._cancel_hotkey_capture()
@@ -1687,19 +1927,63 @@ class SettingsControls:
 
     def _build_setup_settings(self, parent):
         theme = self._app_theme()
-        self._section_label(parent, "Themes")
-        self._build_theme_settings(parent)
-        self._section_label(parent, "Overlay position")
-        self._slider(parent, "Center gap", "gap", 0, 600, 5, " px")
-        self._spin(parent, "Horizontal center", "center_x", 0, 3840, 10)
-        self._spin(parent, "Vertical position", "frame_y", 0, 2160, 10)
-        self._check(parent, "Show overlay in hideouts & towns", "show_overlay_in_hideouts")
-        self._section_label(parent, "Dynamic Combat Fade")
-        self._check(parent, "Dim overlay out of combat", "combat_fade.enabled", nested=True)
-        self._slider(parent, "Out-of-combat alpha", "combat_fade.idle_alpha", *COMBAT_FADE_ALPHA_RANGE, 1, "%")
-        self._slider(parent, "Combat linger", "combat_fade.linger_seconds", *COMBAT_FADE_LINGER_RANGE, 0.5, " s")
-        self._section_label(parent, "App Behavior")
-        self._label(parent, "When minimizing", theme.muted, 8, True).pack(anchor="w", pady=(2, 2))
+        self._settings_section_anchors = {}
+
+        # 1. Appearance card
+        app_card, _ = make_surface_card(parent, theme, "Appearance", pady=(0, 8), inner_pady=8)
+        self._build_theme_settings(app_card)
+
+        # 2. Overlay position card (side-by-side X & Y)
+        pos_card, _ = make_surface_card(parent, theme, "Overlay position", pady=(0, 8), inner_pady=8)
+        self._slider(pos_card, "Center gap", "gap", 0, 600, 5, " px")
+        xy_row = tk.Frame(pos_card, bg=theme.panel_2)
+        xy_row.pack(fill="x", pady=(4, 6))
+        for idx, (axis_lbl, key, low, high, step) in enumerate((
+            ("X", "center_x", 0, 3840, 10),
+            ("Y", "frame_y", 0, 2160, 10),
+        )):
+            col = tk.Frame(xy_row, bg=theme.panel, padx=8, pady=4,
+                           highlightthickness=1, highlightbackground=theme.line)
+            col.grid(row=0, column=idx, sticky="ew", padx=(0, 6) if idx == 0 else 0)
+            xy_row.columnconfigure(idx, weight=1, uniform="pos_xy")
+            self._label(col, axis_lbl, theme.muted, 8, True, bg=theme.panel).pack(side="left", padx=(0, 6))
+            var = tk.StringVar(value=str(self.settings[key]))
+
+            def _xy_changed(*_, k=key, v=var, lo=low, hi=high):
+                try:
+                    number = int(v.get())
+                except ValueError:
+                    return
+                number = max(lo, min(hi, number))
+                if number != self.settings[k]:
+                    _move_layout_origin(self.settings, k, number)
+                    self._settings_changed()
+
+            var.trace_add("write", _xy_changed)
+            if key in POSITION_FIELDS:
+                self._layout_controls[key] = lambda value, v=var: v.set(str(value))
+            spin = tk.Spinbox(
+                col, from_=low, to=high, increment=step, textvariable=var, width=6,
+                **self._text_field_options(spin=True, bg=theme.panel, highlightthickness=0),
+            )
+            spin.pack(side="right")
+        self._check(pos_card, "Show in hideouts & towns", "show_overlay_in_hideouts")
+
+        # 3. Combat fade card (master toggle in card header)
+        fade_card, fade_head = make_surface_card(parent, theme, "Combat fade", pady=(0, 8), inner_pady=8)
+        fade_var = tk.BooleanVar(value=bool(self._get_nested("combat_fade.enabled")))
+
+        def _toggle_combat_fade():
+            self._set_nested("combat_fade.enabled", bool(fade_var.get()))
+            self._appearance_changed()
+
+        TogglePill(fade_head, fade_var, theme, command=_toggle_combat_fade, bg=theme.panel_2).pack(side="right")
+        self._slider(fade_card, "Out-of-combat opacity", "combat_fade.idle_alpha", *COMBAT_FADE_ALPHA_RANGE, 1, "%")
+        self._slider(fade_card, "Combat linger", "combat_fade.linger_seconds", *COMBAT_FADE_LINGER_RANGE, 0.5, " s")
+
+        # 4. App behavior card
+        beh_card, _ = make_surface_card(parent, theme, "App behavior", pady=(0, 8), inner_pady=8)
+        self._label(beh_card, "When minimizing", theme.muted, 8, True, bg=theme.panel_2).pack(anchor="w", pady=(0, 4))
         self._minimize_mode_var = tk.StringVar(
             value="tray" if (bool(self.settings.get("minimize_to_tray", False)) and tray_supported()) else "taskbar"
         )
@@ -1712,86 +1996,96 @@ class SettingsControls:
                 sync_tray()
             self._schedule_save()
 
-        self._themed_radiobutton(
-            parent, "Minimize to taskbar", self._minimize_mode_var, "taskbar", on_minimize_mode_changed,
-        ).pack(fill="x", pady=1)
-        self._themed_radiobutton(
-            parent,
-            "Minimize to tray" if tray_supported() else "Minimize to tray (Windows only)",
-            self._minimize_mode_var, "tray", on_minimize_mode_changed,
-            state=("normal" if tray_supported() else "disabled"),
-        ).pack(fill="x", pady=(1, 4))
+        SegmentedControl(
+            beh_card,
+            self._minimize_mode_var,
+            (("taskbar", "Taskbar"), ("tray", "System tray")),
+            theme,
+            command=on_minimize_mode_changed,
+            disabled_values=frozenset() if tray_supported() else frozenset({"tray"}),
+            compact=True,
+            bg=theme.panel,
+        ).pack(fill="x", pady=(0, 8))
 
-        self._check(parent, "Auto-save logs on exit (skip pop-up)", "auto_save_logs")
+        self._check(beh_card, "Auto-start with PoE2", "auto_start_on_poe2")
+        self._check(beh_card, "Auto-save logs on exit", "auto_save_logs")
         self._log_folder_label = self._label(
-            parent, self._effective_log_dir_display(), theme.muted, 8, wraplength=250, justify="left",
+            beh_card, self._effective_log_dir_display(), theme.muted, 8,
+            bg=theme.panel_2, wraplength=245, justify="left",
         )
-        self._log_folder_label.pack(anchor="w", pady=(0, 3))
-        self._button(parent, "Choose log folder", self._choose_log_folder, compact=True).pack(anchor="w", pady=(0, 6))
+        self._log_folder_label.pack(anchor="w", pady=(2, 6))
+        beh_btns = tk.Frame(beh_card, bg=theme.panel_2)
+        beh_btns.pack(fill="x")
+        self._button(beh_btns, "Log folder", self._choose_log_folder, compact=True).pack(side="left", padx=(0, 6))
+        self._button(beh_btns, "Setup wizard", lambda: self._choose_resource_layout(manual=True), compact=True).pack(side="left")
 
-        self._check(parent, "Auto-start tracking when PoE2 launches", "auto_start_on_poe2")
-        self._button(parent, "Run Setup Wizard", lambda: self._choose_resource_layout(manual=True),
-                     compact=True).pack(anchor="w", pady=(4, 2))
+        # 5. Keybinds card
+        kb_card, _ = make_surface_card(parent, theme, "Keybinds", pady=(0, 10))
+        self._settings_section_anchors["Keybinds"] = kb_card
+        self._build_keybinds_settings(kb_card)
 
-        self._section_label(parent, "Keybinds")
-        self._build_keybinds_settings(parent)
-        self._section_label(parent, "Detection")
-        row = self._field(parent, "Monitor")
-        self.monitor_combo = ttk.Combobox(row, state="readonly", width=16, style="Vaal.TCombobox")
+        # 6. Detection card
+        det_card, _ = make_surface_card(parent, theme, "Detection", pady=(0, 10))
+        self._settings_section_anchors["Detection"] = det_card
+        row = self._field(det_card, "Monitor")
+        self.monitor_combo = ttk.Combobox(row, state="readonly", width=15, style="Vaal.TCombobox")
         self.monitor_combo.pack(side="right")
         self.monitor_combo.bind("<<ComboboxSelected>>", self._monitor_changed)
-        sys_row = self._field(parent, "Detection System")
+        sys_row = self._field(det_card, "Detection system")
         self.detection_system_combo = ttk.Combobox(
-            sys_row, state="readonly", width=16,
+            sys_row, state="readonly", width=15,
             values=available_detection_systems(gpus=getattr(self, "gpu_options", None)),
             style="Vaal.TCombobox",
         )
         self.detection_system_combo.pack(side="right")
         self.detection_system_combo.bind("<<ComboboxSelected>>", self._detection_system_changed)
-        gpu_row = self._field(parent, "GPU")
-        self.gpu_combo = ttk.Combobox(gpu_row, state="readonly", width=22, style="Vaal.TCombobox")
+        gpu_row = self._field(det_card, "GPU")
+        self.gpu_combo = ttk.Combobox(gpu_row, state="readonly", width=18, style="Vaal.TCombobox")
         self.gpu_combo.pack(side="right")
         self.gpu_combo.bind("<<ComboboxSelected>>", self._gpu_changed)
         self.detection_system_hint = self._label(
-            parent, "", theme.accent, 8, wraplength=250, justify="left"
+            det_card, "", theme.accent, 8, bg=theme.panel_2, wraplength=245, justify="left"
         )
         self._sync_gpu_controls()
-        self._slider(parent, "Reading interval", "poll_delay", 0.01, 2.00, 0.01, " s")
-        self._button(parent, "Debug dump", self.debug_dump_zones, compact=True).pack(anchor="w", pady=(8, 0))
+        self._slider(det_card, "Reading interval", "poll_delay", 0.01, 2.00, 0.01, " s")
+        self._button(det_card, "Debug dump", self.debug_dump_zones, compact=True).pack(anchor="w", pady=(6, 0))
 
-        self._section_label(parent, "Performance & Session")
+        # 7. Performance & session card
+        perf_card, _ = make_surface_card(parent, theme, "Performance & session", pady=(0, 10))
         perf_cfg = self.settings.get("perf_monitor", {})
         self._perf_enabled_var = tk.BooleanVar(value=bool(perf_cfg.get("enabled", False)))
         self._perf_overlay_var = tk.BooleanVar(value=bool(perf_cfg.get("show_overlay", False)))
         self._perf_pos_var = tk.StringVar(value=perf_cfg.get("overlay_position", PERF_OVERLAY_POSITIONS[0]))
-        self._perf_enabled_chk = self._themed_checkbox(
-            parent, "Enable performance graph", self._perf_enabled_var, self._on_perf_settings_changed,
+        self._perf_enabled_chk = ToggleRow(
+            perf_card, "Enable telemetry strip", self._perf_enabled_var, theme,
+            command=self._on_perf_settings_changed, bg=theme.panel_2,
         )
-        self._perf_enabled_chk.pack(anchor="w", pady=2)
-        self._perf_overlay_chk = self._themed_checkbox(
-            parent, "Show on in-game overlay", self._perf_overlay_var,
-            lambda: self._on_perf_settings_changed(enable_if_overlay=True),
+        self._perf_enabled_chk.pack(fill="x", pady=3)
+        self._perf_overlay_chk = ToggleRow(
+            perf_card, "Show on in-game overlay", self._perf_overlay_var, theme,
+            command=lambda: self._on_perf_settings_changed(enable_if_overlay=True), bg=theme.panel_2,
         )
-        self._perf_overlay_chk.pack(anchor="w", pady=2)
-        pos_row = self._field(parent, "Overlay corner")
+        self._perf_overlay_chk.pack(fill="x", pady=3)
+        pos_row = self._field(perf_card, "Overlay corner")
         self.perf_pos_combo = ttk.Combobox(
             pos_row, state="readonly", width=14, values=PERF_OVERLAY_POSITIONS,
             textvariable=self._perf_pos_var, style="Vaal.TCombobox",
         )
         self.perf_pos_combo.pack(side="right")
         self.perf_pos_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_perf_settings_changed())
-        perf_actions = tk.Frame(parent, bg=theme.panel)
-        perf_actions.pack(fill="x", pady=(2, 4))
+        perf_actions = tk.Frame(perf_card, bg=theme.panel_2)
+        perf_actions.pack(fill="x", pady=(4, 2))
         self.save_session_btn = self._button(perf_actions, "Save session log", self.save_session_log, compact=True)
         self.save_session_btn.pack(side="left")
         self.reset_perf_btn = self._button(perf_actions, "Reset stats", self._reset_perf_session, compact=True)
         self.reset_perf_btn.pack(side="left", padx=(6, 0))
         self._perf_session_note = self._label(
-            parent, "", theme.muted, 8, wraplength=250, justify="left",
+            perf_card, "", theme.muted, 8, bg=theme.panel_2, wraplength=245, justify="left",
         )
-        self._perf_session_note.pack(anchor="w", pady=(2, 4))
+        self._perf_session_note.pack(anchor="w", pady=(2, 0))
 
-        self._section_label(parent, "Death Recap & Replay")
+        # 8. Death recap & replay card
+        dr_card, _ = make_surface_card(parent, theme, "Death recap & replay", pady=(0, 10))
         dr_cfg = self.settings.get("death_recap", {})
         self._dr_enabled_var = tk.BooleanVar(value=bool(dr_cfg.get("enabled", True)))
         self._dr_replay_var = tk.BooleanVar(value=bool(dr_cfg.get("record_replay", True)))
@@ -1804,11 +2098,11 @@ class SettingsControls:
 
         for label, var in (
             ("Enable Death Recap", self._dr_enabled_var),
-            ("Record visual replay (center screen)", self._dr_replay_var),
+            ("Record visual replay", self._dr_replay_var),
             ("Bookmark near-deaths", self._dr_near_var),
-            ("Show in-game notification", self._dr_toast_var),
+            ("In-game notification", self._dr_toast_var),
         ):
-            self._themed_checkbox(parent, label, var, self._on_death_recap_settings_changed).pack(anchor="w", pady=2)
+            ToggleRow(dr_card, label, var, theme, command=self._on_death_recap_settings_changed, bg=theme.panel_2).pack(fill="x", pady=3)
 
         for label, var, low, high, inc, suffix in (
             ("Replay length", self._dr_secs_var, 2.0, 10.0, 0.5, " s"),
@@ -1816,30 +2110,31 @@ class SettingsControls:
             ("Near-death drop", self._dr_drop_var, 10, 90, 5, "%"),
             ("Max saved recaps", self._dr_max_var, 5, 100, 5, ""),
         ):
-            row = self._field(parent, label)
+            row = self._field(dr_card, label)
             spin = tk.Spinbox(
                 row, from_=low, to=high, increment=inc, textvariable=var, width=6,
                 command=self._on_death_recap_settings_changed,
-                **self._text_field_options(spin=True),
+                **self._text_field_options(spin=True, bg=theme.panel),
             )
             spin.bind("<FocusOut>", lambda _e: self._on_death_recap_settings_changed())
             spin.bind("<Return>", lambda _e: self._on_death_recap_settings_changed())
             if suffix:
-                self._label(row, suffix, theme.muted, 8).pack(side="right", padx=(4, 0))
+                self._label(row, suffix, theme.muted, 8, bg=theme.panel_2).pack(side="right", padx=(4, 0))
             spin.pack(side="right")
 
-        dr_actions = tk.Frame(parent, bg=theme.panel)
-        dr_actions.pack(fill="x", pady=(4, 2))
+        dr_actions = tk.Frame(dr_card, bg=theme.panel_2)
+        dr_actions.pack(fill="x", pady=(6, 2))
         self._button(dr_actions, "Open Death Recap", self._open_death_recap, compact=True).pack(side="left")
         self._death_recap_note = self._label(
-            parent, "", theme.muted, 8, wraplength=250, justify="left",
+            dr_card, "", theme.muted, 8, bg=theme.panel_2, wraplength=245, justify="left",
         )
-        self._death_recap_note.pack(anchor="w", pady=(2, 4))
+        self._death_recap_note.pack(anchor="w", pady=(2, 0))
 
-        self._section_label(parent, "Updates")
-        upd_row = tk.Frame(parent, bg=theme.panel)
-        upd_row.pack(fill="x", pady=(2, 4))
-        self._label(upd_row, f"Version v{APP_VERSION}", theme.text, 9, True).pack(side="left")
+        # 9. Updates card
+        upd_card, _ = make_surface_card(parent, theme, "Updates", pady=(0, 6))
+        upd_row = tk.Frame(upd_card, bg=theme.panel_2)
+        upd_row.pack(fill="x", pady=(0, 2))
+        self._label(upd_row, f"Version v{APP_VERSION}", theme.text, 9, True, bg=theme.panel_2).pack(side="left")
         self.check_updates_btn = self._button(
             upd_row,
             "Check for updates",
@@ -1848,7 +2143,7 @@ class SettingsControls:
         )
         self.check_updates_btn.pack(side="right")
         self._update_status_label = self._label(
-            parent, "", theme.muted, 8, wraplength=250, justify="left",
+            upd_card, "", theme.muted, 8, bg=theme.panel_2, wraplength=245, justify="left",
         )
         avail = getattr(self, "_available_update", None)
         if avail is not None:
@@ -1934,28 +2229,28 @@ class SettingsControls:
 
         self._finish_inline_hotkey_capture = finish
 
+        card_bg = parent.cget("bg")
         for action, description in HOTKEY_LABELS.items():
-            row = self._panel(parent)
-            row.pack(fill="x", pady=(0, 4))
-            inner = tk.Frame(row, bg=theme.panel, padx=8, pady=5)
-            inner.pack(fill="x")
-            self._label(inner, description, theme.text, 9, True, wraplength=235, justify="left").pack(anchor="w")
-            line = tk.Frame(inner, bg=theme.panel)
-            line.pack(fill="x", pady=(3, 0))
-            label = self._label(line, "", theme.accent_hi, 9)
+            row = tk.Frame(parent, bg=theme.panel, padx=8, pady=6,
+                           highlightthickness=1, highlightbackground=theme.line)
+            row.pack(fill="x", pady=(0, 5))
+            self._label(row, description, theme.text, 9, True, bg=theme.panel, wraplength=220, justify="left").pack(anchor="w")
+            line = tk.Frame(row, bg=theme.panel)
+            line.pack(fill="x", pady=(4, 0))
+            label = make_keycap(line, "", theme, bg=theme.panel_2)
             label.pack(side="left")
             button = self._button(line, "Rebind", lambda name=action: begin(name), compact=True)
-            button.configure(width=10)
+            button.configure(width=9)
             button.pack(side="right")
             button.bind("<KeyPress>", lambda event, name=action: capture(event, name))
             button.bind("<FocusOut>", lambda _event, name=action: self.root.after_idle(cancel_if_focus_moved, name))
             self._hotkey_rows[action] = (label, button)
 
-        self._hotkey_notice = self._label(parent, "", theme.red, 8, wraplength=250, justify="left")
+        self._hotkey_notice = self._label(parent, "", theme.red, 8, bg=card_bg, wraplength=240, justify="left")
         self._hotkey_notice.pack(anchor="w", pady=(2, 4))
         self._hotkey_cancel_btn = self._button(parent, "Cancel rebind", finish, compact=True)
         self._hotkey_cancel_btn.configure(state="disabled")
-        self._hotkey_cancel_btn.pack(anchor="w", pady=(0, 4))
+        self._hotkey_cancel_btn.pack(anchor="w", pady=(0, 2))
         self._refresh_hotkey_rows()
 
     def _cancel_hotkey_capture(self):
@@ -1982,6 +2277,10 @@ class SettingsControls:
                 fg=theme.accent_hi if available else theme.muted,
             )
             button.configure(text="Press keys" if action == active else "Rebind")
+            if action == "overlay":
+                kbd = getattr(self, "_footer_toggle_kbd", None)
+                if kbd is not None and kbd.winfo_exists():
+                    kbd.configure(text=chord)
 
     def _build_utility_settings(self, parent):
         self._build_layout_specific_switch(parent, "utility")
@@ -4321,29 +4620,32 @@ class SettingsControls:
                 or key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS)
                 or group in EFFECT_SLOT_KEYS and field == "show_cd_text"):
             self._layout_controls[key] = variable.set
-        check = self._themed_checkbox(parent, label, variable, lambda: set_(variable.get()))
         if inline:
+            check = self._themed_checkbox(parent, label, variable, lambda: set_(variable.get()))
             check.pack(side="right", padx=(0, 4))
         else:
-            check.pack(fill="x", pady=2)
+            check = ToggleRow(parent, label, variable, self._app_theme(), command=lambda: set_(variable.get()), bg=parent.cget("bg"))
+            check.pack(fill="x", pady=3)
         return check
 
     def _themed_checkbox(self, parent, label, variable, command):
         theme = self._app_theme()
+        bg = parent.cget("bg")
         return tk.Checkbutton(
             parent, text=label, variable=variable, command=command,
-            bg=theme.panel, fg=theme.text, disabledforeground=theme.muted,
-            selectcolor=theme.panel_2, activebackground=theme.panel,
+            bg=bg, fg=theme.text, disabledforeground=theme.muted,
+            selectcolor=theme.panel_2, activebackground=bg,
             activeforeground=theme.accent_hi, font=("Segoe UI", 9), bd=0,
             highlightthickness=0, cursor="hand2", anchor="w",
         )
 
     def _themed_radiobutton(self, parent, label, variable, value, command, *, state="normal"):
         theme = self._app_theme()
+        bg = parent.cget("bg")
         return tk.Radiobutton(
             parent, text=label, variable=variable, value=value, command=command,
-            state=state, bg=theme.panel, fg=theme.text, disabledforeground=theme.muted,
-            selectcolor=theme.panel_2, activebackground=theme.panel,
+            state=state, bg=bg, fg=theme.text, disabledforeground=theme.muted,
+            selectcolor=theme.panel_2, activebackground=bg,
             activeforeground=theme.accent_hi, font=("Segoe UI", 9), bd=0,
             highlightthickness=0, cursor="hand2", anchor="w",
         )
@@ -4386,12 +4688,18 @@ class SettingsControls:
             else:
                 self._settings_changed()
 
-        row = tk.Frame(parent, bg=theme.panel)
-        row.pack(fill="x", pady=3)
-        top = tk.Frame(row, bg=theme.panel)
+        row_bg = parent.cget("bg")
+        row = tk.Frame(parent, bg=row_bg)
+        row.pack(fill="x", pady=4)
+        top = tk.Frame(row, bg=row_bg)
         top.pack(fill="x")
-        self._label(top, label, theme.text, 9).pack(side="left")
-        value_label = self._label(top, "", theme.accent_hi, 9, True)
+        self._label(top, label, theme.text, 9, bg=row_bg).pack(side="left")
+        chip_bg = theme.panel if row_bg == theme.panel_2 else theme.panel_2
+        value_label = tk.Label(
+            top, text="", bg=chip_bg, fg=theme.accent_hi,
+            font=("Segoe UI", 8, "bold"), padx=6, pady=1,
+            highlightthickness=1, highlightbackground=theme.line,
+        )
         value_label.pack(side="right")
 
         def display(value):
@@ -4422,18 +4730,20 @@ class SettingsControls:
                 variable.set(value)
                 value_label.configure(text=display(value))
             self._layout_controls[key] = sync
+        scale_style = "VaalCard.Horizontal.TScale" if row_bg == theme.panel_2 else "Vaal.Horizontal.TScale"
         scale = ttk.Scale(row, from_=low, to=high, orient="horizontal", variable=variable,
-                          command=changed, style="Vaal.Horizontal.TScale", length=245)
+                          command=changed, style=scale_style, length=235)
         if key == "gap":
             scale.bind("<ButtonPress-1>", begin_gap_drag)
             scale.bind("<ButtonRelease-1>", end_gap_drag)
-        scale.pack(fill="x", pady=(3, 2))
+        scale.pack(fill="x", pady=(4, 2))
 
     def _spin(self, parent, label, key, low, high, step):
         theme = self._app_theme()
-        row = tk.Frame(parent, bg=theme.panel)
+        bg = parent.cget("bg")
+        row = tk.Frame(parent, bg=bg)
         row.pack(fill="x", pady=3)
-        self._label(row, label, theme.text, 9).pack(side="left")
+        self._label(row, label, theme.text, 9, bg=bg).pack(side="left")
         variable = tk.StringVar(value=str(self.settings[key]))
         def changed(*_):
             try: number = int(variable.get())
@@ -4599,7 +4909,13 @@ class SettingsControls:
                         "running": (theme.green, "Tracking"), "warning": (theme.accent, "Partial detection"),
                         "error": (theme.red, "Detection error")}.get(self.status, (theme.muted, self.status.upper()))
         self.status_dot.delete("all")
-        self.status_dot.create_oval(1, 1, 9, 9, fill=color, outline="")
+        if ImageTk is not None:
+            dot_img = render_status_dot(10, color, theme.panel)
+            dot_ph = ImageTk.PhotoImage(dot_img, master=self.status_dot)
+            self.status_dot._dot_photo = dot_ph
+            self.status_dot.create_image(0, 0, image=dot_ph, anchor="nw")
+        else:
+            self.status_dot.create_oval(1, 1, 9, 9, fill=color, outline="")
         self.status_text.config(text=label, fg=color)
         layout_actions = getattr(self, "_layout_header_actions", None)
         if layout_actions is not None:

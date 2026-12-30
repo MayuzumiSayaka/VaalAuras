@@ -49,6 +49,7 @@ from va_overlay import (
 from va_perf_monitor import PerfGraphWidget
 from va_preview_layer import PreviewOpacityLayer
 from va_theme import get_app_theme, render_modern_canvas_backdrop, text_field_options
+from va_ui_kit import SegmentedControl, mix_hex, render_vector_icon
 
 
 def _preview_axis_pixels(rects, scale, axis):
@@ -101,41 +102,79 @@ class LayoutPreview:
     def _build_preview(self, parent):
         theme = self._preview_theme()
         toolbar = tk.Frame(parent, bg=theme.panel)
-        toolbar.pack(fill="x", padx=15, pady=12)
-        actions = tk.Frame(toolbar, bg=theme.panel)
-        actions.pack(fill="x")
-        tk.Label(actions, text="Edit Mode", bg=theme.panel, fg=theme.text,
-                 font=(theme.title_font, 17, "bold")).pack(side="left", pady=(0, 4) if theme.name == "Modern" else 0)
-        self._button(actions, "Reset placements", self._reset_bar_layout, compact=True).pack(side="right")
-        layouts = self._button(actions, "Layouts", self._open_preview_layouts, compact=True)
+        toolbar.pack(fill="x", padx=14, pady=(10, 8))
+
+        left_head = tk.Frame(toolbar, bg=theme.panel)
+        left_head.pack(side="left")
+        tk.Label(
+            left_head, text="Edit mode", bg=theme.panel, fg=theme.text,
+            font=(theme.title_font, 15, "bold"),
+        ).pack(side="left")
+        res_pill = tk.Label(
+            left_head,
+            text=f"{REFERENCE_SIZE[0]} × {REFERENCE_SIZE[1]}",
+            bg=theme.panel_2, fg=theme.muted, font=("Segoe UI", 8, "bold"),
+            padx=7, pady=2, highlightthickness=1, highlightbackground=theme.line,
+        )
+        res_pill.pack(side="left", padx=(8, 0), pady=(2, 0))
+
+        right_head = tk.Frame(toolbar, bg=theme.panel)
+        right_head.pack(side="right")
+
+        reset_btn = self._button(right_head, "Reset", self._reset_bar_layout, compact=True)
+        if ImageTk is not None:
+            reset_ico = ImageTk.PhotoImage(render_vector_icon("reset", 13, theme.text), master=parent)
+            reset_btn.image = reset_ico
+            reset_btn.configure(image=reset_ico, compound="left", padx=8)
+        reset_btn.pack(side="right")
+
+        layouts = self._button(right_head, "Layouts  ▾", self._open_preview_layouts, compact=True)
         layouts.pack(side="right", padx=(0, 6))
         self._preview_layout_button = layouts
+
+        snap_var = tk.BooleanVar(value=bool(self.settings.get("preview_snap", True)))
+        self._preview_snap_var = snap_var
+        snap_btn = tk.Button(
+            right_head, text="Snap", relief="flat", bd=0, padx=8, pady=4,
+            font=("Segoe UI", 8, "bold"), cursor="hand2", highlightthickness=1,
+        )
+        if ImageTk is not None:
+            snap_ico_on = ImageTk.PhotoImage(render_vector_icon("snap", 13, theme.accent_hi), master=parent)
+            snap_ico_off = ImageTk.PhotoImage(render_vector_icon("snap", 13, theme.muted), master=parent)
+            snap_btn._icons = (snap_ico_off, snap_ico_on)
+
+        def sync_snap_btn():
+            active = bool(snap_var.get())
+            bg = mix_hex(theme.panel_2, theme.accent, 0.18) if active else theme.panel_2
+            fg = theme.accent_hi if active else theme.muted
+            rim = theme.accent if active else theme.line
+            snap_btn.configure(bg=bg, fg=fg, activebackground=theme.panel_3, activeforeground=theme.text,
+                               highlightbackground=rim)
+            if hasattr(snap_btn, "_icons"):
+                snap_btn.configure(image=snap_btn._icons[1 if active else 0], compound="left")
+
+        def toggle_snap():
+            val = not bool(snap_var.get())
+            snap_var.set(val)
+            self.settings["preview_snap"] = val
+            sync_snap_btn()
+            self._schedule_save()
+
+        snap_btn.configure(command=toggle_snap)
+        sync_snap_btn()
+        snap_btn.pack(side="right", padx=(0, 6))
+
         self.preview_mode = tk.StringVar(value="Sample")
-        mode = ttk.Combobox(actions, state="readonly", values=("Sample", "Live"), width=7,
-                            textvariable=self.preview_mode, style="Vaal.TCombobox")
-        mode.pack(side="right", padx=8)
-        snap = self._check(toolbar, "Snap", "preview_snap")
-        snap.pack_configure(side="right", fill="none")
-        status_row, position_controls = self._build_preview_position(toolbar)
-
-        def fit_toolbar(event):
-            button_width = sum(widget.winfo_reqwidth() for widget in actions.winfo_children())
-            # Layouts has a 6 px gap and the mode selector has 8 px on each side.
-            action_width = button_width + 22 + snap.winfo_reqwidth()
-            snap_row = actions if event.width >= action_width else status_row
-            if snap.pack_info()["in"] != snap_row:
-                snap.pack_forget()
-                snap.pack(in_=snap_row, side="right")
-            controls_width = position_controls.winfo_reqwidth() + 16
-            controls_row = actions if event.width >= action_width + controls_width else toolbar
-            if position_controls.pack_info()["in"] != controls_row:
-                position_controls.pack_forget()
-                if controls_row == actions:
-                    position_controls.pack(in_=actions, side="right", padx=8)
-                else:
-                    position_controls.pack(before=status_row, anchor="w", pady=(4, 0))
-
-        toolbar.bind("<Configure>", fit_toolbar)
+        self._preview_mode_seg = SegmentedControl(
+            right_head,
+            self.preview_mode,
+            (("Sample", "Sample"), ("Live", "Live")),
+            theme,
+            command=self._refresh_preview,
+            compact=True,
+            equal_width=False,
+        )
+        self._preview_mode_seg.pack(side="right", padx=(0, 6))
 
         self.preview = tk.Canvas(parent, bg=theme.ink, bd=0, width=120, height=120, takefocus=True,
                                  highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.line)
@@ -152,74 +191,138 @@ class LayoutPreview:
         for key, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.preview.bind(f"<{key}>", lambda _event, dx=dx, dy=dy: self._nudge_bars(dx, dy))
 
+        # Sleek contextual bottom selection bar (no Apply button, no "Live apply" filler).
+        self._position_bar = self._build_preview_position(parent)
+
+        # Compact 46px inline Telemetry Strip (replaces tall bottom perf dock).
         perf_cfg = self.settings.get("perf_monitor", {})
         perf_unit = "pct" if perf_cfg.get("unit") == "pct" else "ms"
         self._perf_dock = tk.Frame(
-            parent, bg=theme.panel_2, highlightbackground=theme.line, highlightthickness=1, padx=8, pady=6,
+            parent, bg=theme.panel_2, highlightbackground=theme.line, highlightthickness=1, padx=10, pady=6,
         )
-        self._perf_graph = PerfGraphWidget(
-            self._perf_dock, width=264, height=136, bg="#0b0a0e", border=theme.line, show_border=True,
-            unit_mode=perf_unit,
-        )
-        self._perf_graph.pack(side="left")
-        perf_side = tk.Frame(self._perf_dock, bg=theme.panel_2)
-        perf_side.pack(side="left", fill="both", expand=True, padx=(10, 2))
-        self._label(perf_side, "Performance", theme.accent_hi, 9, True, bg=theme.panel_2).pack(anchor="w")
-        self._perf_engine_label = self._label(perf_side, "Engine: Idle", theme.text, 8, True, bg=theme.panel_2)
-        self._perf_engine_label.pack(anchor="w", pady=(2, 0))
-        self._perf_mode_label = self._label(
-            perf_side,
-            "System load (%)" if perf_unit == "pct" else "Frame equivalent (ms)",
-            theme.muted, 8, bg=theme.panel_2,
-        )
-        self._perf_mode_label.pack(anchor="w", pady=(1, 6))
-        perf_btns = tk.Frame(perf_side, bg=theme.panel_2)
-        perf_btns.pack(anchor="w", fill="x")
-        self._button(perf_btns, "Save session", self.save_session_log, compact=True).pack(side="left")
-        self._button(perf_btns, "Reset", self._reset_perf_session, compact=True).pack(side="left", padx=(6, 0))
-        self._perf_pct_var = tk.BooleanVar(value=(perf_unit == "pct"))
-        self._perf_pct_chk = tk.Checkbutton(
-            perf_side, text="Show in %", variable=self._perf_pct_var,
-            command=self._on_perf_settings_changed,
-            bg=theme.panel_2, fg=theme.text, disabledforeground=theme.muted,
-            selectcolor=theme.panel, activebackground=theme.panel_2,
-            activeforeground=theme.accent_hi, font=("Segoe UI", 8), bd=0,
-            highlightthickness=0, cursor="hand2", anchor="w",
-        )
-        self._perf_pct_chk.pack(anchor="w", pady=(6, 0))
+        self._perf_metric_labels = {}
 
-        self.preview.pack(fill="both", expand=True, padx=15, pady=(0, 13))
+        def _on_strip_metrics(cpu_s, gpu_tag, gpu_s, ram_s, vram_s, fps_tag):
+            labels = self._perf_metric_labels
+            if not labels:
+                return
+            try:
+                if "cpu" in labels and labels["cpu"].winfo_exists():
+                    labels["cpu"].configure(text=cpu_s)
+                if "gpu_tag" in labels and labels["gpu_tag"].winfo_exists():
+                    labels["gpu_tag"].configure(text=gpu_tag)
+                if "gpu" in labels and labels["gpu"].winfo_exists():
+                    labels["gpu"].configure(text=gpu_s)
+                if "ram" in labels and labels["ram"].winfo_exists():
+                    labels["ram"].configure(text=ram_s)
+                if "vram" in labels and labels["vram"].winfo_exists():
+                    labels["vram"].configure(text=vram_s)
+            except tk.TclError:
+                pass
+
+        self._perf_graph = PerfGraphWidget(
+            self._perf_dock, width=104, height=30, bg=theme.ink, border=theme.line, show_border=True,
+            unit_mode=perf_unit, compact=True, on_metrics=_on_strip_metrics,
+        )
+        self._perf_graph.pack(side="left", padx=(0, 10))
+
+        eng_col = tk.Frame(self._perf_dock, bg=theme.panel_2)
+        eng_col.pack(side="left", padx=(0, 12))
+        self._perf_engine_label = self._label(eng_col, "Engine Idle", theme.text, 8, True, bg=theme.panel_2)
+        self._perf_engine_label.pack(anchor="w")
+        self._perf_mode_label = self._label(
+            eng_col,
+            "System load (%)" if perf_unit == "pct" else "Frame eq. (ms)",
+            theme.muted, 7, bg=theme.panel_2,
+        )
+        self._perf_mode_label.pack(anchor="w")
+
+        metrics_row = tk.Frame(self._perf_dock, bg=theme.panel_2)
+        metrics_row.pack(side="left", fill="x", expand=True)
+        init_zero = "0.0%" if perf_unit == "pct" else "0.00 ms"
+        for key, dot_col, tag, default_val in (
+            ("cpu", "#e54d4d", "CPU", init_zero),
+            ("gpu", "#4f86ff", "GPU", init_zero),
+            ("ram", "#1fb59c", "RAM", "0 MB"),
+            ("vram", "#e08a2e", "VRAM", "0 MB"),
+        ):
+            cell = tk.Frame(metrics_row, bg=theme.panel_2)
+            cell.pack(side="left", padx=(0, 10))
+            top_l = tk.Frame(cell, bg=theme.panel_2)
+            top_l.pack(anchor="w")
+            tk.Label(top_l, text="●", bg=theme.panel_2, fg=dot_col, font=("Segoe UI", 6)).pack(side="left", padx=(0, 2))
+            tag_lbl = tk.Label(top_l, text=tag, bg=theme.panel_2, fg=theme.muted, font=("Segoe UI", 7, "bold"))
+            tag_lbl.pack(side="left")
+            val_lbl = tk.Label(cell, text=default_val, bg=theme.panel_2, fg=theme.text, font=("Segoe UI", 8, "bold"))
+            val_lbl.pack(anchor="w")
+            self._perf_metric_labels[key] = val_lbl
+            if key == "gpu":
+                self._perf_metric_labels["gpu_tag"] = tag_lbl
+
+        perf_right = tk.Frame(self._perf_dock, bg=theme.panel_2)
+        perf_right.pack(side="right")
+
+        self._perf_pct_var = tk.BooleanVar(value=(perf_unit == "pct"))
+        self._perf_unit_var = tk.StringVar(value=perf_unit)
+
+        def _on_unit_seg_change():
+            want_pct = self._perf_unit_var.get() == "pct"
+            if bool(self._perf_pct_var.get()) != want_pct:
+                self._perf_pct_var.set(want_pct)
+            self._on_perf_settings_changed()
+
+        self._perf_unit_seg = SegmentedControl(
+            perf_right,
+            self._perf_unit_var,
+            (("ms", "ms"), ("pct", "%")),
+            theme,
+            command=_on_unit_seg_change,
+            compact=True,
+            equal_width=False,
+            bg=theme.panel,
+        )
+        self._perf_unit_seg.pack(side="left", padx=(0, 6))
+        self._perf_pct_chk = self._perf_unit_seg
+        self._button(perf_right, "Save log", self.save_session_log, compact=True).pack(side="left", padx=(0, 4))
+        self._button(perf_right, "Reset", self._reset_perf_session, compact=True).pack(side="left")
+
+        self._position_bar.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
         if perf_cfg.get("enabled", False):
-            self._perf_dock.pack(side="bottom", fill="x", padx=15, pady=(6, 0), before=self.preview)
+            self._perf_dock.pack(side="bottom", fill="x", padx=14, pady=(0, 8), before=self._position_bar)
+        self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+        self.preview.bind("<Configure>", lambda _e: self._refresh_preview())
+        self.preview.after_idle(lambda: self._refresh_preview() if self.preview.winfo_exists() else None)
 
     def _build_preview_position(self, parent):
         theme = self._preview_theme()
-        row = tk.Frame(parent, bg=theme.panel)
-        row.pack(fill="x", pady=(4, 0))
+        bar = tk.Frame(
+            parent, bg=theme.panel_2, padx=10, pady=5,
+            highlightthickness=1, highlightbackground=theme.line,
+        )
         self._preview_position = None
-        self._position_label = self._label(row, "", theme.muted, 9, anchor="w")
-        self._position_label.pack(side="left", padx=(0, 8))
-        self._label(row, f"{REFERENCE_SIZE[0]}×{REFERENCE_SIZE[1]}", theme.muted, 8).pack(side="right")
-        controls = tk.Frame(parent, bg=theme.panel)
-        controls.pack(before=row, anchor="w", pady=(4, 0))
+        tk.Label(bar, text=theme.section_glyph, bg=theme.panel_2, fg=theme.accent,
+                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 6))
+        self._position_label = self._label(bar, "No selection", theme.text, 9, True, bg=theme.panel_2, anchor="w")
+        self._position_label.pack(side="left")
+        tk.Frame(bar, bg=theme.line, width=1, height=16).pack(side="left", padx=10)
         fields = []
-        self._label(controls, "From screen center", theme.muted, 8).pack(side="left", padx=(0, 6))
         for axis in ("X", "Y"):
-            self._label(controls, axis, theme.muted, 8).pack(side="left", padx=(0, 3))
+            self._label(bar, axis, theme.muted, 8, True, bg=theme.panel_2).pack(side="left", padx=(0, 4))
             value = tk.StringVar()
             entry = tk.Entry(
-                controls, width=6, textvariable=value, state="disabled",
-                **text_field_options(theme),
+                bar, width=6, textvariable=value, state="disabled", justify="center",
+                **text_field_options(theme, bg=theme.panel),
             )
-            entry.pack(side="left", padx=(0, 6))
+            entry.pack(side="left", padx=(0, 8))
             entry.bind("<Return>", self._apply_preview_position)
+            entry.bind("<FocusOut>", self._apply_preview_position)
             entry.bind("<Escape>", self._preview_escape)
             fields.append((entry, value))
         self._position_fields = tuple(fields)
-        self._position_apply = self._button(controls, "Apply", self._apply_preview_position, compact=True)
-        self._position_apply.configure(state="disabled", padx=7)
-        self._position_apply.pack(side="left")
-        return row, controls
+        self._position_apply = None
+        tk.Frame(bar, bg=theme.line, width=1, height=16).pack(side="left", padx=(2, 10))
+        self._label(bar, "Arrow keys to nudge", theme.muted, 8, bg=theme.panel_2).pack(side="left")
+        return bar
 
     @staticmethod
     def _preview_elements(layout):
@@ -277,11 +380,12 @@ class LayoutPreview:
         if position != self._preview_position:
             self._preview_position = position
             state = "normal" if position else "disabled"
-            self._position_label.configure(text=self._preview_position_label(key))
+            self._position_label.configure(text=self._preview_position_label(key) or "No selection")
             for (entry, value), coordinate in zip(self._position_fields, position[1:] if position else ("", "")):
                 value.set(str(coordinate))
                 entry.configure(state=state)
-            self._position_apply.configure(state=state)
+            if self._position_apply is not None:
+                self._position_apply.configure(state=state)
 
     def _apply_preview_position(self, _event=None):
         layout = self._layout_geometry(
@@ -307,7 +411,8 @@ class LayoutPreview:
         self._preview_position = None
         self._last_preview_sig = None
         self._refresh_preview()
-        self.preview.focus_set()
+        if _event is None or getattr(_event, "type", None) == tk.EventType.KeyPress:
+            self.preview.focus_set()
         return "break"
 
     def _open_preview_layouts(self):

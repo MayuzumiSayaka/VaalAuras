@@ -1482,6 +1482,8 @@ class PerfGraphWidget(tk.Frame):
         show_border: bool = True,
         unit_mode: str = "ms",
         header_prefix: str = "VAALAURAS · ",
+        compact: bool = False,
+        on_metrics=None,
     ):
         super().__init__(
             parent,
@@ -1493,6 +1495,8 @@ class PerfGraphWidget(tk.Frame):
         self._graph_w = int(width)
         self._graph_h = int(height)
         self._bg = bg
+        self._compact = bool(compact)
+        self._on_metrics = on_metrics
         self._unit_mode = unit_mode if unit_mode in PERF_UNIT_MODES else "ms"
         self._scale_pct = self._PCT_SCALE_STEPS[0]
         self._scale_ms = self._MS_SCALE_STEPS[0]
@@ -1511,28 +1515,34 @@ class PerfGraphWidget(tk.Frame):
 
         self._header_prefix = header_prefix
         init_ms = self._unit_mode == "ms"
-        self._basis_text = self.canvas.create_text(
-            9, 12,
-            text=f"{self._header_prefix}IDLE", fill=self._HEADER_GOLD,
-            font=("Segoe UI", 7, "bold"), anchor="w",
-        )
-        self._scale_text = self.canvas.create_text(
-            self._graph_w - 9, 12,
-            text="0-2 ms" if init_ms else "0-10%", fill=self._MUTED_TEXT,
-            font=("Segoe UI", 7, "bold"), anchor="e",
-        )
-
-        # Recessed chart well
-        self._gx0 = 8
-        self._gy0 = 22
-        self._gx1 = self._graph_w - 8
-        self._gy1 = self._graph_h - 60
+        if self._compact:
+            self._basis_text = None
+            self._scale_text = None
+            self._gx0 = 1
+            self._gy0 = 1
+            self._gx1 = self._graph_w - 1
+            self._gy1 = self._graph_h - 1
+        else:
+            self._basis_text = self.canvas.create_text(
+                9, 12,
+                text=f"{self._header_prefix}IDLE", fill=self._HEADER_GOLD,
+                font=("Segoe UI", 7, "bold"), anchor="w",
+            )
+            self._scale_text = self.canvas.create_text(
+                self._graph_w - 9, 12,
+                text="0-2 ms" if init_ms else "0-10%", fill=self._MUTED_TEXT,
+                font=("Segoe UI", 7, "bold"), anchor="e",
+            )
+            self._gx0 = 8
+            self._gy0 = 22
+            self._gx1 = self._graph_w - 8
+            self._gy1 = self._graph_h - 60
         self._gw = max(20, self._gx1 - self._gx0)
-        self._gh = max(20, self._gy1 - self._gy0)
+        self._gh = max(14, self._gy1 - self._gy0)
 
         self.canvas.create_rectangle(
             self._gx0, self._gy0, self._gx1, self._gy1,
-            fill=self._PLOT_BG, outline=self._PLOT_BORDER, width=1,
+            fill=self._PLOT_BG, outline=self._PLOT_BORDER if not self._compact else "", width=1,
         )
         # Under-curve shaded areas
         y_base = self._gy1 - 1
@@ -1564,56 +1574,63 @@ class PerfGraphWidget(tk.Frame):
             self._gx1 - 3, y_base - 2, self._gx1 + 1, y_base + 2,
             fill=self._CPU_DOT, outline="", state="hidden",
         )
-        # Clean inner hairline border on top of traces
-        self.canvas.create_rectangle(
-            self._gx0, self._gy0, self._gx1, self._gy1,
-            fill="", outline=self._PLOT_BORDER, width=1,
-        )
+        if not self._compact:
+            # Clean inner hairline border on top of traces
+            self.canvas.create_rectangle(
+                self._gx0, self._gy0, self._gx1, self._gy1,
+                fill="", outline=self._PLOT_BORDER, width=1,
+            )
 
-        # Bottom 2x2 obsidian metric cards with thin micro-progress bars
-        col_gap = 6
-        row_gap = 5
-        grid_top = self._gy1 + 6
-        col_w = (self._graph_w - 16 - col_gap) // 2
-        row_h = 22
-        tag_font = ("Segoe UI", 7, "bold")
-        val_font = ("Segoe UI", 8, "bold")
-        init_zero = "0.00 ms" if init_ms else "0.0%"
-        specs = (
-            ("cpu", 0, 0, self._CPU_COLOR, "CPU", init_zero),
-            ("gpu", 1, 0, self._GPU_COLOR, "GPU", init_zero),
-            ("ram", 0, 1, self._RAM_COLOR, "RAM", "0 MB"),
-            ("vram", 1, 1, self._VRAM_COLOR, "VRAM", "0 MB"),
-        )
         self._cells = {}
-        for key, row_idx, col_idx, color, tag, default_val in specs:
-            x0 = self._gx0 + col_idx * (col_w + col_gap)
-            y0 = grid_top + row_idx * (row_h + row_gap)
-            x1 = x0 + col_w
-            y1 = y0 + row_h
-            self.canvas.create_rectangle(
-                x0, y0, x1, y1, fill=self._CARD_BG, outline=self._CARD_BORDER, width=1,
+        if not self._compact:
+            # Bottom 2x2 obsidian metric cards with thin micro-progress bars
+            col_gap = 6
+            row_gap = 5
+            grid_top = self._gy1 + 6
+            col_w = (self._graph_w - 16 - col_gap) // 2
+            row_h = 22
+            tag_font = ("Segoe UI", 7, "bold")
+            val_font = ("Segoe UI", 8, "bold")
+            init_zero = "0.00 ms" if init_ms else "0.0%"
+            specs = (
+                ("cpu", 0, 0, self._CPU_COLOR, "CPU", init_zero),
+                ("gpu", 1, 0, self._GPU_COLOR, "GPU", init_zero),
+                ("ram", 0, 1, self._RAM_COLOR, "RAM", "0 MB"),
+                ("vram", 1, 1, self._VRAM_COLOR, "VRAM", "0 MB"),
             )
-            # Left color indicator stripe
-            self.canvas.create_rectangle(
-                x0 + 1, y0 + 1, x0 + 3, y1 - 1, fill=color, outline="",
-            )
-            text_y = y0 + 9
-            tag_id = self.canvas.create_text(
-                x0 + 8, text_y, text=tag, fill=self._MUTED_TEXT, font=tag_font, anchor="w",
-            )
-            val_id = self.canvas.create_text(
-                x1 - 6, text_y, text=default_val, fill=self._VALUE_TEXT, font=val_font, anchor="e",
-            )
-            bx0, bx1 = x0 + 7, x1 - 6
-            by0, by1 = y1 - 4, y1 - 2
-            self.canvas.create_rectangle(bx0, by0, bx1, by1, fill=self._TRACK_BG, outline="")
-            bar_id = self.canvas.create_rectangle(
-                bx0, by0, bx0, by1, fill=color, outline="", state="hidden",
-            )
-            self._cells[key] = (tag, tag_id, bx0, by0, bx1, by1, bar_id, val_id)
+            for key, row_idx, col_idx, color, tag, default_val in specs:
+                x0 = self._gx0 + col_idx * (col_w + col_gap)
+                y0 = grid_top + row_idx * (row_h + row_gap)
+                x1 = x0 + col_w
+                y1 = y0 + row_h
+                self.canvas.create_rectangle(
+                    x0, y0, x1, y1, fill=self._CARD_BG, outline=self._CARD_BORDER, width=1,
+                )
+                # Left color indicator stripe
+                self.canvas.create_rectangle(
+                    x0 + 1, y0 + 1, x0 + 3, y1 - 1, fill=color, outline="",
+                )
+                text_y = y0 + 9
+                tag_id = self.canvas.create_text(
+                    x0 + 8, text_y, text=tag, fill=self._MUTED_TEXT, font=tag_font, anchor="w",
+                )
+                val_id = self.canvas.create_text(
+                    x1 - 6, text_y, text=default_val, fill=self._VALUE_TEXT, font=val_font, anchor="e",
+                )
+                bx0, bx1 = x0 + 7, x1 - 6
+                by0, by1 = y1 - 4, y1 - 2
+                self.canvas.create_rectangle(bx0, by0, bx1, by1, fill=self._TRACK_BG, outline="")
+                bar_id = self.canvas.create_rectangle(
+                    bx0, by0, bx0, by1, fill=color, outline="", state="hidden",
+                )
+                self._cells[key] = (tag, tag_id, bx0, by0, bx1, by1, bar_id, val_id)
 
     def _set_cell(self, key: str, value_str: str, fill_frac: float, *, tag_override: str | None = None) -> None:
+        if key not in self._cells:
+            tag = tag_override if tag_override is not None else key.upper()
+            self._last_texts[f"_tag_{key}"] = tag
+            self._last_texts[key] = f"{tag}: {value_str}"
+            return
         default_tag, tag_id, bx0, by0, bx1, by1, bar_id, val_id = self._cells[key]
         tag = tag_override if tag_override is not None else default_tag
         tag_cache_key = f"_tag_{key}"
@@ -1678,7 +1695,8 @@ class PerfGraphWidget(tk.Frame):
         ms_mode = self._unit_mode == "ms"
         if not samples:
             self._last_texts.pop("_basis", None)
-            self.canvas.itemconfigure(self._basis_text, text=f"{self._header_prefix}IDLE")
+            if self._basis_text is not None:
+                self.canvas.itemconfigure(self._basis_text, text=f"{self._header_prefix}IDLE")
             self._scale_pct = self._PCT_SCALE_STEPS[0]
             self._scale_ms = self._MS_SCALE_STEPS[0]
             y = self._gy1 - 1
@@ -1689,7 +1707,8 @@ class PerfGraphWidget(tk.Frame):
             scale_label = "0-2 ms" if ms_mode else "0-10%"
             if self._last_texts.get("_scale") != scale_label:
                 self._last_texts["_scale"] = scale_label
-                self.canvas.itemconfigure(self._scale_text, text=scale_label)
+                if self._scale_text is not None:
+                    self.canvas.itemconfigure(self._scale_text, text=scale_label)
             zero_val = "0.00 ms" if ms_mode else "0.0%"
             self._set_cell("cpu", zero_val, 0.0)
             self._set_cell("gpu", zero_val, 0.0)
@@ -1699,20 +1718,23 @@ class PerfGraphWidget(tk.Frame):
             self.canvas.itemconfigure(self._gpu_dot, state="hidden")
             self.canvas.itemconfigure(self._tensor_line, state="hidden")
             self.canvas.itemconfigure(self._tensor_dot, state="hidden")
+            if callable(self._on_metrics):
+                self._on_metrics(zero_val, "GPU", zero_val, "0 MB", "0 MB", "")
             return
 
         latest = samples[-1]
         badge = _short_engine_badge(latest.engine)
         fps_ref = max(_MIN_REF_FPS, min(_MAX_REF_FPS, float(getattr(latest, "fps_ref", 60.0) or 60.0)))
         fps_live = bool(getattr(latest, "fps_live", False))
+        fps_tag = f"{round(fps_ref)} {'FPS' if fps_live else 'Hz'}"
         if ms_mode:
-            fps_tag = f"{round(fps_ref)} {'FPS' if fps_live else 'HZ'}"
-            basis_label = f"{self._header_prefix}{badge} · {fps_tag}"
+            basis_label = f"{self._header_prefix}{badge} · {fps_tag.upper()}"
         else:
             basis_label = f"{self._header_prefix}{badge}"
         if self._last_texts.get("_basis") != basis_label:
             self._last_texts["_basis"] = basis_label
-            self.canvas.itemconfigure(self._basis_text, text=basis_label)
+            if self._basis_text is not None:
+                self.canvas.itemconfigure(self._basis_text, text=basis_label)
 
         if ms_mode:
             peak = max((max(s.cpu_ms, s.gpu_ms) for s in samples), default=0.0)
@@ -1724,7 +1746,8 @@ class PerfGraphWidget(tk.Frame):
             scale_label = f"0-{int(round(scale))}%"
         if self._last_texts.get("_scale") != scale_label:
             self._last_texts["_scale"] = scale_label
-            self.canvas.itemconfigure(self._scale_text, text=scale_label)
+            if self._scale_text is not None:
+                self.canvas.itemconfigure(self._scale_text, text=scale_label)
 
         n = len(samples)
         span = max(1, _GRAPH_HISTORY_LEN - 1)
@@ -1815,17 +1838,25 @@ class PerfGraphWidget(tk.Frame):
         gpu_tag = "GPU·TC" if latest.tensor_pct is not None else "GPU"
         if ms_mode:
             frame_budget = 1000.0 / fps_ref
-            self._set_cell("cpu", self._format_ms(latest.cpu_ms), min(1.0, latest.cpu_ms / frame_budget))
+            cpu_str = self._format_ms(latest.cpu_ms)
+            gpu_str = self._format_ms(latest.gpu_ms)
+            self._set_cell("cpu", cpu_str, min(1.0, latest.cpu_ms / frame_budget))
             self._set_cell(
-                "gpu", self._format_ms(latest.gpu_ms), min(1.0, latest.gpu_ms / frame_budget), tag_override=gpu_tag
+                "gpu", gpu_str, min(1.0, latest.gpu_ms / frame_budget), tag_override=gpu_tag
             )
         else:
-            self._set_cell("cpu", f"{latest.cpu_pct:.1f}%", min(1.0, latest.cpu_pct / 100.0))
+            cpu_str = f"{latest.cpu_pct:.1f}%"
+            gpu_str = f"{latest.gpu_pct:.1f}%"
+            self._set_cell("cpu", cpu_str, min(1.0, latest.cpu_pct / 100.0))
             self._set_cell(
-                "gpu", f"{latest.gpu_pct:.1f}%", min(1.0, latest.gpu_pct / 100.0), tag_override=gpu_tag
+                "gpu", gpu_str, min(1.0, latest.gpu_pct / 100.0), tag_override=gpu_tag
             )
-        self._set_cell("ram", f"{round(latest.ram_mb)} MB", min(1.0, latest.ram_mb / ram_ref))
-        self._set_cell("vram", f"{round(latest.vram_mb)} MB", min(1.0, latest.vram_mb / vram_ref))
+        ram_str = f"{round(latest.ram_mb)} MB"
+        vram_str = f"{round(latest.vram_mb)} MB"
+        self._set_cell("ram", ram_str, min(1.0, latest.ram_mb / ram_ref))
+        self._set_cell("vram", vram_str, min(1.0, latest.vram_mb / vram_ref))
+        if callable(self._on_metrics):
+            self._on_metrics(cpu_str, gpu_tag, gpu_str, ram_str, vram_str, fps_tag)
 
 
 class PerfOverlayWindow:
