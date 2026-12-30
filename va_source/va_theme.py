@@ -814,9 +814,77 @@ class SmoothCanvasScroller:
             self._job = self.canvas.after(wait, self._flush_from_timer)
 
     def scroll(self, number: int, what: str = "units"):
+        if what == "units" and number and self.canvas.winfo_exists() and self.canvas.winfo_viewable():
+            try:
+                lo, hi = self._orig_yview()
+                span = max(0.001, 1.0 - (hi - lo))
+                # Smooth eased wheel glide (~110ms) instead of abrupt stepped jumps.
+                bbox = self.canvas.bbox("all")
+                total_h = max(1.0, float(bbox[3] - bbox[1])) if bbox else 1000.0
+                step_frac = (number * 46.0) / total_h
+                base = getattr(self, "_anim_target", None)
+                if base is None:
+                    base = lo
+                target = max(0.0, min(span, base + step_frac))
+                self.animate_to(target, duration_ms=110)
+                return
+            except tk.TclError:
+                pass
         self.yview("scroll", number, what)
 
+    def animate_to(self, fraction: float, *, duration_ms: int = 180):
+        """Smoothly ease the canvas scroll position to fraction using cubic ease-out."""
+        if not self.canvas.winfo_exists():
+            return
+        if not self.canvas.winfo_viewable():
+            self.moveto(fraction, immediate=True)
+            return
+        try:
+            lo, hi = self._orig_yview()
+        except tk.TclError:
+            return
+        max_lo = max(0.0, 1.0 - (hi - lo))
+        target = max(0.0, min(max_lo, float(fraction)))
+        self._anim_target = target
+        start = lo
+        if abs(target - start) < 0.001:
+            self._anim_target = None
+            return
+        t0 = time.perf_counter()
+        dur = max(0.04, duration_ms / 1000.0)
+        old_job = getattr(self, "_glide_job", None)
+        if old_job is not None:
+            try:
+                self.canvas.after_cancel(old_job)
+            except tk.TclError:
+                pass
+            self._glide_job = None
+
+        def _tick():
+            self._glide_job = None
+            if not self.canvas.winfo_exists():
+                self._anim_target = None
+                return
+            u = min(1.0, (time.perf_counter() - t0) / dur)
+            eased = 1.0 - (1.0 - u) ** 3
+            pos = start + (target - start) * eased
+            self.yview("moveto", pos)
+            if u < 1.0:
+                self._glide_job = self.canvas.after(14, _tick)
+            else:
+                self._anim_target = None
+
+        _tick()
+
     def moveto(self, fraction: float, *, immediate: bool = False):
+        old_job = getattr(self, "_glide_job", None)
+        if old_job is not None:
+            try:
+                self.canvas.after_cancel(old_job)
+            except tk.TclError:
+                pass
+            self._glide_job = None
+        self._anim_target = None
         if immediate and not self._flushing:
             self.cancel()
             try:
@@ -826,5 +894,8 @@ class SmoothCanvasScroller:
                     self._sync_windows_paint()
             except tk.TclError:
                 pass
+            return
+        if not immediate:
+            self.animate_to(fraction, duration_ms=190)
             return
         self.yview("moveto", fraction)

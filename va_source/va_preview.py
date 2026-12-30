@@ -49,7 +49,14 @@ from va_overlay import (
 from va_perf_monitor import PerfGraphWidget
 from va_preview_layer import PreviewOpacityLayer
 from va_theme import get_app_theme, render_modern_canvas_backdrop, text_field_options
-from va_ui_kit import SegmentedControl, mix_hex, render_vector_icon
+from va_ui_kit import (
+    RoundedButton,
+    RoundedFrame,
+    SegmentedControl,
+    make_rounded_pill_label,
+    mix_hex,
+    render_vector_icon,
+)
 
 
 def _preview_axis_pixels(rects, scale, axis):
@@ -110,48 +117,43 @@ class LayoutPreview:
             left_head, text="Edit mode", bg=theme.panel, fg=theme.text,
             font=(theme.title_font, 15, "bold"),
         ).pack(side="left")
-        res_pill = tk.Label(
-            left_head,
-            text=f"{REFERENCE_SIZE[0]} × {REFERENCE_SIZE[1]}",
-            bg=theme.panel_2, fg=theme.muted, font=("Segoe UI", 8, "bold"),
-            padx=7, pady=2, highlightthickness=1, highlightbackground=theme.line,
+        res_pill = make_rounded_pill_label(
+            left_head, f"{REFERENCE_SIZE[0]} × {REFERENCE_SIZE[1]}",
+            bg=theme.panel_2, fg=theme.muted, border=theme.line,
+            outer_bg=theme.panel, font_size=8, bold=True, padx=8, pady=2, radius=6,
         )
         res_pill.pack(side="left", padx=(8, 0), pady=(2, 0))
 
         right_head = tk.Frame(toolbar, bg=theme.panel)
         right_head.pack(side="right")
 
-        reset_btn = self._button(right_head, "Reset", self._reset_bar_layout, compact=True)
-        if ImageTk is not None:
-            reset_ico = ImageTk.PhotoImage(render_vector_icon("reset", 13, theme.text), master=parent)
-            reset_btn.image = reset_ico
-            reset_btn.configure(image=reset_ico, compound="left", padx=8)
+        reset_btn = RoundedButton(
+            right_head, "Reset", self._reset_bar_layout, theme,
+            compact=True, icon="reset", icon_color=theme.text, radius=7, padx=9, pady=4, outer_bg=theme.panel,
+        )
         reset_btn.pack(side="right")
 
-        layouts = self._button(right_head, "Layouts  ▾", self._open_preview_layouts, compact=True)
+        layouts = RoundedButton(
+            right_head, "Layouts  ▾", self._open_preview_layouts, theme,
+            compact=True, radius=7, padx=9, pady=4, outer_bg=theme.panel,
+        )
         layouts.pack(side="right", padx=(0, 6))
         self._preview_layout_button = layouts
 
         snap_var = tk.BooleanVar(value=bool(self.settings.get("preview_snap", True)))
         self._preview_snap_var = snap_var
-        snap_btn = tk.Button(
-            right_head, text="Snap", relief="flat", bd=0, padx=8, pady=4,
-            font=("Segoe UI", 8, "bold"), cursor="hand2", highlightthickness=1,
+        snap_btn = RoundedButton(
+            right_head, "Snap", lambda: toggle_snap(), theme,
+            compact=True, icon="snap",
+            icon_color=theme.accent_hi if snap_var.get() else theme.muted,
+            accent_tint=theme.accent if snap_var.get() else None,
+            radius=7, padx=9, pady=4, outer_bg=theme.panel,
         )
-        if ImageTk is not None:
-            snap_ico_on = ImageTk.PhotoImage(render_vector_icon("snap", 13, theme.accent_hi), master=parent)
-            snap_ico_off = ImageTk.PhotoImage(render_vector_icon("snap", 13, theme.muted), master=parent)
-            snap_btn._icons = (snap_ico_off, snap_ico_on)
 
         def sync_snap_btn():
             active = bool(snap_var.get())
-            bg = mix_hex(theme.panel_2, theme.accent, 0.18) if active else theme.panel_2
-            fg = theme.accent_hi if active else theme.muted
-            rim = theme.accent if active else theme.line
-            snap_btn.configure(bg=bg, fg=fg, activebackground=theme.panel_3, activeforeground=theme.text,
-                               highlightbackground=rim)
-            if hasattr(snap_btn, "_icons"):
-                snap_btn.configure(image=snap_btn._icons[1 if active else 0], compound="left")
+            snap_btn._icon_color = theme.accent_hi if active else theme.muted
+            snap_btn.configure(accent_tint=theme.accent if active else None)
 
         def toggle_snap():
             val = not bool(snap_var.get())
@@ -160,7 +162,6 @@ class LayoutPreview:
             sync_snap_btn()
             self._schedule_save()
 
-        snap_btn.configure(command=toggle_snap)
         sync_snap_btn()
         snap_btn.pack(side="right", padx=(0, 6))
 
@@ -191,14 +192,17 @@ class LayoutPreview:
         for key, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.preview.bind(f"<{key}>", lambda _event, dx=dx, dy=dy: self._nudge_bars(dx, dy))
 
-        # Sleek contextual bottom selection bar (no Apply button, no "Live apply" filler).
-        self._position_bar = self._build_preview_position(parent)
+        # Floating rounded contextual selection pill inside bottom-left of the preview canvas
+        self._position_bar = self._build_preview_position(self.preview)
+        self._position_bar.place(x=12, rely=1.0, y=-12, anchor="sw")
+        self._position_bar.lift()
 
-        # Compact 46px inline Telemetry Strip (replaces tall bottom perf dock).
+        # Compact 46px rounded inline Telemetry Strip
         perf_cfg = self.settings.get("perf_monitor", {})
         perf_unit = "pct" if perf_cfg.get("unit") == "pct" else "ms"
-        self._perf_dock = tk.Frame(
-            parent, bg=theme.panel_2, highlightbackground=theme.line, highlightthickness=1, padx=10, pady=6,
+        self._perf_dock = RoundedFrame(
+            parent, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
+            radius=9, padx=10, pady=6,
         )
         self._perf_metric_labels = {}
 
@@ -286,18 +290,17 @@ class LayoutPreview:
         self._button(perf_right, "Save log", self.save_session_log, compact=True).pack(side="left", padx=(0, 4))
         self._button(perf_right, "Reset", self._reset_perf_session, compact=True).pack(side="left")
 
-        self._position_bar.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
         if perf_cfg.get("enabled", False):
-            self._perf_dock.pack(side="bottom", fill="x", padx=14, pady=(0, 8), before=self._position_bar)
-        self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 8))
+            self._perf_dock.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
+        self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 10))
         self.preview.bind("<Configure>", lambda _e: self._refresh_preview())
         self.preview.after_idle(lambda: self._refresh_preview() if self.preview.winfo_exists() else None)
 
     def _build_preview_position(self, parent):
         theme = self._preview_theme()
-        bar = tk.Frame(
-            parent, bg=theme.panel_2, padx=10, pady=5,
-            highlightthickness=1, highlightbackground=theme.line,
+        bar = RoundedFrame(
+            parent, bg=theme.panel_2, border=theme.panel_border, outer_bg=theme.ink,
+            radius=8, padx=10, pady=5,
         )
         self._preview_position = None
         tk.Label(bar, text=theme.section_glyph, bg=theme.panel_2, fg=theme.accent,
@@ -310,7 +313,7 @@ class LayoutPreview:
             self._label(bar, axis, theme.muted, 8, True, bg=theme.panel_2).pack(side="left", padx=(0, 4))
             value = tk.StringVar()
             entry = tk.Entry(
-                bar, width=6, textvariable=value, state="disabled", justify="center",
+                bar, width=5, textvariable=value, state="disabled", justify="center",
                 **text_field_options(theme, bg=theme.panel),
             )
             entry.pack(side="left", padx=(0, 8))

@@ -236,12 +236,14 @@ class LayoutMenu:
             choices_wrap.pack(fill="x", padx=5)
             choices = tk.Frame(choices_wrap, bg=theme.panel)
             choices.pack(fill="x")
+            from va_ui_kit import ToggleRow
             for index, section in enumerate(IMPORT_SECTIONS):
                 sections[section] = tk.BooleanVar(frame, value=True)
-                tk.Checkbutton(choices, text=section.title(), variable=sections[section], command=update_import_button,
-                               bg=theme.panel, fg=theme.text, activebackground=theme.panel, activeforeground=theme.text,
-                               selectcolor=theme.panel_2, anchor="w", relief="flat").grid(
-                    row=index // 3, column=index % 3, padx=(0, 10), sticky="w")
+                ToggleRow(
+                    choices, section.title(), sections[section], theme,
+                    command=update_import_button, bg=theme.panel, font_size=8,
+                ).grid(row=index // 3, column=index % 3, padx=(0, 10), pady=2, sticky="ew")
+                choices.columnconfigure(index % 3, weight=1)
         note = tk.Label(frame, text=export_error or "", bg=theme.panel, fg=theme.red if export_error else theme.muted,
                         wraplength=400, justify="left")
 

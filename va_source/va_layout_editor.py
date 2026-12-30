@@ -9,7 +9,7 @@ import time
 import tkinter as tk
 from tkinter import font as tkfont
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from va_brand import (
     BLINK_DURATION, EYE_CENTER, TWITCH_BLINK_DURATION, TWITCH_PHASE_DURATION, TWITCH_STEP_INTERVAL,
@@ -24,8 +24,8 @@ from va_layout_anchors import (
 )
 from va_layout_menu import LayoutMenu
 from va_linux import toplevel_window_id as _linux_toplevel_window_id
-from va_theme import KEY, build_ornament_rail, build_panel_sheen, get_app_theme, render_header_backdrop, text_field_options
-from va_ui_kit import mix_hex
+from va_theme import KEY, build_ornament_rail, build_panel_sheen, get_app_theme, hex_to_rgba, render_header_backdrop, text_field_options
+from va_ui_kit import RoundedButton, RoundedFrame, TogglePill, mix_hex, render_vector_icon
 
 
 GRID_SIZES = {"Small": (16, LAYOUT_GRID), "Medium": (32, 8), "Large": (64, 16)}
@@ -237,69 +237,59 @@ class LayoutEditor:
         self.coordinate_font = fonts[0]
         self.slot_coordinate_fonts = [(font, font.metrics("linespace")) for font in fonts]
         self.slot_label_height = tkfont.Font(root=self.window, family="Segoe UI", size=10).metrics("linespace")
-        panel = tk.Frame(self.window, bg=theme.panel,
-                         highlightthickness=1, highlightbackground=theme.panel_border)
-        build_ornament_rail(panel, theme, height=6).pack(fill="x")
-        self._build_toolbar_header(panel, logo, wordmark, theme)
-        build_panel_sheen(panel, theme, height=2).pack(fill="x") if theme.name == "Modern" else tk.Frame(panel, bg=theme.line, height=1).pack(fill="x")
-        body = tk.Frame(panel, bg=theme.panel, padx=10, pady=6)
-        body.pack(fill="x")
-        top = tk.Frame(body, bg=theme.panel)
-        top.pack(fill="x")
+        panel = tk.Frame(self.window, bg=canvas_bg, bd=0, highlightthickness=0)
         self.grid = tk.BooleanVar(self.window, True)
         self.grid_size = "Small"
         self.snap_elements = tk.BooleanVar(self.window, True)
         self.coordinates = tk.BooleanVar(self.window, True)
-        self.grid_choice = self.dropdown(top, "Grid: Small", self.grid_entries)
-        for label, variable in (("Snap", self.snap_elements), ("Coords", self.coordinates)):
-            tk.Checkbutton(top, text=label, variable=variable, command=self.draw, bg=theme.panel,
-                           fg=theme.text, selectcolor=theme.panel_2, activebackground=theme.panel,
-                           activeforeground=theme.accent_hi,
-                           font=("Segoe UI", 9, "bold"), highlightthickness=0, bd=0, cursor="hand2").pack(side="left", padx=(6, 2))
-        tk.Frame(top, bg=theme.line, width=1, height=18).pack(side="left", padx=6)
         self.dark_handles = tk.BooleanVar(self.window, True)
         self.bright_grid = tk.BooleanVar(self.window, False)
         self.cursor_light = tk.BooleanVar(self.window, False)
         self.hover_controls = tk.BooleanVar(self.window, False)
         self.cursor_job = None
-        self.dropdown(top, "View", self.view_entries)
-        self.dropdown(top, "Layouts", lambda: layouts(self.anchors))
-        if position_entries is not None:
-            self.dropdown(top, "Position", position_entries)
-        tk.Frame(top, bg=theme.line, width=1, height=18).pack(side="left", padx=6)
-        tk.Label(top, text="Filter", fg=theme.muted, bg=theme.panel, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 4))
         self.query = tk.StringVar(self.window)
-        self.filter_entry = tk.Entry(top, textvariable=self.query, width=14, **text_field_options(theme, bg=theme.panel_2))
-        self.filter_entry.pack(side="left")
-        self.query.trace_add("write", self.filter_changed)
+        self._build_toolbar_header(panel, logo, wordmark, theme, layouts, position_entries)
         self.panel = panel
         self.tab = tk.Label(self.window, text="Layout controls", bg=theme.panel, fg=theme.accent,
                             padx=12, pady=3, highlightthickness=1, highlightbackground=theme.panel_glow)
         self.tab.bind("<Enter>", lambda _: self.expand_toolbar())
         panel.bind("<Leave>", lambda _: self.window.after_idle(self.update_toolbar))
 
-        # Contextual floating bottom dock for selected element, coordinates, anchor, and nudge hint.
-        bottom_dock = tk.Frame(
-            self.window, bg=theme.panel, padx=10, pady=6,
-            highlightthickness=1, highlightbackground=theme.panel_border,
+        # Contextual floating rounded bottom dock matching layout_editor_after.png
+        bottom_dock = RoundedFrame(
+            self.window, bg=theme.panel, border=theme.panel_border, outer_bg=canvas_bg,
+            radius=10, padx=12, pady=6,
         )
         self.bottom_dock = bottom_dock
+        tk.Label(bottom_dock, text=theme.section_glyph, bg=theme.panel, fg=theme.accent_hi,
+                 font=("Segoe UI", 9, "bold")).pack(side="left", padx=(0, 4))
         self.selector = self.dropdown(bottom_dock, "Select element", self.selector_entries)
-        self.actions = self.dropdown(bottom_dock, "Options", self.action_entries)
         tk.Frame(bottom_dock, bg=theme.line, width=1, height=18).pack(side="left", padx=8)
         self.entries = []
         for axis in ("X", "Y"):
-            tk.Label(bottom_dock, text=axis, fg=theme.muted, bg=theme.panel, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 3))
-            field = tk.Entry(bottom_dock, width=6, justify="center", **text_field_options(theme, bg=theme.panel_2))
-            field.pack(side="left", padx=(0, 6))
+            pill = RoundedFrame(bottom_dock, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
+                                radius=6, padx=7, pady=2)
+            pill.pack(side="left", padx=(0, 6))
+            tk.Label(pill, text=axis, fg=theme.muted, bg=theme.panel_2, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(0, 4))
+            field = tk.Entry(
+                pill, width=5, justify="center",
+                bg=theme.panel_2, fg=theme.text, insertbackground=theme.accent_hi,
+                relief="flat", bd=0, highlightthickness=0, font=("Segoe UI", 8, "bold"),
+            )
+            field.pack(side="left")
             field.bind("<Return>", self.apply_offsets)
             field.bind("<FocusOut>", self.apply_offsets)
             self.entries.append(field)
         tk.Frame(bottom_dock, bg=theme.line, width=1, height=18).pack(side="left", padx=(2, 8))
-        self.note = tk.Label(bottom_dock, bg=theme.panel, fg=theme.accent_hi, font=("Segoe UI", 8, "bold"))
-        self.note.pack(side="left", padx=(0, 8))
-        tk.Frame(bottom_dock, bg=theme.line, width=1, height=18).pack(side="left", padx=(0, 8))
-        tk.Label(bottom_dock, text="Arrows nudge 1 px · Ctrl bypasses snap", fg=theme.muted, bg=theme.panel,
+        note_pill = RoundedFrame(bottom_dock, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
+                                 radius=6, padx=8, pady=2)
+        note_pill.pack(side="left", padx=(0, 6))
+        self.note = tk.Label(note_pill, bg=theme.panel_2, fg=theme.accent_hi, font=("Segoe UI", 8, "bold"))
+        self.note.pack(side="left")
+        self.actions = self.dropdown(bottom_dock, "Options", self.action_entries)
+        self.hide_button = self.button(bottom_dock, "Hide", self._hide_selected_btn, side="left")
+        tk.Frame(bottom_dock, bg=theme.line, width=1, height=18).pack(side="left", padx=8)
+        tk.Label(bottom_dock, text="Arrows nudge 1 px · Shift+click multi-select · Esc cancel", fg=theme.muted, bg=theme.panel,
                  font=("Segoe UI", 8)).pack(side="left")
         self.canvas.bind("<Button-1>", self.press)
         self.canvas.bind("<Shift-Button-1>", self.extend_selection)
@@ -330,13 +320,15 @@ class LayoutEditor:
             self.expand_toolbar()
             self.draw_grid()
 
-    def _build_toolbar_header(self, parent, logo, wordmark, theme):
-        logo_size = 34
-        wm_w = round(logo_size * 4.35)
-        wm_h = round(logo_size * 1.63)
-        banner_h = max(50, wm_h if wordmark is not None else 46)
-        canvas = tk.Canvas(parent, height=banner_h, bg=theme.bg, bd=0, highlightthickness=0)
-        canvas.pack(fill="x")
+    def _build_toolbar_header(self, parent, logo, wordmark, theme, layouts, position_entries=None):
+        logo_size = 28
+        wm_w = round(logo_size * 4.2)
+        wm_h = round(logo_size * 1.56)
+        banner_h = 46
+        canvas_bg = KEY if self._is_win32 else theme.bg
+        min_bar_w = min(max(910, self.screen[2] - 120), 990)
+        canvas = tk.Canvas(parent, width=min_bar_w, height=banner_h, bg=canvas_bg, bd=0, highlightthickness=0)
+        canvas.pack()
         self.toolbar_header = canvas
         bg_item = canvas.create_image(0, 0, anchor="nw")
         logo_x = 12
@@ -348,7 +340,7 @@ class LayoutEditor:
             photo = ImageTk.PhotoImage(neutral, master=self.window)
             self.toolbar_logo = photo
             canvas.create_image(logo_x, logo_y, image=photo, anchor="nw", tags="toolbar_logo")
-            cursor_x = logo_x + logo_size + 8
+            cursor_x = logo_x + logo_size + 7
             eye_x, eye_y = EYE_CENTER
             cx = logo_x + eye_x * logo_size / logo.width
             cy = logo_y + eye_y * logo_size / logo.height
@@ -393,9 +385,71 @@ class LayoutEditor:
             wm_photo = ImageTk.PhotoImage(wm_copy, master=self.window)
             self.toolbar_wordmark = wm_photo
             canvas.create_image(cursor_x, center_y, image=wm_photo, anchor="w", tags="toolbar_wordmark")
+            ctrl_x = cursor_x + wm_w + 12
+        else:
+            ctrl_x = cursor_x + 12
 
-        self.apply_button = self.button(canvas, "Apply layout", lambda: self.close(True), primary=True, pack=False)
-        self.cancel_button = self.button(canvas, "Cancel", lambda: self.close(False), pack=False)
+        # Seamless borderless controls row blended straight into the unified rounded top pill bar
+        controls = tk.Frame(canvas, bg=theme.panel, bd=0, highlightthickness=0)
+        tk.Frame(controls, bg=theme.line, width=1, height=18).pack(side="left", padx=(0, 8))
+        self.grid_choice = self.dropdown(controls, "Grid: Small", self.grid_entries)
+        for label, variable in (("Snap", self.snap_elements), ("Coords", self.coordinates)):
+            pill_wrap = tk.Frame(controls, bg=theme.panel, cursor="hand2")
+            pill_wrap.pack(side="left", padx=(6, 2))
+            tp = TogglePill(pill_wrap, variable, theme, command=self.draw, bg=theme.panel, width=28, height=16)
+            tp.pack(side="left", padx=(0, 4))
+            lbl_w = tk.Label(pill_wrap, text=label, bg=theme.panel, fg=theme.text, font=("Segoe UI", 8, "bold"), cursor="hand2")
+            lbl_w.pack(side="left")
+            lbl_w.bind("<Button-1>", tp._toggle)
+        tk.Frame(controls, bg=theme.line, width=1, height=18).pack(side="left", padx=6)
+        self.dropdown(controls, "View", self.view_entries)
+        self.dropdown(controls, "Layouts", lambda: layouts(self.anchors))
+        if position_entries is not None:
+            self.dropdown(controls, "Position", position_entries)
+        tk.Frame(controls, bg=theme.line, width=1, height=18).pack(side="left", padx=6)
+
+        search_box = RoundedFrame(controls, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
+                                  radius=6, padx=7, pady=3)
+        search_box.pack(side="left")
+        if ImageTk is not None:
+            s_ico = ImageTk.PhotoImage(render_vector_icon("search", 12, theme.muted), master=self.window)
+            self._search_ico_photo = s_ico
+            tk.Label(search_box, image=s_ico, bg=theme.panel_2, bd=0).pack(side="left", padx=(0, 5))
+        self._query_placeholder = "Filter elements..."
+        self._query_is_placeholder = True
+        self.filter_entry = tk.Entry(
+            search_box, textvariable=self.query, width=15,
+            bg=theme.panel_2, fg=theme.muted, insertbackground=theme.accent_hi,
+            relief="flat", bd=0, highlightthickness=0, font=("Segoe UI", 8),
+        )
+        self.filter_entry.insert(0, self._query_placeholder)
+
+        def _search_focus_in(_e):
+            if self._query_is_placeholder:
+                self._query_is_placeholder = False
+                self.filter_entry.delete(0, "end")
+                self.filter_entry.configure(fg=theme.text)
+
+        def _search_focus_out(_e):
+            if not self.filter_entry.get().strip():
+                self._query_is_placeholder = True
+                self.filter_entry.configure(fg=theme.muted)
+                self.filter_entry.insert(0, self._query_placeholder)
+
+        self.filter_entry.bind("<FocusIn>", _search_focus_in)
+        self.filter_entry.bind("<FocusOut>", _search_focus_out)
+        self.filter_entry.pack(side="left")
+        self.query.trace_add("write", self.filter_changed)
+        ctrl_win_id = canvas.create_window(ctrl_x, center_y, window=controls, anchor="w")
+
+        self.apply_button = RoundedButton(
+            canvas, "Apply layout", lambda: self.close(True), theme,
+            primary=True, compact=True, radius=7, font_size=8, padx=10, pady=4, outer_bg=theme.panel,
+        )
+        self.cancel_button = RoundedButton(
+            canvas, "Cancel", lambda: self.close(False), theme,
+            compact=True, radius=7, font_size=8, padx=9, pady=4, outer_bg=theme.panel,
+        )
         right_items = [
             (canvas.create_window(0, center_y, window=self.apply_button, anchor="e"), self.apply_button),
             (canvas.create_window(0, center_y, window=self.cancel_button, anchor="e"), self.cancel_button),
@@ -403,42 +457,71 @@ class LayoutEditor:
         state = {"width": 0}
 
         def layout_header(event=None):
-            width = max(1, event.width if event is not None else canvas.winfo_width())
-            if width <= 1:
-                return
+            req_ctrl_w = max(460, controls.winfo_reqwidth())
+            req_right_w = sum(max(w.winfo_width(), w.winfo_reqwidth()) + 6 for _, w in right_items) + 18
+            target_w = min(max(ctrl_x + req_ctrl_w + req_right_w, 860), max(860, self.screen[2] - 40))
+            if target_w != int(canvas["width"]):
+                canvas.configure(width=target_w)
+            width = target_w
             if width != state["width"]:
                 state["width"] = width
-                backdrop = render_header_backdrop(theme, width, banner_h)
-                if backdrop is not None:
-                    bg_photo = ImageTk.PhotoImage(backdrop, master=self.window)
+                art = render_header_backdrop(theme, width, banner_h)
+                if art is not None:
+                    # Smooth gradient: subtle theme banner behind logo/wordmark fading into solid theme.panel for seamless controls
+                    panel_rgba = hex_to_rgba(theme.panel, 255)
+                    bg_rgba = art.convert("RGBA")
+                    overlay = Image.new("RGBA", (width, banner_h), panel_rgba)
+                    fade = Image.new("L", (width, 1), 255)
+                    fade_px = fade.load()
+                    art_end = max(120, min(width - 40, ctrl_x + 12))
+                    for px_x in range(width):
+                        if px_x < art_end:
+                            t_f = max(0.0, min(1.0, (px_x - 40) / max(1.0, float(art_end - 40))))
+                            fade_px[px_x, 0] = int(round(115 + 140 * t_f))
+                        else:
+                            fade_px[px_x, 0] = 255
+                    alpha_mask = fade.resize((width, banner_h))
+                    merged = Image.composite(overlay, bg_rgba, alpha_mask)
+                    # Clip to crisp 2x-supersampled rounded pill with 1px panel_border
+                    aa = 2
+                    sw, sh = width * aa, banner_h * aa
+                    mask = Image.new("L", (sw, sh), 0)
+                    ImageDraw.Draw(mask).rounded_rectangle((aa, aa, sw - aa - 1, sh - aa - 1), radius=10 * aa, fill=255)
+                    mask_small = mask.resize((width, banner_h), Image.Resampling.LANCZOS)
+                    pill = Image.new("RGBA", (width, banner_h), hex_to_rgba(canvas_bg, 255))
+                    pill.paste(merged, (0, 0), mask_small)
+                    rim_im = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+                    ImageDraw.Draw(rim_im).rounded_rectangle(
+                        (aa, aa, sw - aa - 1, sh - aa - 1), radius=10 * aa,
+                        outline=hex_to_rgba(theme.panel_border, 255), width=aa,
+                    )
+                    pill = Image.alpha_composite(pill, rim_im.resize((width, banner_h), Image.Resampling.LANCZOS))
+                    bg_photo = ImageTk.PhotoImage(pill, master=self.window)
                     self._toolbar_backdrop_photo = bg_photo
                     canvas.itemconfigure(bg_item, image=bg_photo)
             cursor = width - 10
             for win_id, widget in right_items:
                 canvas.coords(win_id, cursor, center_y)
                 cursor -= max(widget.winfo_width(), widget.winfo_reqwidth()) + 6
+            canvas.coords(ctrl_win_id, ctrl_x, center_y)
 
         canvas.bind("<Configure>", layout_header)
         canvas.after_idle(layout_header)
 
+    def _hide_selected_btn(self):
+        if self.selected:
+            self.hidden.add(self.selected)
+            self.selected = None
+            self.group = []
+            self.draw()
+
     def button(self, parent, label, callback, side="left", primary=False, pack=True):
         theme = getattr(self, "theme", None) or get_app_theme()
-        normal = theme.primary if primary else theme.panel_3
-        hover = theme.primary_hover if primary else theme.btn_hover
-        border = theme.primary_border if primary else theme.btn_border
-        hover_border = theme.accent_hi if (theme.name == "Modern" and primary) else (theme.panel_glow if theme.name == "Modern" else border)
-        button = tk.Button(parent, text=label, command=callback, relief="flat", bd=0,
-                           bg=normal,
-                           fg=theme.primary_fg if primary else theme.text,
-                           activebackground=hover,
-                           activeforeground=theme.primary_fg if primary else theme.text,
-                           disabledforeground=theme.muted, padx=8, pady=4,
-                           highlightthickness=1,
-                           highlightbackground=border,
-                           highlightcolor=theme.accent,
-                           font=("Segoe UI", 9, "bold"), cursor="hand2")
-        button.bind("<Enter>", lambda _e: button.config(bg=hover, highlightbackground=hover_border) if button["state"] != "disabled" else None)
-        button.bind("<Leave>", lambda _e: button.config(bg=normal, highlightbackground=border))
+        button = RoundedButton(
+            parent, label, callback, theme,
+            primary=primary, compact=True, radius=7, font_size=8, padx=9, pady=4,
+            outer_bg=parent.cget("bg"),
+        )
         if pack:
             button.pack(side=side, padx=2)
         return button
@@ -616,6 +699,8 @@ class LayoutEditor:
         self.skill_glow_job = self.window.after(round(CD_GLOW_FRAME_SECONDS * 1000), self.update_skill_glows)
 
     def filter_changed(self, *_):
+        if getattr(self, "_query_is_placeholder", False):
+            return
         self.group = [key for key in self.group if self.matches(key)]
         if self.selected not in self.group:
             self.picking_target = False
@@ -624,6 +709,8 @@ class LayoutEditor:
         self.draw()
 
     def matches(self, key):
+        if getattr(self, "_query_is_placeholder", False):
+            return True
         return self.query.get().strip().casefold() in self.label(key).casefold()
 
     def draw_grid(self):
@@ -632,12 +719,19 @@ class LayoutEditor:
         if self.grid.get() and (self.intro is None or getattr(self, "_intro_settled", False)):
             theme = getattr(self, "theme", None) or get_app_theme()
             _, _, width, height = self.screen
-            ink = theme.accent if self.bright_grid.get() else theme.grid_dim
+            ink = theme.accent if self.bright_grid.get() else mix_hex(theme.ink, theme.grid_dim, 0.42)
             step, _ = GRID_SIZES[self.grid_size]
             for x in range(0, width, step):
-                c.create_line(x, 0, x, height, fill=ink, dash=(1, 7), tags="grid")
+                c.create_line(x, 0, x, height, fill=ink, dash=(1, max(7, step - 1)), tags="grid")
             for y in range(0, height, step):
-                c.create_line(0, y, width, y, fill=ink, dash=(1, 7), tags="grid")
+                c.create_line(0, y, width, y, fill=ink, dash=(1, max(7, step - 1)), tags="grid")
+            # Crisp subtle solid center crosshair axes and diamond reticle (matching layout_editor_after.png)
+            cx, cy = width // 2, height // 2
+            axis_col = mix_hex(theme.ink, theme.accent, 0.36)
+            c.create_line(cx, 0, cx, height, fill=axis_col, width=1, tags="grid")
+            c.create_line(0, cy, width, cy, fill=axis_col, width=1, tags="grid")
+            r = 18
+            c.create_polygon(cx, cy - r, cx + r, cy, cx, cy + r, cx - r, cy, fill="", outline=axis_col, width=1, tags="grid")
             c.tag_lower("grid")
 
     def _fit_slot_coordinates(self, x, y, width, height):
@@ -674,15 +768,38 @@ class LayoutEditor:
         self.hit_order = names
         coordinates = []
         show_coordinates = self.coordinates.get()
+        _SEMANTIC_TINTS = {
+            "life": "#b8353b",
+            "shield": "#3db6d4",
+            "mana": "#3878d4",
+            "ward": "#7f68d4",
+            "rage": "#d48538",
+            "spirit": "#a97cd8",
+        }
         for key in names:
             x, y, w, h = self.rects[key]
             selected = key in self.group
             target = key in targets
-            body = theme.panel_2 if self.dark_handles.get() else theme.handle_light
-            c.create_rectangle(x, y, x+w-1, y+h-1, fill=theme.panel_3 if selected or target else body,
-                               outline=theme.accent_hi if selected or target else theme.handle_outline,
+            base_body = theme.panel_2 if self.dark_handles.get() else theme.handle_light
+            tint = _SEMANTIC_TINTS.get(key)
+            if tint is None and "buff" in str(key).lower():
+                tint = "#3b9c69"
+            elif tint is None and "debuff" in str(key).lower():
+                tint = "#b84444"
+            if self.dark_handles.get() and tint is not None:
+                body = mix_hex(base_body, tint, 0.24 if selected else 0.14)
+                outline = theme.accent_hi if (selected or target) else mix_hex(theme.handle_outline, tint, 0.45)
+            else:
+                body = theme.panel_3 if (selected or target) else base_body
+                outline = theme.accent_hi if (selected or target) else theme.handle_outline
+            c.create_rectangle(x, y, x+w-1, y+h-1, fill=body,
+                               outline=outline,
                                width=2 if selected else 1,
                                tags=("handles", "snap_target") if target else "handles")
+            if selected:
+                hs = 3
+                for hx, hy in ((x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1)):
+                    c.create_rectangle(hx - hs, hy - hs, hx + hs, hy + hs, fill=theme.accent_hi, outline=theme.bg, tags="handles")
             if skill_glows is not None:
                 for glow_x, glow_y, photo in skill_glows(key):
                     item = c.create_image(glow_x, glow_y, anchor="nw", tags=("handles", "skill_glow"))
@@ -692,14 +809,19 @@ class LayoutEditor:
                 words = label.split()
                 label = words[-1] if key.startswith("skill:") else words[0][:1] + words[-1]
             label_y = y + h / 2
-            label_font = ("Segoe UI", max(6, min(10, h // 2)))
+            label_font = ("Segoe UI", max(6, min(10, h // 2)), "bold" if selected else "normal")
+            rel_ax, rel_ay = centered_position_origin((x, y, w, h), self.screen)
+            rel_x, rel_y = x - rel_ax, y - rel_ay
+            wide_bar = (w >= 120 and h >= 18 and key not in ICON_SLOT_GROUPS and not key.startswith("skill:"))
             if show_coordinates:
-                text, font = f"{x}, {y}", self.coordinate_font
+                text, font = f"{rel_x}, {rel_y}", self.coordinate_font
                 pad = 2 if min(w, h) >= 24 else 1
                 available_height = h - 2 * pad - 1
-                fitted = (self._fit_slot_coordinates(x, y, w - 2 * (pad + 1), available_height)
+                fitted = (self._fit_slot_coordinates(rel_x, rel_y, w - 2 * (pad + 1), available_height)
                           if (key in ICON_SLOT_GROUPS or key.startswith("skill:")) else None)
-                if fitted:
+                if wide_bar:
+                    coordinates.append((x + w - 7, y + h / 2, "e", text, font, selected))
+                elif fitted:
                     text, font, text_height = fitted
                     ax, ay, anchor = x + pad + 1, y + pad, "nw"
                     name_room = available_height - text_height
@@ -709,6 +831,7 @@ class LayoutEditor:
                             (name_font, height) for name_font, height in self.slot_coordinate_fonts if height <= name_room
                         )
                     label_y = max(label_y, y + pad + 1 + text_height + label_height / 2)
+                    coordinates.append((ax, ay, anchor, text, font, selected))
                 else:
                     size = font.measure(text)
                     if h >= 30 and w >= size + 6:
@@ -717,8 +840,11 @@ class LayoutEditor:
                         ax, ay, anchor = x + 3, y + h / 2, "w"
                     else:
                         ax, ay, anchor = x, y - 1, "sw"
-                coordinates.append((ax, ay, anchor, text, font, selected))
-            c.create_text(x+w/2, label_y, text=label, fill=theme.text, font=label_font, tags="handles")
+                    coordinates.append((ax, ay, anchor, text, font, selected))
+            if wide_bar:
+                c.create_text(x + 8, label_y, text=label, fill=theme.text, font=label_font, anchor="w", tags="handles")
+            else:
+                c.create_text(x+w/2, label_y, text=label, fill=theme.text, font=label_font, tags="handles")
         for ax, ay, anchor, text, font, selected in coordinates:
             c.create_text(ax, ay, anchor=anchor, text=text, fill=theme.accent_hi if selected else theme.accent,
                           font=font, tags="handles")
@@ -730,6 +856,8 @@ class LayoutEditor:
         label = f"{count} selected" if count > 1 else self.label(self.selected) if self.selected else "Select element"
         self.selector.configure(text=label + "  \u25be")
         self.actions.configure(state="normal" if count == 1 else "disabled")
+        if hasattr(self, "hide_button"):
+            self.hide_button.configure(state="normal" if count == 1 else "disabled")
         if count > 1:
             self.note.configure(text="")
             self.set_fields("", "")

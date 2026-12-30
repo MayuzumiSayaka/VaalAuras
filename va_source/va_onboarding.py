@@ -16,8 +16,19 @@ from va_debuff_rules import build_starter_pack_rules, normalize_debuff_rules
 from va_effect_glow import EFFECT_GLOW_FPS
 from va_layout_presets import apply_layout, default_layout
 from va_overlay import _animate_resource_textures
-from va_theme import build_ornament_rail, build_panel_sheen, get_app_theme
-from va_ui_kit import ThemeSwatchStrip, apply_dark_titlebar, mix_hex
+from va_theme import APP_THEMES, build_ornament_rail, build_panel_sheen, get_app_theme, hex_to_rgba
+from va_ui_kit import (
+    RoundedButton,
+    RoundedFrame,
+    ThemeSwatchStrip,
+    apply_dark_titlebar,
+    mix_hex,
+)
+
+try:
+    from PIL import Image, ImageDraw, ImageTk
+except ImportError:
+    Image = ImageDraw = ImageTk = None
 
 
 BUILD_STARTERS = (
@@ -219,10 +230,9 @@ class FirstRunSetupDialog:
         if icons := getattr(app, "_window_icons", None):
             win.iconphoto(False, *icons)
 
-        build_ornament_rail(win, theme, height=7).pack(fill="x")
-        self._stepper = tk.Frame(win, bg=theme.panel_2, padx=22, pady=10,
-                                 highlightthickness=1, highlightbackground=theme.line)
+        self._stepper = tk.Frame(win, bg=theme.panel_2, padx=22, pady=12)
         self._stepper.pack(fill="x")
+        tk.Frame(win, bg=theme.line, height=1).pack(fill="x")
         self._header = tk.Frame(win, bg=theme.panel, padx=22, pady=12)
         self._header.pack(fill="x")
         self._step_badge = tk.Label(self._header, text="", bg=theme.panel, fg=theme.accent,
@@ -278,21 +288,31 @@ class FirstRunSetupDialog:
         theme = self.app._app_theme()
         for child in self._stepper.winfo_children():
             child.destroy()
-        self._stepper.configure(bg=theme.panel_2, highlightbackground=theme.line)
+        self._stepper.configure(bg=theme.panel_2)
+        self._step_dot_photos = []
         steps = ((1, "Display & theme"), (2, "Build starter"), (3, "Live check"))
         for idx, (num, label) in enumerate(steps):
             done = num < self.step
             active = num == self.step
             item = tk.Frame(self._stepper, bg=theme.panel_2)
             item.pack(side="left")
-            pill_bg = theme.primary if active else (mix_hex(theme.panel_2, theme.green, 0.25) if done else theme.panel_3)
+            pill_bg = theme.primary if active else (mix_hex(theme.panel_2, theme.green, 0.28) if done else theme.panel_3)
             pill_fg = theme.primary_fg if active else (theme.green if done else theme.muted)
-            pill_rim = theme.accent if active else (theme.green if done else theme.line)
-            tk.Label(
-                item, text="✓" if done else str(num), bg=pill_bg, fg=pill_fg,
-                font=("Segoe UI", 8, "bold"), width=2, pady=1,
-                highlightthickness=1, highlightbackground=pill_rim,
-            ).pack(side="left", padx=(0, 6))
+            pill_rim = theme.accent_hi if active else (theme.green if done else theme.line)
+            dot = tk.Canvas(item, width=22, height=22, bg=theme.panel_2, bd=0, highlightthickness=0)
+            if ImageTk is not None and Image is not None:
+                aa = 4
+                s = 22 * aa
+                im = Image.new("RGBA", (s, s), hex_to_rgba(theme.panel_2, 255))
+                d = ImageDraw.Draw(im)
+                d.ellipse((aa, aa, s - aa - 1, s - aa - 1), fill=hex_to_rgba(pill_bg, 255), outline=hex_to_rgba(pill_rim, 255), width=aa)
+                ph = ImageTk.PhotoImage(im.resize((22, 22), Image.Resampling.LANCZOS), master=dot)
+                self._step_dot_photos.append(ph)
+                dot.create_image(0, 0, image=ph, anchor="nw")
+            else:
+                dot.create_oval(1, 1, 20, 20, fill=pill_bg, outline=pill_rim)
+            dot.create_text(11, 11, text="✓" if done else str(num), fill=pill_fg, font=("Segoe UI", 8, "bold"))
+            dot.pack(side="left", padx=(0, 8))
             tk.Label(
                 item, text=label, bg=theme.panel_2,
                 fg=theme.text if active else (theme.accent_hi if done else theme.muted),
@@ -300,7 +320,7 @@ class FirstRunSetupDialog:
             ).pack(side="left")
             if idx < len(steps) - 1:
                 line_col = theme.accent if done else theme.line
-                tk.Frame(self._stepper, bg=line_col, height=1).pack(side="left", fill="x", expand=True, padx=12)
+                tk.Frame(self._stepper, bg=line_col, height=1).pack(side="left", fill="x", expand=True, padx=14)
 
     def _render_step(self):
         self._clear()
@@ -329,40 +349,87 @@ class FirstRunSetupDialog:
         self._step1_cards = {}
         self._step1_checks = {}
         self._step1_canvases = {}
-        for col, (mode, title, desc) in enumerate((
-            ("Globe", "Globes", "Classic PoE split globes with Ward and Spirit crown arcs."),
-            ("Bars", "Bars", "Each resource rendered in its own crisp horizontal bar."),
+        self._step1_chk_photos = []
+        for col, (mode, title, desc, legend_items) in enumerate((
+            (
+                "Globe",
+                "Globes",
+                "Split dual PoE globes combining Life, ES, and Ward on the left with Mana, Darkness, and Spirit on the right.",
+                (
+                    (("Life", "#e65b65"), ("ES", "#5ce1ff"), ("Ward", "#b596ff")),
+                    (("Mana", "#64a8ff"), ("Dark", "#9ba3b0"), ("Spirit", "#c88bff")),
+                ),
+            ),
+            (
+                "Bars",
+                "Bars",
+                "Full split bars on both flanks showing Ward, ES, Life on the left and Rage, Darkness, Mana, Valour, and Spirit on the right.",
+                (
+                    (("Ward", "#b596ff"), ("ES", "#5ce1ff"), ("Life", "#e65b65")),
+                    (("Rage", "#f0a040"), ("Dark", "#9ba3b0"), ("Mana", "#64a8ff"), ("Valour", "#e5c35e"), ("Spirit", "#c88bff")),
+                ),
+            ),
         )):
             layout = default_layout(mode)
             layout["overlay_graphics"] = preview_theme.name
-            card = tk.Frame(cards, bg=theme.panel_2, highlightthickness=2,
-                            highlightbackground=theme.panel_border, cursor="hand2")
-            card.grid(row=0, column=col, padx=(0, 7) if col == 0 else (7, 0), sticky="nsew")
+            card = RoundedFrame(
+                cards, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
+                radius=10, padx=12, pady=12, cursor="hand2",
+            )
+            card.grid(row=0, column=col, padx=(0, 8) if col == 0 else (8, 0), sticky="nsew")
             self._step1_cards[mode] = card
-            sheen = build_panel_sheen(card, theme)
-            sheen.configure(width=1)
-            sheen.pack(fill="x")
-            preview = tk.Canvas(card, width=286, height=144, bg=preview_theme.ink, highlightthickness=1,
-                                highlightbackground=theme.line, takefocus=False)
-            preview.pack(padx=12, pady=(12, 0))
+
+            well = RoundedFrame(
+                card, bg=preview_theme.ink, border=theme.line, outer_bg=theme.panel_2,
+                radius=8, padx=6, pady=6, cursor="hand2",
+            )
+            well.pack(fill="x")
+            preview = tk.Canvas(well, width=286, height=140, bg=preview_theme.ink, highlightthickness=0, bd=0, takefocus=False)
+            preview.pack()
             self._step1_canvases[mode] = preview
             self._previews.append((preview, app._resource_layout_preview(preview, layout, preview_theme)))
-            details = tk.Frame(card, bg=theme.panel_2, padx=14, pady=10)
-            details.pack(fill="both", expand=True)
-            title_row = tk.Frame(details, bg=theme.panel_2)
-            title_row.pack(fill="x")
-            lbl = tk.Label(title_row, text=title, bg=theme.panel_2, fg=theme.text,
-                           font=(theme.title_font, 14, "bold"))
-            lbl.pack(side="left")
-            chk_badge = tk.Label(
-                title_row, text="✓ Selected", bg=theme.primary, fg=theme.primary_fg,
-                font=("Segoe UI", 8, "bold"), padx=7, pady=1,
-                highlightthickness=1, highlightbackground=theme.primary_border,
-            )
+
+            # Floating circular warm gold checkmark badge in top-right corner of selected preview well
+            chk_badge = tk.Canvas(well, width=22, height=22, bg=preview_theme.ink, bd=0, highlightthickness=0, cursor="hand2")
+            if ImageTk is not None and Image is not None:
+                aa = 4
+                s = 22 * aa
+                im = Image.new("RGBA", (s, s), hex_to_rgba(preview_theme.ink, 255))
+                d = ImageDraw.Draw(im)
+                d.ellipse((aa, aa, s - aa - 1, s - aa - 1), fill=hex_to_rgba(theme.accent, 255))
+                ph = ImageTk.PhotoImage(im.resize((22, 22), Image.Resampling.LANCZOS), master=chk_badge)
+                self._step1_chk_photos.append(ph)
+                chk_badge.create_image(0, 0, image=ph, anchor="nw")
+            else:
+                chk_badge.create_oval(1, 1, 20, 20, fill=theme.accent, outline="")
+            chk_badge.create_text(11, 11, text="✓", fill="#160f0b", font=("Segoe UI", 9, "bold"))
             self._step1_checks[mode] = chk_badge
-            sub = app._label(details, desc, theme.muted, 9, bg=theme.panel_2, wraplength=250, justify="left")
+
+            # Clean per-resource semantic colored legend strip right below the preview
+            leg_row = tk.Frame(well, bg=preview_theme.ink)
+            leg_row.pack(fill="x", pady=(2, 0))
+            leg_children = [leg_row]
+            for l_idx, group_tokens in enumerate(legend_items):
+                grp = tk.Frame(leg_row, bg=preview_theme.ink, cursor="hand2")
+                grp.pack(side="left" if l_idx == 0 else "right", padx=6)
+                leg_children.append(grp)
+                for t_idx, (tok_txt, tok_col) in enumerate(group_tokens):
+                    if t_idx > 0:
+                        sep = tk.Label(grp, text=" · ", bg=preview_theme.ink, fg=theme.muted, font=("Segoe UI", 7), cursor="hand2")
+                        sep.pack(side="left")
+                        leg_children.append(sep)
+                    tlbl = tk.Label(grp, text=tok_txt, bg=preview_theme.ink, fg=tok_col, font=("Segoe UI", 7, "bold"), cursor="hand2")
+                    tlbl.pack(side="left")
+                    leg_children.append(tlbl)
+
+            details = tk.Frame(card, bg=theme.panel_2)
+            details.pack(fill="both", expand=True, pady=(10, 0))
+            lbl = tk.Label(details, text=title, bg=theme.panel_2, fg=theme.text,
+                           font=(theme.title_font, 14, "bold"), anchor="w")
+            lbl.pack(fill="x")
+            sub = app._label(details, desc, theme.muted, 8, bg=theme.panel_2, wraplength=278, justify="left")
             sub.pack(anchor="w", pady=(3, 0))
-            for widget in (card, preview, details, title_row, lbl, sub, chk_badge):
+            for widget in (card, well, preview, *leg_children, details, lbl, sub, chk_badge):
                 widget.bind("<Button-1>", lambda _e, m=mode: self._select_display(m))
 
         self._sync_step1_borders()
@@ -371,11 +438,18 @@ class FirstRunSetupDialog:
         theme_wrap.pack(fill="x", pady=(14, 0))
         app._label(theme_wrap, "OVERLAY & APP THEME", theme.muted, 8, True, bg=theme.panel).pack(anchor="w", pady=(0, 6))
         ThemeSwatchStrip(
-            theme_wrap, self.theme_choice, theme, command=self._refresh_step1_theme_previews, bg=theme.panel,
+            theme_wrap, self.theme_choice, theme, command=self._refresh_step1_theme_previews,
+            bg=theme.panel, horizontal=True,
         ).pack(fill="x")
 
-        app._button(self._footer, "Skip", self.finish, compact=True).pack(side="left")
-        app._button(self._footer, "Next: Build starter  ›", self._goto_step2, primary=True, compact=True).pack(side="right")
+        RoundedButton(
+            self._footer, "Skip setup", self.finish, theme,
+            ghost=True, compact=True, outer_bg=theme.panel,
+        ).pack(side="left")
+        RoundedButton(
+            self._footer, "Next: Build starter  →", self._goto_step2, theme,
+            primary=True, compact=False, radius=8, padx=16, pady=7, outer_bg=theme.panel,
+        ).pack(side="right")
         self._animate_step1()
 
     def _refresh_step1_theme_previews(self):
@@ -401,14 +475,17 @@ class FirstRunSetupDialog:
         chosen = self.display_mode.get()
         for mode, card in self._step1_cards.items():
             active = mode == chosen
-            card.configure(highlightbackground=theme.accent_hi if active else theme.line)
+            if hasattr(card, "set_style"):
+                card.set_style(border=theme.accent_hi if active else theme.line, border_w=2 if active else 1)
+            else:
+                card.configure(highlightbackground=theme.accent_hi if active else theme.line)
             badge = getattr(self, "_step1_checks", {}).get(mode)
             if badge is not None and badge.winfo_exists():
                 if active:
-                    if not badge.winfo_manager():
-                        badge.pack(side="right")
+                    badge.place(relx=1.0, x=-6, y=6, anchor="ne")
+                    tk.Misc.lift(badge)
                 else:
-                    badge.pack_forget()
+                    badge.place_forget()
 
     def _animate_step1(self):
         now = time.monotonic()
