@@ -459,6 +459,7 @@ DEFAULT_SETTINGS = {
     "resource_globe_top": {},
     "resource_globe_texture": "Resource Flow",
     "app_theme": DEFAULT_APP_THEME,
+    "ui_corners": "rounded",
     "skipped_update_version": "",
     "last_manual_update_check": 0.0,
     "overlay_graphics": DEFAULT_OVERLAY_THEME,
@@ -734,6 +735,12 @@ def app_theme_name(settings):
     """Resolve the active application UI theme name."""
     theme = settings.get("app_theme", DEFAULT_APP_THEME) if isinstance(settings, dict) else DEFAULT_APP_THEME
     return theme if theme in APP_THEMES else DEFAULT_APP_THEME
+
+
+def ui_corners_mode(settings) -> str:
+    """Resolve global UI corner style ('rounded' or 'square')."""
+    raw = settings.get("ui_corners", "rounded") if isinstance(settings, dict) else "rounded"
+    return "square" if str(raw).strip().lower() == "square" else "rounded"
 
 
 def new_effect_bar(kind=""):

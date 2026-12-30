@@ -55,7 +55,7 @@ HOTKEY_LABELS = {
     "activate": "Show VaalAuras",
     "calibration": "Recalibration",
     "death_recap": "Open Death Recap",
-    "unlock": "Unlock layout mode",
+    "unlock": "Edit mode",
     "cooldown_modifier": "Toggle skill cooldown modifier",
 }
 

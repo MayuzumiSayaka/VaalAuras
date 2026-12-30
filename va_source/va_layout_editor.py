@@ -25,7 +25,7 @@ from va_layout_anchors import (
 from va_layout_menu import LayoutMenu
 from va_linux import toplevel_window_id as _linux_toplevel_window_id
 from va_theme import KEY, build_ornament_rail, build_panel_sheen, get_app_theme, hex_to_rgba, render_header_backdrop, text_field_options
-from va_ui_kit import RoundedButton, RoundedFrame, TogglePill, mix_hex, render_vector_icon
+from va_ui_kit import RoundedButton, RoundedFrame, TogglePill, mix_hex, render_vector_icon, ui_radius
 
 
 GRID_SIZES = {"Small": (16, LAYOUT_GRID), "Medium": (32, 8), "Large": (64, 16)}
@@ -482,19 +482,29 @@ class LayoutEditor:
                             fade_px[px_x, 0] = 255
                     alpha_mask = fade.resize((width, banner_h))
                     merged = Image.composite(overlay, bg_rgba, alpha_mask)
-                    # Clip to crisp 2x-supersampled rounded pill with 1px panel_border
+                    # Clip to crisp 2x-supersampled pill (respects global rounded/square corners) with 1px panel_border
                     aa = 2
                     sw, sh = width * aa, banner_h * aa
+                    bar_r = ui_radius(10) * aa
                     mask = Image.new("L", (sw, sh), 0)
-                    ImageDraw.Draw(mask).rounded_rectangle((aa, aa, sw - aa - 1, sh - aa - 1), radius=10 * aa, fill=255)
+                    if bar_r > 0:
+                        ImageDraw.Draw(mask).rounded_rectangle((aa, aa, sw - aa - 1, sh - aa - 1), radius=bar_r, fill=255)
+                    else:
+                        ImageDraw.Draw(mask).rectangle((aa, aa, sw - aa - 1, sh - aa - 1), fill=255)
                     mask_small = mask.resize((width, banner_h), Image.Resampling.LANCZOS)
                     pill = Image.new("RGBA", (width, banner_h), hex_to_rgba(canvas_bg, 255))
                     pill.paste(merged, (0, 0), mask_small)
                     rim_im = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
-                    ImageDraw.Draw(rim_im).rounded_rectangle(
-                        (aa, aa, sw - aa - 1, sh - aa - 1), radius=10 * aa,
-                        outline=hex_to_rgba(theme.panel_border, 255), width=aa,
-                    )
+                    if bar_r > 0:
+                        ImageDraw.Draw(rim_im).rounded_rectangle(
+                            (aa, aa, sw - aa - 1, sh - aa - 1), radius=bar_r,
+                            outline=hex_to_rgba(theme.panel_border, 255), width=aa,
+                        )
+                    else:
+                        ImageDraw.Draw(rim_im).rectangle(
+                            (aa, aa, sw - aa - 1, sh - aa - 1),
+                            outline=hex_to_rgba(theme.panel_border, 255), width=aa,
+                        )
                     pill = Image.alpha_composite(pill, rim_im.resize((width, banner_h), Image.Resampling.LANCZOS))
                     bg_photo = ImageTk.PhotoImage(pill, master=self.window)
                     self._toolbar_backdrop_photo = bg_photo

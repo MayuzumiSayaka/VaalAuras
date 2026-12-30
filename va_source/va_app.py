@@ -2607,11 +2607,14 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 perf_mon.record_event("perf", f"Performance graph {'enabled' if enabled else 'disabled'}.")
 
         dock = getattr(self, "_perf_dock", None)
+        right_col = getattr(self, "_right_col", None)
         preview = getattr(self, "preview", None)
         if dock is not None and dock.winfo_exists():
             packed = bool(dock.winfo_manager())
             if enabled and not packed:
-                if preview is not None and preview.winfo_exists() and preview.winfo_manager():
+                if right_col is not None and dock.master is right_col:
+                    dock.pack(side="bottom", fill="x", pady=(10, 0))
+                elif preview is not None and preview.winfo_exists() and preview.winfo_manager():
                     dock.pack(side="bottom", fill="x", padx=14, pady=(0, 10), before=preview)
                 else:
                     dock.pack(side="bottom", fill="x", padx=14, pady=(0, 10))

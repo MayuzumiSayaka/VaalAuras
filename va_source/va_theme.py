@@ -617,22 +617,43 @@ def render_header_backdrop(theme: AppTheme, width: int, height: int):
     scaled_w = max(1, round(master.width * height / max(1, master.height)))
     scaled = master.resize((scaled_w, height), Image.Resampling.LANCZOS)
     if width <= scaled_w:
-        return scaled.crop((0, 0, width, height))
+        out = scaled.crop((0, 0, width, height)).convert("RGBA")
+    else:
+        # Extend wide banners with mirrored tiles from beyond the wordmark.
+        out = Image.new("RGBA", (width, height), hex_to_rgba(theme.bg))
+        out.paste(scaled, (0, 0))
+        tail_x = min(scaled_w - 1, max(1, round(scaled_w * theme.header_tile_start)))
+        tail = scaled.crop((tail_x, 0, scaled_w, height))
+        tail_mirror = ImageOps.mirror(tail)
+        cursor = scaled_w
+        flip = True
+        while cursor < width:
+            chunk = tail_mirror if flip else tail
+            out.paste(chunk, (cursor, 0))
+            cursor += chunk.width
+            flip = not flip
+        out = out.crop((0, 0, width, height)).convert("RGBA")
 
-    # Extend wide banners with mirrored tiles from beyond the wordmark.
-    out = Image.new("RGBA", (width, height), hex_to_rgba(theme.bg))
-    out.paste(scaled, (0, 0))
-    tail_x = min(scaled_w - 1, max(1, round(scaled_w * theme.header_tile_start)))
-    tail = scaled.crop((tail_x, 0, scaled_w, height))
-    tail_mirror = ImageOps.mirror(tail)
-    cursor = scaled_w
-    flip = True
-    while cursor < width:
-        chunk = tail_mirror if flip else tail
-        out.paste(chunk, (cursor, 0))
-        cursor += chunk.width
-        flip = not flip
-    return out.crop((0, 0, width, height))
+    # Smooth edge feathering into theme.bg on top/bottom/right so banner sits softly with zero harsh red edge bleed
+    bg_r, bg_g, bg_b, _ = hex_to_rgba(theme.bg)
+    veil = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    vdraw = ImageDraw.Draw(veil)
+    top_fade = min(10, height // 5)
+    bot_fade = min(16, height // 4)
+    for y in range(top_fade):
+        a = round(145 * ((1.0 - y / max(1.0, float(top_fade))) ** 1.4))
+        vdraw.line([(0, y), (width, y)], fill=(bg_r, bg_g, bg_b, a))
+    for i in range(bot_fade):
+        y = height - 1 - i
+        a = round(190 * ((1.0 - i / max(1.0, float(bot_fade))) ** 1.5))
+        vdraw.line([(0, y), (width, y)], fill=(bg_r, bg_g, bg_b, a))
+    # Subtle dark scrim across the right action zone so glass header buttons stay crisp on all themes
+    scrim_x0 = int(width * 0.48)
+    for x in range(scrim_x0, width):
+        frac = (x - scrim_x0) / max(1.0, float(width - scrim_x0))
+        a = round(78 * min(1.0, frac * 1.4))
+        vdraw.line([(x, 0), (x, height)], fill=(bg_r, bg_g, bg_b, a))
+    return Image.alpha_composite(out, veil)
 
 
 def build_ornament_rail(parent, theme: AppTheme, *, height: int = 8):
@@ -764,7 +785,18 @@ class SmoothCanvasScroller:
 
         started = time.perf_counter()
         self._flushing = True
+        hwnd = 0
+        user32 = None
+        if sys.platform == "win32" and _WIN32_REDRAW_WINDOW is not None:
+            try:
+                if self.canvas.winfo_viewable():
+                    hwnd = self.canvas.winfo_id()
+                    user32 = ctypes.windll.user32
+            except Exception:
+                hwnd = 0
         try:
+            if hwnd and user32 is not None:
+                user32.SendMessageW(hwnd, 0x000B, 0, 0)  # WM_SETREDRAW = FALSE (prevents BitBlt tearing!)
             if moveto is not None:
                 self._orig_yview("moveto", moveto)
             if pages:
@@ -772,10 +804,17 @@ class SmoothCanvasScroller:
             if units:
                 self._orig_yview("scroll", units, "units")
             self.canvas.update_idletasks()
-            self._sync_windows_paint()
         except tk.TclError:
             return
         finally:
+            if hwnd and user32 is not None:
+                try:
+                    user32.SendMessageW(hwnd, 0x000B, 1, 0)  # WM_SETREDRAW = TRUE
+                    _WIN32_REDRAW_WINDOW(hwnd, None, None, 0x0004 | 0x0001 | _RDW_ALLCHILDREN | _RDW_UPDATENOW)
+                except Exception:
+                    pass
+            else:
+                self._sync_windows_paint()
             self._last_paint = time.perf_counter()
             self._flushing = False
 
@@ -814,22 +853,15 @@ class SmoothCanvasScroller:
             self._job = self.canvas.after(wait, self._flush_from_timer)
 
     def scroll(self, number: int, what: str = "units"):
-        if what == "units" and number and self.canvas.winfo_exists() and self.canvas.winfo_viewable():
+        # Crisp immediate tear-free scroll (zero rubber-band wheel lag)
+        old_job = getattr(self, "_glide_job", None)
+        if old_job is not None:
             try:
-                lo, hi = self._orig_yview()
-                span = max(0.001, 1.0 - (hi - lo))
-                # Smooth eased wheel glide (~110ms) instead of abrupt stepped jumps.
-                bbox = self.canvas.bbox("all")
-                total_h = max(1.0, float(bbox[3] - bbox[1])) if bbox else 1000.0
-                step_frac = (number * 46.0) / total_h
-                base = getattr(self, "_anim_target", None)
-                if base is None:
-                    base = lo
-                target = max(0.0, min(span, base + step_frac))
-                self.animate_to(target, duration_ms=110)
-                return
+                self.canvas.after_cancel(old_job)
             except tk.TclError:
                 pass
+            self._glide_job = None
+        self._anim_target = None
         self.yview("scroll", number, what)
 
     def animate_to(self, fraction: float, *, duration_ms: int = 180):

@@ -561,18 +561,33 @@ class DeathRecapWindow:
                 style.theme_use("clam")
         except tk.TclError:
             pass
+        style.layout(
+            "DeathRecap.Vertical.TScrollbar",
+            [
+                (
+                    "Vertical.Scrollbar.trough",
+                    {
+                        "sticky": "ns",
+                        "children": [
+                            ("Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"}),
+                        ],
+                    },
+                )
+            ],
+        )
         style.configure(
             "DeathRecap.Vertical.TScrollbar",
             background=t.panel_3,
             troughcolor=t.panel,
             arrowcolor=t.accent,
-            bordercolor=t.panel,
+            bordercolor=t.panel_border,
             lightcolor=t.panel_3,
             darkcolor=t.panel_3,
             gripcount=0,
+            width=8,
             relief="flat",
         )
-        style.map("DeathRecap.Vertical.TScrollbar", background=[("active", t.accent)])
+        style.map("DeathRecap.Vertical.TScrollbar", background=[("pressed", t.accent_hi), ("active", t.panel_border)])
         style.configure(
             "DeathRecap.TCombobox",
             fieldbackground=t.panel_2,

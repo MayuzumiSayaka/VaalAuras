@@ -115,7 +115,7 @@ class LayoutPreview:
         left_head.pack(side="left")
         tk.Label(
             left_head, text="Edit mode", bg=theme.panel, fg=theme.text,
-            font=(theme.title_font, 15, "bold"),
+            font=("Segoe UI", 15, "bold"),
         ).pack(side="left")
         res_pill = make_rounded_pill_label(
             left_head, f"{REFERENCE_SIZE[0]} × {REFERENCE_SIZE[1]}",
@@ -134,7 +134,7 @@ class LayoutPreview:
         reset_btn.pack(side="right")
 
         layouts = RoundedButton(
-            right_head, "Layouts  ▾", self._open_preview_layouts, theme,
+            right_head, "Layouts  \u25be", self._open_preview_layouts, theme,
             compact=True, radius=7, padx=9, pady=4, outer_bg=theme.panel,
         )
         layouts.pack(side="right", padx=(0, 6))
@@ -197,12 +197,14 @@ class LayoutPreview:
         self._position_bar.place(x=12, rely=1.0, y=-12, anchor="sw")
         self._position_bar.lift()
 
-        # Compact 46px rounded inline Telemetry Strip
+        # Separate modular rounded Telemetry Strip card right below Edit mode (1:1 with vaalauras_after.png!)
         perf_cfg = self.settings.get("perf_monitor", {})
         perf_unit = "pct" if perf_cfg.get("unit") == "pct" else "ms"
+        perf_parent = getattr(self, "_right_col", parent)
+        perf_outer_bg = theme.bg if perf_parent is not parent else theme.panel
         self._perf_dock = RoundedFrame(
-            parent, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
-            radius=9, padx=10, pady=6,
+            perf_parent, bg=theme.panel, border=theme.line, outer_bg=perf_outer_bg,
+            radius=11, padx=12, pady=8,
         )
         self._perf_metric_labels = {}
 
@@ -224,24 +226,29 @@ class LayoutPreview:
             except tk.TclError:
                 pass
 
+        spark_well = RoundedFrame(
+            self._perf_dock, bg=theme.ink, border=theme.line, outer_bg=theme.panel,
+            radius=6, padx=2, pady=2,
+        )
+        spark_well.pack(side="left", padx=(0, 12))
         self._perf_graph = PerfGraphWidget(
-            self._perf_dock, width=104, height=30, bg=theme.ink, border=theme.line, show_border=True,
+            spark_well, width=108, height=30, bg=theme.ink, border=theme.ink, show_border=False,
             unit_mode=perf_unit, compact=True, on_metrics=_on_strip_metrics,
         )
-        self._perf_graph.pack(side="left", padx=(0, 10))
+        self._perf_graph.pack()
 
-        eng_col = tk.Frame(self._perf_dock, bg=theme.panel_2)
-        eng_col.pack(side="left", padx=(0, 12))
-        self._perf_engine_label = self._label(eng_col, "Engine Idle", theme.text, 8, True, bg=theme.panel_2)
+        eng_col = tk.Frame(self._perf_dock, bg=theme.panel)
+        eng_col.pack(side="left", padx=(0, 18))
+        self._perf_engine_label = self._label(eng_col, "Engine Idle", theme.text, 9, True, bg=theme.panel)
         self._perf_engine_label.pack(anchor="w")
         self._perf_mode_label = self._label(
             eng_col,
             "System load (%)" if perf_unit == "pct" else "Frame eq. (ms)",
-            theme.muted, 7, bg=theme.panel_2,
+            theme.muted, 8, bg=theme.panel,
         )
         self._perf_mode_label.pack(anchor="w")
 
-        metrics_row = tk.Frame(self._perf_dock, bg=theme.panel_2)
+        metrics_row = tk.Frame(self._perf_dock, bg=theme.panel)
         metrics_row.pack(side="left", fill="x", expand=True)
         init_zero = "0.0%" if perf_unit == "pct" else "0.00 ms"
         for key, dot_col, tag, default_val in (
@@ -250,20 +257,20 @@ class LayoutPreview:
             ("ram", "#1fb59c", "RAM", "0 MB"),
             ("vram", "#e08a2e", "VRAM", "0 MB"),
         ):
-            cell = tk.Frame(metrics_row, bg=theme.panel_2)
-            cell.pack(side="left", padx=(0, 10))
-            top_l = tk.Frame(cell, bg=theme.panel_2)
+            cell = tk.Frame(metrics_row, bg=theme.panel)
+            cell.pack(side="left", padx=(0, 18))
+            top_l = tk.Frame(cell, bg=theme.panel)
             top_l.pack(anchor="w")
-            tk.Label(top_l, text="●", bg=theme.panel_2, fg=dot_col, font=("Segoe UI", 6)).pack(side="left", padx=(0, 2))
-            tag_lbl = tk.Label(top_l, text=tag, bg=theme.panel_2, fg=theme.muted, font=("Segoe UI", 7, "bold"))
+            tk.Label(top_l, text="●", bg=theme.panel, fg=dot_col, font=("Segoe UI", 7)).pack(side="left", padx=(0, 3))
+            tag_lbl = tk.Label(top_l, text=tag, bg=theme.panel, fg=theme.muted, font=("Segoe UI", 8, "bold"))
             tag_lbl.pack(side="left")
-            val_lbl = tk.Label(cell, text=default_val, bg=theme.panel_2, fg=theme.text, font=("Segoe UI", 8, "bold"))
+            val_lbl = tk.Label(cell, text=default_val, bg=theme.panel, fg=theme.text, font=("Segoe UI", 10, "bold"))
             val_lbl.pack(anchor="w")
             self._perf_metric_labels[key] = val_lbl
             if key == "gpu":
                 self._perf_metric_labels["gpu_tag"] = tag_lbl
 
-        perf_right = tk.Frame(self._perf_dock, bg=theme.panel_2)
+        perf_right = tk.Frame(self._perf_dock, bg=theme.panel)
         perf_right.pack(side="right")
 
         self._perf_pct_var = tk.BooleanVar(value=(perf_unit == "pct"))
@@ -283,16 +290,20 @@ class LayoutPreview:
             command=_on_unit_seg_change,
             compact=True,
             equal_width=False,
-            bg=theme.panel,
+            bg=theme.panel_2,
+            outer_bg=theme.panel,
         )
         self._perf_unit_seg.pack(side="left", padx=(0, 6))
         self._perf_pct_chk = self._perf_unit_seg
-        self._button(perf_right, "Save log", self.save_session_log, compact=True).pack(side="left", padx=(0, 4))
+        self._button(perf_right, "Save log", self.save_session_log, compact=True).pack(side="left", padx=(0, 5))
         self._button(perf_right, "Reset", self._reset_perf_session, compact=True).pack(side="left")
 
         if perf_cfg.get("enabled", False):
-            self._perf_dock.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
-        self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 10))
+            if perf_parent is not parent:
+                self._perf_dock.pack(side="bottom", fill="x", pady=(10, 0))
+            else:
+                self._perf_dock.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
+        self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 14))
         self.preview.bind("<Configure>", lambda _e: self._refresh_preview())
         self.preview.after_idle(lambda: self._refresh_preview() if self.preview.winfo_exists() else None)
 
@@ -312,11 +323,15 @@ class LayoutPreview:
         for axis in ("X", "Y"):
             self._label(bar, axis, theme.muted, 8, True, bg=theme.panel_2).pack(side="left", padx=(0, 4))
             value = tk.StringVar()
+            pill = RoundedFrame(bar, bg=theme.panel, border=theme.line, outer_bg=theme.panel_2, radius=5, padx=5, pady=1)
+            pill.pack(side="left", padx=(0, 8))
             entry = tk.Entry(
-                bar, width=5, textvariable=value, state="disabled", justify="center",
-                **text_field_options(theme, bg=theme.panel),
+                pill, width=5, textvariable=value, state="disabled", justify="center",
+                bg=theme.panel, fg=theme.text, disabledbackground=theme.panel, disabledforeground=theme.muted,
+                insertbackground=theme.accent_hi, relief="flat", bd=0, highlightthickness=0,
+                font=("Segoe UI", 8, "bold"),
             )
-            entry.pack(side="left", padx=(0, 8))
+            entry.pack(side="left")
             entry.bind("<Return>", self._apply_preview_position)
             entry.bind("<FocusOut>", self._apply_preview_position)
             entry.bind("<Escape>", self._preview_escape)
@@ -344,7 +359,7 @@ class LayoutPreview:
         if key in BAR_LABELS:
             if self.settings["resource_display"] == "Globe":
                 return "Left Resource Globe" if key == "life" else "Right Resource Globe"
-            return BAR_LABELS[key]
+            return f"{BAR_LABELS[key]} bar"
         if key in FLASK_LABELS:
             return FLASK_LABELS[key]
         if key.startswith("row:"):
@@ -448,12 +463,12 @@ class LayoutPreview:
                     x, y, w, h = bars[name]
                     px, py = _globe_label_padding(self.preview, self.settings, members, 1, w, values)
                     rects.append((x - px, y - py, w + 2 * px, h + 2 * py))
-        # Leave room around the HUD as drop space.
-        left = min([-420] + [rect[0] - 45 for rect in rects])
-        right = max([420] + [rect[0] + rect[2] + 45 for rect in rects])
-        top = min([-160] + [rect[1] - 65 for rect in rects])
-        bottom = max([250] + [rect[1] + rect[3] + 65 for rect in rects])
-        scale = min(width / (right - left), height / (bottom - top), 1.35)
+        # Leave comfortable drag room around the HUD while scaling up crisply in fullscreen (no giant dead void!).
+        left = min([-380] + [rect[0] - 42 for rect in rects])
+        right = max([380] + [rect[0] + rect[2] + 42 for rect in rects])
+        top = min([-135] + [rect[1] - 54 for rect in rects])
+        bottom = max([165] + [rect[1] + rect[3] + 54 for rect in rects])
+        scale = min(width / (right - left), height / (bottom - top), 1.85)
         return round((width - (left + right) * scale) / 2), round((height - (top + bottom) * scale) / 2), scale
 
     @staticmethod

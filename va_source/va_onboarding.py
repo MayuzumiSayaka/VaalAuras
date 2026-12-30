@@ -213,6 +213,7 @@ class FirstRunSetupDialog:
         self.display_mode = tk.StringVar(value=app.settings.get("resource_display", "Bars"))
         self.theme_choice = tk.StringVar(value=app_theme_name(app.settings))
         self.starter_choice = tk.StringVar(value="life")
+        self.corners_choice = tk.StringVar(value=str(app.settings.get("ui_corners", "rounded") or "rounded"))
         self._previews = []
         self._anim_job = None
         self._poll_job = None
@@ -435,12 +436,36 @@ class FirstRunSetupDialog:
         self._sync_step1_borders()
 
         theme_wrap = tk.Frame(self._content, bg=theme.panel)
-        theme_wrap.pack(fill="x", pady=(14, 0))
+        theme_wrap.pack(fill="x", pady=(12, 0))
         app._label(theme_wrap, "OVERLAY & APP THEME", theme.muted, 8, True, bg=theme.panel).pack(anchor="w", pady=(0, 6))
         ThemeSwatchStrip(
             theme_wrap, self.theme_choice, theme, command=self._refresh_step1_theme_previews,
             bg=theme.panel, horizontal=True,
         ).pack(fill="x")
+
+        corners_wrap = tk.Frame(self._content, bg=theme.panel)
+        corners_wrap.pack(fill="x", pady=(10, 0))
+        app._label(corners_wrap, "CORNER STYLE (APPLIES TO EVERYTHING)", theme.muted, 8, True, bg=theme.panel).pack(side="left")
+
+        def _on_corners_pick():
+            from va_ui_kit import set_ui_corners
+            mode = "square" if self.corners_choice.get() == "square" else "rounded"
+            app.settings["ui_corners"] = mode
+            set_ui_corners(mode)
+            self._render_step()
+
+        from va_ui_kit import SegmentedControl
+        SegmentedControl(
+            corners_wrap,
+            self.corners_choice,
+            (("rounded", "Rounded corners"), ("square", "Square corners")),
+            theme,
+            command=_on_corners_pick,
+            compact=True,
+            equal_width=False,
+            bg=theme.panel_2,
+            outer_bg=theme.panel,
+        ).pack(side="right")
 
         RoundedButton(
             self._footer, "Skip setup", self.finish, theme,
@@ -583,6 +608,13 @@ class FirstRunSetupDialog:
             app.settings["overlay_themes"].clear()
             if chosen_theme != app.settings.get("app_theme"):
                 app.settings["app_theme"] = chosen_theme
+                app.settings["ui_corners"] = "square" if self.corners_choice.get() == "square" else "rounded"
+                app._apply_app_theme()
+                rebuilt = True
+        if not rebuilt:
+            desired_corners = "square" if self.corners_choice.get() == "square" else "rounded"
+            if app.settings.get("ui_corners", "rounded") != desired_corners:
+                app.settings["ui_corners"] = desired_corners
                 app._apply_app_theme()
                 rebuilt = True
         if with_starter and not rebuilt and getattr(app, "_settings_panel", None) is not None and app._settings_panel.winfo_exists():
@@ -622,8 +654,10 @@ class FirstRunSetupDialog:
             text="Start tracking and switch to Path of Exile 2 - checkmarks turn green automatically as each HUD group reads cleanly."
         )
 
-        card = tk.Frame(self._content, bg=theme.panel_2, padx=16, pady=12,
-                        highlightthickness=1, highlightbackground=theme.panel_border)
+        card = RoundedFrame(
+            self._content, bg=theme.panel_2, border=theme.panel_border, outer_bg=theme.panel,
+            radius=10, padx=16, pady=12,
+        )
         card.pack(fill="x", pady=(4, 0))
 
         self._check_rows = {}
@@ -684,6 +718,11 @@ class FirstRunSetupDialog:
                 self.win.destroy()
         except tk.TclError:
             pass
+        desired_corners = "square" if self.corners_choice.get() == "square" else "rounded"
+        if not self._applied_setup and self.app.settings.get("ui_corners", "rounded") != desired_corners:
+            self.app.settings["ui_corners"] = desired_corners
+            self.app._apply_app_theme()
+            self.app._save_settings()
         if not self.manual:
             self.app._save_settings()
             self.app._update_check_job = self.app.root.after(
