@@ -633,7 +633,7 @@ def _render_rounded_box_cached(
 ) -> Image.Image:
     """Cached 2x-supersampled rounded (or crisp square when radius==0) surface with optional vertical gradient."""
     w_i, h_i = max(2, int(w)), max(2, int(h))
-    aa = 2
+    aa = 4 if (w_i * h_i <= 40000) else 2
     sw, sh = w_i * aa, h_i * aa
     img = Image.new("RGBA", (sw, sh), hex_to_rgba(outer_bg, 255))
     pad = max(1, (border_w * aa) // 2)
@@ -1546,23 +1546,23 @@ class SegmentedControl(tk.Canvas):
 
             t = self._theme
             self.delete("all")
+            self._pill_photos = {}
+            self._hov_photos = {}
+            self._pill_img_key = None
+            self._hov_img_key = None
+            hov_fill = mix_hex(self._track_bg, t.panel_3, 0.55)
+            pill_fill = t.primary if self._primary_active else t.panel_3
+            pill_rim = mix_hex(t.primary, "#ffffff", 0.24) if self._primary_active else t.panel_border
             if ImageTk is not None:
                 ph = ImageTk.PhotoImage(_render_rounded_box_img(w, h, self._outer_bg, self._track_bg, t.line, 8, 1), master=self)
                 self._photo = ph
                 self.create_image(0, 0, image=ph, anchor="nw")
+                self._hov_id = self.create_image(inner_pad, inner_pad, anchor="nw", state="hidden")
+                self._pill_id = self.create_image(inner_pad, inner_pad, anchor="nw")
             else:
                 self.create_rectangle(1, 1, w - 2, h - 2, fill=self._track_bg, outline=t.line)
-
-            self._hov_id = self.create_polygon(
-                rounded_rect_points(0, 0, 2, 2, 6), smooth=False,
-                fill=mix_hex(self._track_bg, t.panel_3, 0.55), outline="", state="hidden",
-            )
-            pill_fill = t.primary if self._primary_active else t.panel_3
-            pill_rim = mix_hex(t.primary, "#ffffff", 0.24) if self._primary_active else t.panel_border
-            self._pill_id = self.create_polygon(
-                rounded_rect_points(inner_pad, inner_pad, inner_pad + 10, h - inner_pad, 6),
-                smooth=False, fill=pill_fill, outline=pill_rim, width=1,
-            )
+                self._hov_id = self.create_rectangle(0, 0, 2, 2, fill=hov_fill, outline="", state="hidden")
+                self._pill_id = self.create_rectangle(inner_pad, inner_pad, inner_pad + 10, h - inner_pad, fill=pill_fill, outline=pill_rim, width=1)
             self._txt_ids = [
                 self.create_text((x0 + x1) / 2.0, h / 2.0, text=label, fill=t.muted, font=("Segoe UI", self._font_size, "bold"))
                 for (x0, x1), (_, label) in zip(bounds, self._seg_options)
@@ -1576,17 +1576,51 @@ class SegmentedControl(tk.Canvas):
         frac = self._cur_idx - i0
         px0 = bounds[i0][0] + (bounds[i1][0] - bounds[i0][0]) * frac
         px1 = bounds[i0][1] + (bounds[i1][1] - bounds[i0][1]) * frac
+        ph_h = max(4, h - inner_pad * 2)
+        t = self._theme
+        hov_fill = mix_hex(self._track_bg, t.panel_3, 0.55)
+        pill_fill = t.primary if self._primary_active else t.panel_3
+        pill_rim = mix_hex(t.primary, "#ffffff", 0.24) if self._primary_active else t.panel_border
 
         if 0 <= self._hovered_idx < n and self._seg_options[self._hovered_idx][0] not in self._disabled:
             hx0, hx1 = bounds[self._hovered_idx]
-            self.coords(self._hov_id, *rounded_rect_points(hx0, inner_pad, hx1, h - inner_pad, 6))
+            if ImageTk is not None:
+                hw = max(4, round(hx1 - hx0))
+                hkey = (hw, ph_h, _UI_CORNERS)
+                if self._hov_img_key != hkey:
+                    hph = self._hov_photos.get(hkey)
+                    if hph is None:
+                        hph = ImageTk.PhotoImage(
+                            _render_rounded_box_img(hw, ph_h, self._track_bg, hov_fill, hov_fill, 6, 1),
+                            master=self,
+                        )
+                        self._hov_photos[hkey] = hph
+                    self.itemconfigure(self._hov_id, image=hph)
+                    self._hov_img_key = hkey
+                self.coords(self._hov_id, round(hx0), inner_pad)
+            else:
+                self.coords(self._hov_id, hx0, inner_pad, hx1, h - inner_pad)
             self.itemconfigure(self._hov_id, state="normal")
         else:
             self.itemconfigure(self._hov_id, state="hidden")
 
-        self.coords(self._pill_id, *rounded_rect_points(px0, inner_pad, px1, h - inner_pad, 6))
+        if ImageTk is not None:
+            pw = max(4, round(px1 - px0))
+            pkey = (pw, ph_h, _UI_CORNERS)
+            if self._pill_img_key != pkey:
+                pph = self._pill_photos.get(pkey)
+                if pph is None:
+                    pph = ImageTk.PhotoImage(
+                        _render_rounded_box_img(pw, ph_h, self._track_bg, pill_fill, pill_rim, 6, 1),
+                        master=self,
+                    )
+                    self._pill_photos[pkey] = pph
+                self.itemconfigure(self._pill_id, image=pph)
+                self._pill_img_key = pkey
+            self.coords(self._pill_id, round(px0), inner_pad)
+        else:
+            self.coords(self._pill_id, px0, inner_pad, px1, h - inner_pad)
 
-        t = self._theme
         active_fg = t.primary_fg if self._primary_active else (t.accent_hi if t.name != "Modern" else t.text)
         for i, (val, _label) in enumerate(self._seg_options):
             weight = max(0.0, 1.0 - abs(self._cur_idx - i))
