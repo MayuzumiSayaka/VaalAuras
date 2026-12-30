@@ -411,8 +411,8 @@ class DeathRecapWindow:
         t = self.theme
         self.win = tk.Toplevel(parent, bg=t.bg)
         self.win.title("VaalAuras - Death Recap & Replay")
-        win_w = min(1180, max(960, self.win.winfo_screenwidth() - 40))
-        win_h = min(980, max(640, self.win.winfo_screenheight() - 80))
+        win_w = min(1240, max(980, self.win.winfo_screenwidth() - 40))
+        win_h = min(800, max(640, self.win.winfo_screenheight() - 120))
         self.win.geometry(f"{win_w}x{win_h}")
         self.win.minsize(960, 640)
         self.win.protocol("WM_DELETE_WINDOW", self.close)
@@ -923,9 +923,14 @@ class DeathRecapWindow:
         )
         video_card.pack(side="left", fill="y", padx=(0, 10))
 
+        video_well = RoundedFrame(
+            video_card, bg="#09080c", border=t.line, outer_bg=t.panel,
+            radius=8, padx=2, pady=2,
+        )
+        video_well.pack()
         self._video_canvas = tk.Canvas(
-            video_card, width=528, height=272, bg="#09080c",
-            highlightthickness=1, highlightbackground=t.line, bd=0,
+            video_well, width=528, height=272, bg="#09080c",
+            highlightthickness=0, bd=0,
         )
         self._video_canvas.pack()
 
@@ -1273,24 +1278,26 @@ class DeathRecapWindow:
         if not self._head_zone_pill.winfo_manager():
             self._head_zone_pill.pack(side="left", padx=(10, 0))
 
-        # Metric pills on right of top banner
-        metrics = []
+        # Metric pills on right of top banner (bold bright number + muted unit label)
+        metrics: list[tuple[str, str]] = []
         if poe.get("total_damage") is not None:
-            metrics.append(f"{_fmt_num(poe['total_damage'])} dmg taken")
+            metrics.append((_fmt_num(poe["total_damage"]), "dmg taken"))
         elif entry.get("total_ehp_lost"):
-            metrics.append(f"-{_fmt_num(entry['total_ehp_lost'])} EHP")
+            metrics.append((f"-{_fmt_num(entry['total_ehp_lost'])}", "EHP"))
         if poe.get("window_seconds") is not None:
-            metrics.append(f"{poe['window_seconds']:g} s window")
+            metrics.append((f"{poe['window_seconds']:g} s", "window"))
         if poe.get("hits_taken") is not None:
-            metrics.append(f"{poe['hits_taken']} hits")
+            metrics.append((str(poe["hits_taken"]), "hits"))
         elif entry.get("chunks"):
-            metrics.append(f"{len(entry['chunks'])} hits")
-        for mtxt in metrics:
-            make_rounded_pill_label(
-                self._head_metrics_wrap, mtxt,
-                bg=t.panel_2, fg=t.text, border=t.line, outer_bg=t.panel,
-                font_size=8, bold=True, padx=9, pady=3, radius=6,
-            ).pack(side="left", padx=(0, 6))
+            metrics.append((str(len(entry["chunks"])), "hits"))
+        for val_txt, unit_txt in metrics:
+            mp = RoundedFrame(
+                self._head_metrics_wrap, bg=t.panel_2, border=t.line, outer_bg=t.panel,
+                radius=6, padx=8, pady=3,
+            )
+            mp.pack(side="left", padx=(0, 6))
+            tk.Label(mp, text=val_txt, bg=t.panel_2, fg=t.text, font=("Segoe UI", 8, "bold"), padx=0, bd=0).pack(side="left")
+            tk.Label(mp, text=f" {unit_txt}", bg=t.panel_2, fg=t.muted, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
 
         # Jump initially to the fatal hit frame (or last frame).
         if self._frames:
@@ -1409,10 +1416,12 @@ class DeathRecapWindow:
 
         c.create_image(0, 0, image=photo, anchor="nw")
 
-        # Top-left overlaid rounded pill: Frame X / Y · speed
+        # Top-left overlaid rounded pill: Frame X / Y · speed (auto-sized tightly to text)
+        from va_ui_kit import _get_font
+        pill_f = _get_font(8, True, c)
         speed_txt = (self._speed_var.get() or "0.5x").replace("x", "×")
         tl_txt = f"Frame {idx + 1} / {len(self._frames)} · {speed_txt}"
-        tl_w, tl_h = 138, 22
+        tl_w, tl_h = max(72, pill_f.measure(tl_txt) + 20), 22
         if ImageTk is not None:
             tl_ph = ImageTk.PhotoImage(_render_rounded_box_img(tl_w, tl_h, "#09080c", "#151014", t.panel_border, 6, 1), master=c)
             self._replay_tl_photo = tl_ph
@@ -1421,11 +1430,11 @@ class DeathRecapWindow:
             c.create_rectangle(10, 10, 10 + tl_w, 10 + tl_h, fill="#151014", outline=t.panel_border)
         c.create_text(10 + tl_w // 2, 10 + tl_h // 2, text=tl_txt, fill=t.text, font=("Segoe UI", 8, "bold"))
 
-        # Top-right overlaid rounded crimson pill: timestamp + Fatal hit
+        # Top-right overlaid rounded crimson pill: timestamp + Fatal hit (auto-sized tightly to text)
         is_fatal_area = abs(t_rel - float(self._selected_entry.get("fatal_t_rel", 0.0))) < 0.20
         t_lbl = f"{t_rel:+.2f} s" if abs(t_rel) >= 0.005 else "0.00 s"
         tr_txt = f"{t_lbl} · Fatal hit" if is_fatal_area and self._selected_entry.get("kind") != "near_death" else t_lbl
-        tr_w, tr_h = (138 if "Fatal" in tr_txt else 76), 22
+        tr_w, tr_h = max(62, pill_f.measure(tr_txt) + 20), 22
         tr_bg = "#3e1318" if is_fatal_area else "#151014"
         tr_rim = t.red if is_fatal_area else t.panel_border
         if ImageTk is not None:
@@ -1436,7 +1445,7 @@ class DeathRecapWindow:
             c.create_rectangle(cw - 10 - tr_w, 10, cw - 10, 10 + tr_h, fill=tr_bg, outline=tr_rim)
         c.create_text(cw - 10 - tr_w // 2, 10 + tr_h // 2, text=tr_txt, fill="#ff9ca3" if is_fatal_area else t.text, font=("Segoe UI", 8, "bold"))
 
-        # Integrated bottom HUD bar inside viewport (LIFE + crisp bar + ES / MANA)
+        # Integrated bottom HUD bar inside viewport (LIFE + full-span bar + ES / MANA)
         hud_h = 28
         hud_y0 = ch - hud_h
         c.create_rectangle(0, hud_y0, cw, ch, fill="#100c0e", outline="")
@@ -1446,16 +1455,9 @@ class DeathRecapWindow:
         es_cur = point.get("shield")
         mana_cur = point.get("mana")
         life_str = f"LIFE {_fmt_num(life_cur)} / {_fmt_num(life_max)}" if life_cur is not None else "LIFE --"
-        c.create_text(12, hud_y0 + hud_h // 2, text=life_str, fill="#ff9090", font=("Segoe UI", 8, "bold"), anchor="w")
-
-        bx0, bx1 = 138, cw - 148
-        by0, by1 = hud_y0 + 10, hud_y0 + 18
-        c.create_rectangle(bx0, by0, bx1, by1, fill="#24171a", outline=t.line)
-        if life_cur is not None and life_max:
-            frac = max(0.0, min(1.0, float(life_cur) / max(1.0, float(life_max))))
-            fw = round((bx1 - bx0 - 2) * frac)
-            if fw > 0:
-                c.create_rectangle(bx0 + 1, by0 + 1, bx0 + 1 + fw, by1 - 1, fill="#e5353c", outline="")
+        life_tid = c.create_text(12, hud_y0 + hud_h // 2, text=life_str, fill="#ff9090", font=("Segoe UI", 8, "bold"), anchor="w")
+        lbb = c.bbox(life_tid)
+        left_end = (lbb[2] if lbb else 108) + 12
 
         right_hud = []
         if es_cur is not None:
@@ -1468,6 +1470,15 @@ class DeathRecapWindow:
             bb = c.bbox(tid)
             if bb:
                 rx = bb[0] - 12
+
+        bx0, bx1 = left_end, max(left_end + 32, rx)
+        by0, by1 = hud_y0 + 11, hud_y0 + 17
+        c.create_rectangle(bx0, by0, bx1, by1, fill="#24171a", outline=t.line)
+        if life_cur is not None and life_max:
+            frac = max(0.0, min(1.0, float(life_cur) / max(1.0, float(life_max))))
+            fw = round((bx1 - bx0 - 2) * frac)
+            if fw > 0:
+                c.create_rectangle(bx0 + 1, by0 + 1, bx0 + 1 + fw, by1 - 1, fill="#e5353c", outline="")
 
         self._draw_video_debuffs(c, t_rel, cw, hud_y0 - 2)
 
@@ -1934,10 +1945,10 @@ class DeathRecapWindow:
             full = f"{head_txt} {tail_txt}".strip()
             audit_plain.append(full)
             row = RoundedFrame(
-                ab, bg=t.panel_2, border=t.line, outer_bg=t.panel,
+                ab, bg=t.panel_2, border=t.panel_2, outer_bg=t.panel,
                 radius=7, padx=10, pady=5,
             )
-            row.pack(fill="x", pady=(0, 5))
+            row.pack(fill="x", pady=(0, 4))
             photo = self._status_icon(icon_spec[0], icon_spec[1], 14) if icon_spec else None
             if photo is not None:
                 tk.Label(row, image=photo, bg=t.panel_2, bd=0).pack(side="left", padx=(0, 7))
@@ -1946,10 +1957,10 @@ class DeathRecapWindow:
                 self._audit_dot_photos.append(dph)
                 tk.Label(row, image=dph, bg=t.panel_2, bd=0).pack(side="left", padx=(1, 7))
             else:
-                tk.Label(row, text="●", bg=t.panel_2, fg=dot_col, font=("Segoe UI", 9)).pack(side="left", padx=(0, 6))
-            tk.Label(row, text=head_txt, bg=t.panel_2, fg=t.text, font=("Segoe UI", 8, "bold"), anchor="w").pack(side="left")
+                tk.Label(row, text="●", bg=t.panel_2, fg=dot_col, font=("Segoe UI", 9), padx=0, bd=0).pack(side="left", padx=(0, 6))
+            tk.Label(row, text=head_txt, bg=t.panel_2, fg=t.text, font=("Segoe UI", 8, "bold"), padx=0, bd=0, anchor="w").pack(side="left")
             if tail_txt:
-                tk.Label(row, text=f"  {tail_txt}", bg=t.panel_2, fg=t.muted, font=("Segoe UI", 8), anchor="w").pack(side="left")
+                tk.Label(row, text=f" {tail_txt}", bg=t.panel_2, fg=t.muted, font=("Segoe UI", 8), padx=0, bd=0, anchor="w").pack(side="left")
 
         active_buffs = [str(name).strip() for name in (audit.get("active_buffs") or ()) if str(name).strip()]
         named_debuffs = [

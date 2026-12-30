@@ -1221,7 +1221,7 @@ class SettingsControls:
 
         tk.Frame(nav_panel, bg=theme.line, height=1).pack(fill="x")
 
-        body = tk.Frame(nav_panel, bg=theme.panel, padx=8 if not collapsed else 6, pady=8)
+        body = tk.Frame(nav_panel, bg=theme.panel, padx=10 if not collapsed else 6, pady=8)
         body.pack(fill="both", expand=True)
 
         self._nav_items = {}
@@ -1250,7 +1250,7 @@ class SettingsControls:
         def add_group(group_label, specs, is_hud):
             if not collapsed:
                 tk.Label(
-                    body, text=group_label, bg=theme.panel, fg=theme.muted,
+                    body, text=group_label, bg=theme.panel, fg=mix_hex(theme.panel, theme.muted, 0.72),
                     font=("Segoe UI", 7, "bold"), anchor="w",
                 ).pack(fill="x", padx=6, pady=(6 if not is_hud else 2, 4))
             else:
@@ -2142,8 +2142,8 @@ class SettingsControls:
             ("Y", "frame_y", 0, 2160, 10),
         )):
             col = RoundedFrame(
-                xy_row, bg=theme.panel, border=theme.line, outer_bg=theme.panel_2,
-                radius=6, padx=8, pady=3,
+                xy_row, bg=theme.panel, border=theme.panel_border, outer_bg=theme.panel_2,
+                radius=6, padx=8, pady=4,
             )
             col.grid(row=0, column=idx, sticky="ew", padx=(0, 6) if idx == 0 else 0)
             xy_row.columnconfigure(idx, weight=1, uniform="pos_xy")
@@ -2172,20 +2172,20 @@ class SettingsControls:
         self._check(pos_card, "Show in hideouts & towns", "show_overlay_in_hideouts")
 
         # 3. Combat fade card (master toggle in card header)
-        fade_card, fade_head = make_surface_card(parent, theme, "Combat fade", pady=(0, 4), inner_pady=5)
+        fade_card, fade_head = make_surface_card(parent, theme, "Combat fade", pady=(0, 4), inner_pady=7)
         fade_var = tk.BooleanVar(value=bool(self._get_nested("combat_fade.enabled")))
 
         def _toggle_combat_fade():
             self._set_nested("combat_fade.enabled", bool(fade_var.get()))
             self._appearance_changed()
 
-        TogglePill(fade_head, fade_var, theme, command=_toggle_combat_fade, bg=theme.panel_2).pack(side="right")
+        TogglePill(fade_head, fade_var, theme, command=_toggle_combat_fade, bg=theme.panel_2).pack(side="right", pady=(1, 0))
         self._slider(fade_card, "Out-of-combat opacity", "combat_fade.idle_alpha", *COMBAT_FADE_ALPHA_RANGE, 1, "%")
         self._slider(fade_card, "Combat linger", "combat_fade.linger_seconds", *COMBAT_FADE_LINGER_RANGE, 0.5, " s")
 
         # 4. App behavior card
-        beh_card, _ = make_surface_card(parent, theme, "App behavior", pady=(0, 5), inner_pady=5)
-        self._label(beh_card, "When minimizing", theme.muted, 8, True, bg=theme.panel_2).pack(anchor="w", pady=(0, 2))
+        beh_card, _ = make_surface_card(parent, theme, "App behavior", pady=(0, 5), inner_pady=6)
+        self._label(beh_card, "When minimizing", theme.muted, 8, True, bg=theme.panel_2).pack(anchor="w", pady=(0, 4))
         self._minimize_mode_var = tk.StringVar(
             value="tray" if (bool(self.settings.get("minimize_to_tray", False)) and tray_supported()) else "taskbar"
         )
@@ -2205,9 +2205,10 @@ class SettingsControls:
             theme,
             command=on_minimize_mode_changed,
             disabled_values=frozenset() if tray_supported() else frozenset({"tray"}),
-            compact=True,
+            compact=False,
             bg=theme.panel,
-        ).pack(fill="x", pady=(0, 4))
+            outer_bg=theme.panel_2,
+        ).pack(fill="x", pady=(0, 6))
 
         self._check(beh_card, "Auto-start with PoE2", "auto_start_on_poe2")
         self._check(beh_card, "Auto-save logs on exit", "auto_save_logs")
@@ -3628,45 +3629,25 @@ class SettingsControls:
 
     def _build_skill_settings(self, parent):
         theme = self._app_theme()
-        self._slider(parent, "Alpha", "overlay_alpha.skills", 0, 100, 1, "%")
-        self._build_layout_specific_switch(parent, "skills")
-        self._section_label(parent, "Skill rows")
-        self._check(parent, "Show skills", "skills.enabled", nested=True)
-        self._check(parent, "Separate skill icons", "skills.separate_slots", nested=True)
-        self._slider(parent, "Slot size", "skills.slot_size", 32, 72, 2, " px")
-        self._slider(parent, "Slot gap", "skills.gap", 1, 16, 1, " px")
-        self._button(parent, "Reset skill positions", self._reset_skill_positions,
-                     compact=True).pack(anchor="w", pady=(6, 4))
 
-        self._section_label(parent, "Keybind text")
-        self._check(parent, "Show keybinds", "skills.show_key_text", nested=True)
-        key_anchor_var = tk.StringVar(value=self.settings["skills"].get("key_text_anchor", "Bottom"))
+        # 1. Skill display & layout quick card
+        top_card, _ = make_surface_card(parent, theme, "Skill bar", pady=(0, 8), inner_pady=8)
+        self._check(top_card, "Show skills", "skills.enabled", nested=True)
+        self._check(top_card, "Separate skill icons", "skills.separate_slots", nested=True)
+        self._slider(top_card, "Alpha", "overlay_alpha.skills", 0, 100, 1, "%")
+        self._build_layout_specific_switch(top_card, "skills")
 
-        def change_key_anchor():
-            chosen = key_anchor_var.get()
-            if chosen in KEY_TEXT_ANCHORS:
-                self.settings["skills"]["key_text_anchor"] = chosen
-                self._appearance_changed()
-                self._refresh_preview()
-
-        self._choice(parent, "Position", key_anchor_var, KEY_TEXT_ANCHORS, change_key_anchor, width=14)
-        self._layout_controls["skills.key_text_anchor"] = key_anchor_var.set
-        for label, field in (("Font size", "key_text_size"), ("Horizontal offset", "key_text_x"),
-                             ("Vertical offset", "key_text_y")):
-            low, high = KEY_TEXT_RANGES[field]
-            self._slider(parent, label, f"skills.{field}", low, high, 1, " px")
-
-        self._build_timer_text_settings(parent, "skills", "Cooldown text")
-
-        self._section_label(parent, "Assignments")
-        self._check(parent, "Auto-identify skills", "skills.auto_identify", nested=True)
-        self._check(parent, "Show skill change alerts", "show_skill_change_alerts")
-        self._check(parent, "Auto-switch matching layout", "auto_switch_layout")
-        glow_colors = tk.Frame(parent, bg=theme.panel)
-        glow_colors.pack(fill="x")
+        # 2. Skill slot assignments promoted above the fold so users immediately see slots & Clear
+        assign_card, assign_head = make_surface_card(parent, theme, "Skill slots", pady=(0, 8), inner_pady=8)
+        self._label(assign_head, "Click slot to edit", theme.muted, 8, bg=theme.panel_2).pack(side="right")
+        self._check(assign_card, "Auto-identify skills", "skills.auto_identify", nested=True)
+        self._check(assign_card, "Show skill change alerts", "show_skill_change_alerts")
+        self._check(assign_card, "Auto-switch matching layout", "auto_switch_layout")
+        glow_colors = tk.Frame(assign_card, bg=theme.panel_2)
+        glow_colors.pack(fill="x", pady=(2, 2))
         self._color_swatch(glow_colors, "early_glow", "Glow color", 0)
-        detect_row = tk.Frame(parent, bg=theme.panel)
-        detect_row.pack(fill="x", pady=(2, 6))
+        detect_row = tk.Frame(assign_card, bg=theme.panel_2)
+        detect_row.pack(fill="x", pady=(4, 6))
         self._button(detect_row, "Detect keybinds", self._detect_and_apply_keybinds, compact=True).pack(side="left")
         self._button(detect_row, "Show all slots", self._restore_all_skill_slots, compact=True).pack(side="right")
 
@@ -3690,13 +3671,46 @@ class SettingsControls:
             cd_var.trace_add("write", lambda *_, idx=i, var=cd_var: self._on_skill_cd_changed(idx, var.get()))
             self._skill_cd_vars[sid] = cd_var
 
-        self._skill_assignments_frame = tk.Frame(parent, bg=theme.panel)
+        self._skill_assignments_frame = tk.Frame(assign_card, bg=theme.panel_2)
         self._skill_assignments_frame.pack(fill="x")
         self._render_skill_assignment_rows()
 
-        self._section_label(parent, "Exerted Attack Counter")
-        self._exerted_counters_frame = tk.Frame(parent, bg=theme.panel)
-        self._exerted_counters_frame.pack(fill="x", pady=(2, 4))
+        # 3. Geometry, Keybind & Cooldown text cards
+        geom_card, _ = make_surface_card(parent, theme, "Slot geometry", pady=(0, 8), inner_pady=8)
+        self._slider(geom_card, "Slot size", "skills.slot_size", 32, 72, 2, " px")
+        self._slider(geom_card, "Slot gap", "skills.gap", 1, 16, 1, " px")
+        self._button(geom_card, "Reset skill positions", self._reset_skill_positions,
+                     compact=True).pack(anchor="w", pady=(6, 2))
+
+        kb_card, _ = make_surface_card(parent, theme, "Keybind text", pady=(0, 8), inner_pady=8)
+        self._check(kb_card, "Show keybinds", "skills.show_key_text", nested=True)
+        key_anchor_var = tk.StringVar(value=self.settings["skills"].get("key_text_anchor", "Bottom"))
+
+        def change_key_anchor():
+            chosen = key_anchor_var.get()
+            if chosen in KEY_TEXT_ANCHORS:
+                self.settings["skills"]["key_text_anchor"] = chosen
+                self._appearance_changed()
+                self._refresh_preview()
+
+        self._choice(kb_card, "Position", key_anchor_var, KEY_TEXT_ANCHORS, change_key_anchor, width=14)
+        self._layout_controls["skills.key_text_anchor"] = key_anchor_var.set
+        for label, field in (("Font size", "key_text_size"), ("Horizontal offset", "key_text_x"),
+                             ("Vertical offset", "key_text_y")):
+            low, high = KEY_TEXT_RANGES[field]
+            self._slider(kb_card, label, f"skills.{field}", low, high, 1, " px")
+
+        cd_card, _ = make_surface_card(parent, theme, "Cooldown text", pady=(0, 8), inner_pady=8)
+        self._check(cd_card, "Show timer", "skills.show_cd_text", nested=True)
+        self._check(cd_card, "Whole seconds only", "skills.cd_whole_seconds", nested=True)
+        for label, field in (("Font size", "cd_text_size"), ("Horizontal offset", "cd_text_x"),
+                             ("Vertical offset", "cd_text_y")):
+            low, high = TIMER_TEXT_RANGES[field]
+            self._slider(cd_card, label, f"skills.{field}", low, high, 1, " px")
+
+        ex_card, _ = make_surface_card(parent, theme, "Exerted attack counter", pady=(0, 8), inner_pady=8)
+        self._exerted_counters_frame = tk.Frame(ex_card, bg=theme.panel_2)
+        self._exerted_counters_frame.pack(fill="x", pady=(2, 2))
         self._exerted_counter_widgets = {}
         self._rendered_warcry_keys = ()
         self._render_exerted_counter_controls()
@@ -3716,11 +3730,11 @@ class SettingsControls:
         for slot in self.settings["skills"]["slots"]:
             sid = slot["id"]
             card = tk.Frame(frame, bg=theme.panel, highlightthickness=1, highlightbackground=theme.line,
-                            padx=6, pady=5)
+                            padx=4, pady=5)
             card.pack(fill="x", pady=(0, 5))
             card.columnconfigure(1, weight=1)
             key_entry = tk.Entry(
-                card, textvariable=self._skill_key_vars[sid], width=5, justify="center",
+                card, textvariable=self._skill_key_vars[sid], width=4, justify="center",
                 **self._text_field_options(
                     fg=theme.accent_hi, insertbackground=theme.accent_hi, font=("Segoe UI", 8, "bold"),
                 ),
@@ -3729,36 +3743,36 @@ class SettingsControls:
             self._skill_key_labels[sid] = key_entry
 
             name_var = self._skill_name_vars[sid]
-            picker = ttk.Combobox(card, textvariable=name_var, width=13, style="Vaal.TCombobox")
+            picker = ttk.Combobox(card, textvariable=name_var, width=12, style="Vaal.TCombobox")
             picker.configure(postcommand=lambda combo=picker, var=name_var: combo.configure(
                 values=self.skill_catalog.suggestions(var.get())
             ))
-            picker.grid(row=0, column=1, sticky="ew", padx=5)
+            picker.grid(row=0, column=1, sticky="ew", padx=4)
 
             options = tk.Frame(card, bg=theme.panel)
             options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
             options.columnconfigure(1, weight=1)
             cooldown = tk.Frame(options, bg=theme.panel)
             cooldown.grid(row=0, column=0, sticky="w")
-            self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 3))
+            self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 2))
             tk.Entry(
-                cooldown, textvariable=self._skill_cd_vars[sid], width=5, justify="center",
+                cooldown, textvariable=self._skill_cd_vars[sid], width=4, justify="center",
                 **self._text_field_options(font=("Segoe UI", 8)),
             ).pack(side="left")
             dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
             self._skill_dynamic_cd_vars[sid] = dynamic
             dyn_wrap = tk.Frame(options, bg=theme.panel)
-            dyn_wrap.grid(row=0, column=1, padx=4)
+            dyn_wrap.grid(row=0, column=1, padx=2)
             TogglePill(
                 dyn_wrap, dynamic, theme,
                 command=lambda skill=slot, var=dynamic: self._set_skill_dynamic_cd(skill, var.get()),
-                bg=theme.panel, width=28, height=16,
-            ).pack(side="left", padx=(0, 4))
-            tk.Label(dyn_wrap, text="Dynamic CD", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8)).pack(side="left")
+                bg=theme.panel, width=26, height=15,
+            ).pack(side="left", padx=(0, 3))
+            tk.Label(dyn_wrap, text="Dynamic CD", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
             glow = tk.Frame(options, bg=theme.panel)
             glow.grid(row=0, column=2, sticky="e")
-            self._label(glow, "Glow", theme.muted, 8).pack(side="left", padx=(0, 3))
-            glow_picker = ttk.Combobox(glow, width=6, values=GLOW_STYLES,
+            self._label(glow, "Glow", theme.muted, 8).pack(side="left", padx=(0, 2))
+            glow_picker = ttk.Combobox(glow, width=5, values=GLOW_STYLES,
                                         state="readonly", style="Vaal.TCombobox")
             glow_picker.set(self._skill_glow_style(slot))
             glow_picker.pack(side="left")
@@ -4841,7 +4855,7 @@ class SettingsControls:
             check.pack(side="right", padx=(0, 4))
         else:
             check = ToggleRow(parent, label, variable, self._app_theme(), command=lambda: set_(variable.get()), bg=parent.cget("bg"))
-            check.pack(fill="x", pady=2)
+            check.pack(fill="x", pady=4)
         return check
 
     def _themed_checkbox(self, parent, label, variable, command):

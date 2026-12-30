@@ -1479,17 +1479,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
     def _resource_layout_preview(self, canvas, layout, theme):
         settings = copy.deepcopy(self.settings)
         apply_layout(settings, layout)
-        settings["show_text"] = False
+        if "resource_globe_order" in layout:
+            settings["resource_globe_order"] = tuple(layout["resource_globe_order"])
+        settings["show_text"] = bool(layout.get("_preview_show_text", False))
         width, height = (int(canvas.cget(option)) for option in ("width", "height"))
         if theme.name == "Modern" and ImageTk is not None:
             canvas.backdrop = ImageTk.PhotoImage(render_modern_canvas_backdrop(theme, width, height), master=canvas)
             canvas.create_image(0, 0, image=canvas.backdrop, anchor="nw")
-        inset, corner = 7, 8
-        left, right, top, bottom = inset, width - inset - 1, inset, height - inset - 1
-        canvas.create_polygon(left + corner, top, right - corner, top, right, top + corner,
-                              right, bottom - corner, right - corner, bottom, left + corner, bottom,
-                              left, bottom - corner, left, top + corner, fill="", outline=theme.grid_dim)
-        canvas.create_line(width // 2, 23, width // 2, height - 23, fill=theme.grid_dim)
 
         bars = _editable_layout(settings)[0]
         clusters = ({}, {})
@@ -1497,10 +1493,15 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             x, _, w, _ = rect
             clusters[int(x + w / 2 >= 0)][name] = rect
         bounds = [_group_rect(group.values()) for group in clusters]
-        scale = min((width / 2 - 24) / max(w for _, _, w, _ in bounds),
-                    (height - 36) / max(h for _, _, _, h in bounds))
+        scale = min((width / 2 - 20) / max(w for _, _, w, _ in bounds),
+                    (height - 26) / max(h for _, _, _, h in bounds))
         values = {**SAMPLE_VALUES, "life": (2900, 2450), "mana": (530, 580)}
         views = {}
+        _PREVIEW_BAR_SHORT = {
+            "life": "Life", "shield": "ES", "ward": "Ward", "mana": "Mana",
+            "spirit": "Spirit", "rage": "Rage", "darkness": "Dark", "valour": "Valour",
+        }
+        show_names = bool(layout.get("_preview_show_text", False)) and settings.get("resource_display") != "Globe"
         for index, (cluster, (left, top, sw, sh)) in enumerate(zip(clusters, bounds)):
             ox = (index + .5) * width / 2 - (left + sw / 2) * scale
             oy = height / 2 - (top + sh / 2) * scale
@@ -1508,6 +1509,17 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 rect = round(ox + x * scale), round(oy + y * scale), round(w * scale), round(h * scale)
                 views[name] = _create_resource_bar(canvas, name, rect, settings, scale, scale)
                 _update_resource_bar(canvas, name, views[name], values, settings)
+                if show_names and name in _PREVIEW_BAR_SHORT and rect[3] >= 9:
+                    rx, ry, rw, rh = rect
+                    lbl = _PREVIEW_BAR_SHORT[name]
+                    # Left flank values sit right-aligned -> put name on left; right flank values sit left-aligned -> put name on right.
+                    if index == 0:
+                        tx, anc = rx + 4, "w"
+                    else:
+                        tx, anc = rx + rw - 4, "e"
+                    ty = ry + rh / 2.0
+                    canvas.create_text(tx + 1, ty + 1, text=lbl, fill="#090708", font=("Segoe UI", 6, "bold"), anchor=anc)
+                    canvas.create_text(tx, ty, text=lbl, fill="#f5ede4", font=("Segoe UI", 6, "bold"), anchor=anc)
         return views
 
     def _layout_entries(self, source, load, *, menu=None):

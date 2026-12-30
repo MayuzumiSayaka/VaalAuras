@@ -247,7 +247,7 @@ class FirstRunSetupDialog:
         self._content = tk.Frame(win, bg=theme.panel, padx=22, pady=4)
         self._content.pack(fill="both", expand=True)
 
-        tk.Frame(win, bg=theme.line, height=1).pack(fill="x", pady=(10, 0))
+        tk.Frame(win, bg=theme.line, height=1).pack(fill="x", pady=(14, 0))
         self._footer = tk.Frame(win, bg=theme.panel, padx=22, pady=12)
         self._footer.pack(fill="x")
 
@@ -297,9 +297,9 @@ class FirstRunSetupDialog:
             active = num == self.step
             item = tk.Frame(self._stepper, bg=theme.panel_2)
             item.pack(side="left")
-            pill_bg = theme.primary if active else (mix_hex(theme.panel_2, theme.green, 0.28) if done else theme.panel_3)
-            pill_fg = theme.primary_fg if active else (theme.green if done else theme.muted)
-            pill_rim = theme.accent_hi if active else (theme.green if done else theme.line)
+            pill_bg = mix_hex(theme.primary, "#e04856", 0.35) if active else (mix_hex(theme.panel_2, theme.green, 0.28) if done else theme.panel_3)
+            pill_fg = "#ffffff" if active else (theme.green if done else theme.muted)
+            pill_rim = mix_hex(theme.primary, "#ff8890", 0.35) if active else (theme.green if done else theme.line)
             dot = tk.Canvas(item, width=22, height=22, bg=theme.panel_2, bd=0, highlightthickness=0)
             if ImageTk is not None and Image is not None:
                 aa = 4
@@ -316,7 +316,7 @@ class FirstRunSetupDialog:
             dot.pack(side="left", padx=(0, 8))
             tk.Label(
                 item, text=label, bg=theme.panel_2,
-                fg=theme.text if active else (theme.accent_hi if done else theme.muted),
+                fg=theme.accent_hi if active else (theme.text if done else theme.muted),
                 font=("Segoe UI", 9, "bold" if active else "normal"),
             ).pack(side="left")
             if idx < len(steps) - 1:
@@ -357,8 +357,8 @@ class FirstRunSetupDialog:
                 "Globes",
                 "Split dual PoE globes combining Life, ES, and Ward on the left with Mana, Darkness, and Spirit on the right.",
                 (
-                    (("Life", "#e65b65"), ("ES", "#5ce1ff"), ("Ward", "#b596ff")),
-                    (("Mana", "#64a8ff"), ("Dark", "#9ba3b0"), ("Spirit", "#c88bff")),
+                    (("Life", "#ff5a52"), ("ES", "#65e9ff"), ("Ward", "#74a9ff")),
+                    (("Mana", "#4da6ff"), ("Dark", "#b684d4"), ("Spirit", "#92ff00")),
                 ),
             ),
             (
@@ -366,13 +366,12 @@ class FirstRunSetupDialog:
                 "Bars",
                 "Full split bars on both flanks showing Ward, ES, Life on the left and Rage, Darkness, Mana, Valour, and Spirit on the right.",
                 (
-                    (("Ward", "#b596ff"), ("ES", "#5ce1ff"), ("Life", "#e65b65")),
-                    (("Rage", "#f0a040"), ("Dark", "#9ba3b0"), ("Mana", "#64a8ff"), ("Valour", "#e5c35e"), ("Spirit", "#c88bff")),
+                    (("Ward", "#74a9ff"), ("ES", "#65e9ff"), ("Life", "#ff5a52")),
+                    (("Rage", "#ff5c54"), ("Spirit", "#92ff00"), ("Mana", "#4da6ff"), ("Valour", "#d6a94f"), ("Dark", "#b684d4")),
                 ),
             ),
         )):
-            layout = default_layout(mode)
-            layout["overlay_graphics"] = preview_theme.name
+            layout = self._step1_preview_layout(mode, preview_theme)
             card = RoundedFrame(
                 cards, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
                 radius=10, padx=12, pady=12, cursor="hand2",
@@ -408,18 +407,18 @@ class FirstRunSetupDialog:
 
             # Clean per-resource semantic colored legend strip right below the preview
             leg_row = tk.Frame(well, bg=preview_theme.ink)
-            leg_row.pack(fill="x", pady=(2, 0))
+            leg_row.pack(fill="x", pady=(3, 1))
             leg_children = [leg_row]
             for l_idx, group_tokens in enumerate(legend_items):
                 grp = tk.Frame(leg_row, bg=preview_theme.ink, cursor="hand2")
-                grp.pack(side="left" if l_idx == 0 else "right", padx=6)
+                grp.pack(side="left" if l_idx == 0 else "right", padx=(4, 10) if l_idx == 0 else (10, 4))
                 leg_children.append(grp)
                 for t_idx, (tok_txt, tok_col) in enumerate(group_tokens):
                     if t_idx > 0:
-                        sep = tk.Label(grp, text=" · ", bg=preview_theme.ink, fg=theme.muted, font=("Segoe UI", 7), cursor="hand2")
+                        sep = tk.Label(grp, text="·", bg=preview_theme.ink, fg=theme.muted, font=("Segoe UI", 7), padx=2, bd=0, cursor="hand2")
                         sep.pack(side="left")
                         leg_children.append(sep)
-                    tlbl = tk.Label(grp, text=tok_txt, bg=preview_theme.ink, fg=tok_col, font=("Segoe UI", 7, "bold"), cursor="hand2")
+                    tlbl = tk.Label(grp, text=tok_txt, bg=preview_theme.ink, fg=tok_col, font=("Segoe UI", 7, "bold"), padx=0, bd=0, cursor="hand2")
                     tlbl.pack(side="left")
                     leg_children.append(tlbl)
 
@@ -444,7 +443,7 @@ class FirstRunSetupDialog:
         ).pack(fill="x")
 
         corners_wrap = tk.Frame(self._content, bg=theme.panel)
-        corners_wrap.pack(fill="x", pady=(10, 0))
+        corners_wrap.pack(fill="x", pady=(12, 2))
         app._label(corners_wrap, "CORNER STYLE (APPLIES TO EVERYTHING)", theme.muted, 8, True, bg=theme.panel).pack(side="left")
 
         def _on_corners_pick():
@@ -461,7 +460,7 @@ class FirstRunSetupDialog:
             (("rounded", "Rounded corners"), ("square", "Square corners")),
             theme,
             command=_on_corners_pick,
-            compact=True,
+            compact=False,
             equal_width=False,
             bg=theme.panel_2,
             outer_bg=theme.panel,
@@ -477,6 +476,20 @@ class FirstRunSetupDialog:
         ).pack(side="right")
         self._animate_step1()
 
+    @staticmethod
+    def _step1_preview_layout(mode: str, preview_theme):
+        layout = default_layout(mode)
+        layout["overlay_graphics"] = preview_theme.name
+        if mode == "Globe":
+            # Match right globe legend (Mana left, Darkness right, Spirit purple crown arc on top).
+            layout["bar_visibility"].update(darkness=True, rage=False, spirit=True, valour=False)
+            layout["resource_globe_order"] = (
+                "life", "shield", "ward", "mana", "darkness", "spirit", "rage", "valour", "corrupted blood",
+            )
+        else:
+            layout["_preview_show_text"] = True
+        return layout
+
     def _refresh_step1_theme_previews(self):
         if self.step != 1:
             return
@@ -487,8 +500,7 @@ class FirstRunSetupDialog:
                 continue
             canvas.delete("all")
             canvas.configure(bg=preview_theme.ink)
-            layout = default_layout(mode)
-            layout["overlay_graphics"] = preview_theme.name
+            layout = self._step1_preview_layout(mode, preview_theme)
             self._previews.append((canvas, self.app._resource_layout_preview(canvas, layout, preview_theme)))
 
     def _select_display(self, mode):

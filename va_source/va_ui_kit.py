@@ -1287,7 +1287,7 @@ class TogglePill(tk.Canvas):
             tr_off = t.btn_hover if self._hovered else t.panel_3
             tr_on = t.primary_hover if self._hovered else t.primary
             rm_off = t.panel_border if self._hovered else t.line
-            rm_on = mix_hex(t.primary, "#ffffff", 0.34 if self._hovered else 0.22)
+            rm_on = mix_hex(t.primary, "#ffffff", 0.20 if self._hovered else 0.08)
             kn_off = mix_hex(t.panel_3, t.muted, 0.88 if self._hovered else 0.74)
             kn_on = t.primary_fg
 
@@ -1663,11 +1663,14 @@ class ThemeSwatchStrip(tk.Frame):
         gap_x = 4 if compact else 7
         tile_h = 38 if horizontal else (44 if compact else 56)
         mf = _get_font(8 if horizontal else (7 if compact else 8), True, self)
+        max_req_w = max(
+            ((mf.measure(n) + 38) if horizontal else max(48 if compact else 66, mf.measure(n) + 12))
+            for n in APP_THEME_NAMES
+        )
         for col, name in enumerate(APP_THEME_NAMES):
-            req_w = (mf.measure(name) + 38) if horizontal else max(44 if compact else 66, mf.measure(name) + 16)
-            self.columnconfigure(col, weight=req_w)
+            self.columnconfigure(col, weight=1, uniform="theme_strip")
             c = tk.Canvas(
-                self, height=tile_h, width=req_w, bg=strip_bg,
+                self, height=tile_h, width=max_req_w, bg=strip_bg,
                 bd=0, highlightthickness=0, cursor="hand2",
             )
             c.grid(row=0, column=col, sticky="ew", padx=(0, gap_x) if col < len(APP_THEME_NAMES) - 1 else 0)
@@ -2404,7 +2407,7 @@ class NavRailRow(tk.Canvas):
         self._icon_photos: dict[bool, object] = {}
         self._h = 34
         super().__init__(
-            parent, height=self._h, width=42 if collapsed else 164,
+            parent, height=self._h, width=42 if collapsed else 158,
             bg=theme.panel, bd=0, highlightthickness=0, cursor="hand2",
         )
         self.bind("<Button-1>", self._on_click)
@@ -2483,5 +2486,5 @@ class NavRailRow(tk.Canvas):
             fg = (t.text if t.name == "Modern" else t.accent_hi) if self._active else (t.text if self._hovered else t.muted)
             self.create_text(39, h / 2.0, text=self._title, fill=fg, font=("Segoe UI", 9, "bold"), anchor="w")
             if self._count_text:
-                cfg = t.accent_hi if self._active else t.muted
+                cfg = t.accent_hi if self._active else mix_hex(t.panel, t.muted, 0.78)
                 self.create_text(w - 10, h / 2.0, text=self._count_text, fill=cfg, font=("Segoe UI", 8, "bold"), anchor="e")

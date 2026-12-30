@@ -323,7 +323,7 @@ class LayoutPreview:
         for axis in ("X", "Y"):
             self._label(bar, axis, theme.muted, 8, True, bg=theme.panel_2).pack(side="left", padx=(0, 4))
             value = tk.StringVar()
-            pill = RoundedFrame(bar, bg=theme.panel, border=theme.line, outer_bg=theme.panel_2, radius=5, padx=5, pady=1)
+            pill = RoundedFrame(bar, bg=theme.panel, border=theme.panel_border, outer_bg=theme.panel_2, radius=5, padx=6, pady=2)
             pill.pack(side="left", padx=(0, 8))
             entry = tk.Entry(
                 pill, width=5, textvariable=value, state="disabled", justify="center",
@@ -690,6 +690,11 @@ class LayoutPreview:
                 self._preview_bar_views[name] = _create_resource_bar(
                     bar_canvas, name, rect, self.settings, scale, scale, border_color=border
                 )
+                if selected:
+                    bar_canvas.create_rectangle(
+                        x + ox - 2, y + oy - 2, x + ox + w + 1, y + oy + h + 1,
+                        outline=theme.accent_hi, width=2,
+                    )
             elif selected:
                 canvas.create_rectangle(x + ox, y + oy, x + ox + w, y + oy + h, outline=border, dash=(3, 3))
             self._preview_bars[name] = rect
