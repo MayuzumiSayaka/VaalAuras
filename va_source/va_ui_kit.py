@@ -277,6 +277,49 @@ def mix_hex(color_a: str, color_b: str, weight: float) -> str:
     return f"#{r:02x}{g:02x}{b:02x}"
 
 
+def optimize_window_resize(window) -> None:
+    """Clear Win32 CS_HREDRAW|CS_VREDRAW on Tk window classes so live resizing only paints newly exposed strips."""
+    if sys.platform != "win32":
+        return
+    try:
+        user32 = ctypes.windll.user32
+        if ctypes.sizeof(ctypes.c_void_p) == 8:
+            get_cls = user32.GetClassLongPtrW
+            set_cls = user32.SetClassLongPtrW
+            get_cls.restype = ctypes.c_size_t
+            set_cls.restype = ctypes.c_size_t
+            get_cls.argtypes = [wintypes.HWND, ctypes.c_int]
+            set_cls.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_size_t]
+        else:
+            get_cls = user32.GetClassLongW
+            set_cls = user32.SetClassLongW
+            get_cls.restype = wintypes.DWORD
+            set_cls.restype = wintypes.DWORD
+            get_cls.argtypes = [wintypes.HWND, ctypes.c_int]
+            set_cls.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.DWORD]
+        hwnds = []
+        frame_id = window.wm_frame()
+        if frame_id:
+            hwnds.append(int(frame_id, 16))
+        root_id = window.winfo_id()
+        if root_id:
+            hwnds.append(int(root_id))
+        for child in window.winfo_children():
+            if child.winfo_exists():
+                cid = child.winfo_id()
+                if cid:
+                    hwnds.append(int(cid))
+                    break
+        gcl_style = -26
+        redraw_bits = 0x0003  # CS_VREDRAW | CS_HREDRAW
+        for hw in hwnds:
+            style = get_cls(hw, gcl_style)
+            if style & redraw_bits:
+                set_cls(hw, gcl_style, style & ~redraw_bits)
+    except Exception:
+        pass
+
+
 def apply_dark_titlebar(window, theme: AppTheme | None = None) -> None:
     """Apply Windows DWM immersive dark mode and themed caption color to any Tk window."""
     if sys.platform != "win32":
@@ -284,6 +327,7 @@ def apply_dark_titlebar(window, theme: AppTheme | None = None) -> None:
     resolved = theme or get_app_theme()
     try:
         window.update_idletasks()
+        optimize_window_resize(window)
         frame_id = window.wm_frame()
         if not frame_id:
             return
@@ -954,6 +998,7 @@ class RoundedFrame(tk.Frame):
         self._bg_photo = None
         self._last_size = (0, 0)
         self._painted_corners: str | None = None
+        self._painted_style: tuple | None = None
         self._c_items_built = False
         super().__init__(parent, bg=self._fill_bg, padx=padx, pady=pady, bd=0, highlightthickness=0, cursor=cursor)
         self._bg_lbl = tk.Canvas(self, bg=self._fill_bg, bd=0, highlightthickness=0, cursor=cursor)
@@ -1018,36 +1063,41 @@ class RoundedFrame(tk.Frame):
             tl, tr, bl, br, c = _get_corner_photos(self, rad, bw, self._outer_bg, self._fill_bg, bc)
             if w > c * 2 and h > c * 2:
                 self._bg_photo = (tl, tr, bl, br)
+                style_sig = ("rounded", rad, bw, self._outer_bg, self._fill_bg, bc)
                 cv.coords(self._e_top, c, 0, w - c, bw)
                 cv.coords(self._e_bot, c, h - bw, w - c, h)
                 cv.coords(self._e_lft, 0, c, bw, h - c)
                 cv.coords(self._e_rgt, w - bw, c, w, h - c)
-                for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
-                    cv.itemconfigure(eid, fill=bc, state="normal")
-                cv.itemconfigure(self._c_tl, image=tl, state="normal")
-                cv.coords(self._c_tl, 0, 0)
-                cv.itemconfigure(self._c_tr, image=tr, state="normal")
                 cv.coords(self._c_tr, w, 0)
-                cv.itemconfigure(self._c_bl, image=bl, state="normal")
                 cv.coords(self._c_bl, 0, h)
-                cv.itemconfigure(self._c_br, image=br, state="normal")
                 cv.coords(self._c_br, w, h)
-                tk.Misc.lower(cv)
+                if self._painted_style != style_sig:
+                    self._painted_style = style_sig
+                    for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
+                        cv.itemconfigure(eid, fill=bc, state="normal")
+                    cv.coords(self._c_tl, 0, 0)
+                    cv.itemconfigure(self._c_tl, image=tl, state="normal")
+                    cv.itemconfigure(self._c_tr, image=tr, state="normal")
+                    cv.itemconfigure(self._c_bl, image=bl, state="normal")
+                    cv.itemconfigure(self._c_br, image=br, state="normal")
                 return
 
         # Square corners or tiny transient height during slide animations.
-        for cid in (self._c_tl, self._c_tr, self._c_bl, self._c_br):
-            cv.itemconfigure(cid, state="hidden")
+        style_sig = ("square", bw, bc)
         cv.coords(self._e_top, 0, 0, w, bw)
         cv.coords(self._e_bot, 0, h - bw, w, h)
         cv.coords(self._e_lft, 0, 0, bw, h)
         cv.coords(self._e_rgt, w - bw, 0, w, h)
-        for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
-            cv.itemconfigure(eid, fill=bc, state="normal")
-        tk.Misc.lower(cv)
+        if self._painted_style != style_sig:
+            self._painted_style = style_sig
+            for cid in (self._c_tl, self._c_tr, self._c_bl, self._c_br):
+                cv.itemconfigure(cid, state="hidden")
+            for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
+                cv.itemconfigure(eid, fill=bc, state="normal")
 
     def refresh_corners(self):
         self._painted_corners = None
+        self._painted_style = None
         if not self.winfo_exists() or not self.winfo_ismapped():
             return
         w, h = self.winfo_width(), self.winfo_height()
@@ -1072,6 +1122,7 @@ class RoundedFrame(tk.Frame):
             self._border_w = border_w
             changed = True
         if changed:
+            self._painted_style = None
             w, h = self.winfo_width(), self.winfo_height()
             if w >= 4 and h >= 4:
                 self._paint(w, h)
@@ -1148,9 +1199,16 @@ class RoundedButton(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._on_click)
         self.bind("<Return>", self._on_click)
         self.bind("<space>", self._on_click)
-        self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Map>", self._on_map, add="+")
         self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_configure(self, event=None):
+        w = event.width if event is not None else self.winfo_width()
+        h = event.height if event is not None else self.winfo_height()
+        if (w, h) == getattr(self, "_last_geom", None) and self._painted_corners == _UI_CORNERS:
+            return
+        self._render(rebuild=True)
 
     def _on_map(self, _event=None):
         if self._painted_corners != _UI_CORNERS:
@@ -1750,13 +1808,19 @@ class SegmentedControl(tk.Canvas):
             parent, width=req_w, height=self._height, bg=self._outer_bg,
             bd=0, highlightthickness=0, cursor="hand2", takefocus=True,
         )
-        self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Map>", self._on_map, add="+")
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
         self._trace_id = self._var.trace_add("write", lambda *_: self._on_var_changed())
         self.bind("<Destroy>", self._on_destroy, add="+")
+        self._render()
+
+    def _on_configure(self, event=None):
+        w = event.width if event is not None else self.winfo_width()
+        if getattr(self, "_geom_key", None) == (w, self._height, _UI_CORNERS):
+            return
         self._render()
 
     def _on_map(self, _event=None):
@@ -2023,7 +2087,7 @@ class ThemeSwatchStrip(tk.Frame):
                 bd=0, highlightthickness=0, cursor="hand2",
             )
             c.grid(row=0, column=col, sticky="ew", padx=(0, gap_x) if col < len(APP_THEME_NAMES) - 1 else 0)
-            c.bind("<Configure>", lambda _e, n=name: self._render_tile(n, rebuild=True))
+            c.bind("<Configure>", lambda e, n=name: self._on_tile_configure(n, e))
             c.bind("<Button-1>", lambda _e, n=name: self._choose(n))
             c.bind("<Enter>", lambda _e, n=name: self._set_hover(n, True))
             c.bind("<Leave>", lambda _e, n=name: self._set_hover(n, False))
@@ -2033,6 +2097,12 @@ class ThemeSwatchStrip(tk.Frame):
         self.bind("<Map>", self._on_map, add="+")
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._render_all()
+
+    def _on_tile_configure(self, name: str, event):
+        items = self._tile_items.get(name)
+        if items is not None and items.get("geom") == (max(44, event.width), int(self._tiles[name]["height"]), _UI_CORNERS):
+            return
+        self._render_tile(name, rebuild=True)
 
     def _on_map(self, _event=None):
         if self._painted_corners != _UI_CORNERS:
@@ -2409,10 +2479,16 @@ class RoundedDropdown(tk.Canvas):
         self.bind("<Enter>", lambda _e: self._set_hover(True))
         self.bind("<Leave>", lambda _e: self._set_hover(False))
         self.bind("<ButtonRelease-1>", self._open_menu)
-        self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Map>", self._on_map, add="+")
         self._trace_id = self._var.trace_add("write", lambda *_: self._render())
         self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_configure(self, event=None):
+        w = max(self._min_width, event.width if (event is not None and event.width > 4) else int(self["width"]))
+        if getattr(self, "_last_render_key", None) == (w, self._height, self._hovered, self._disabled, self._var.get(), _UI_CORNERS):
+            return
+        self._render()
 
     def _on_map(self, _event=None):
         if self._painted_corners != _UI_CORNERS:
@@ -2641,6 +2717,7 @@ class RoundedDropdown(tk.Canvas):
         self._painted_corners = _UI_CORNERS
         w = max(self._min_width, self.winfo_width() if self.winfo_width() > 4 else int(self["width"]))
         h = self._height
+        self._last_render_key = (w, h, self._hovered, self._disabled, self._var.get(), _UI_CORNERS)
         t = self._theme
         fill = t.panel_3 if self._hovered else self._fill
         rim = t.panel_border if self._hovered else t.line
@@ -2704,10 +2781,16 @@ class RoundedSlider(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Enter>", lambda _e: self._set_hover(True))
         self.bind("<Leave>", lambda _e: self._set_hover(False))
-        self.bind("<Configure>", lambda _e: self._render(rebuild=True))
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Map>", self._on_map, add="+")
         self._trace_id = self._var.trace_add("write", lambda *_: self._render(rebuild=False))
         self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_configure(self, event=None):
+        w = max(24, event.width if (event is not None and event.width > 4) else int(self["width"]))
+        if self._geom_w == w and self._track_id is not None and self._painted_corners == _UI_CORNERS:
+            return
+        self._render(rebuild=True)
 
     def _on_map(self, _event=None):
         if self._painted_corners != _UI_CORNERS:
@@ -2873,8 +2956,14 @@ class NavRailRow(tk.Canvas):
         self.bind("<Button-1>", self._on_click)
         self.bind("<Enter>", lambda _e: self._set_hover(True))
         self.bind("<Leave>", lambda _e: self._set_hover(False))
-        self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Configure>", self._on_configure)
         self.bind("<Map>", self._on_map, add="+")
+        self._render()
+
+    def _on_configure(self, event=None):
+        w = max(34, event.width if (event is not None and event.width > 4) else int(self["width"]))
+        if getattr(self, "_last_render_w", None) == w and self._painted_corners == _UI_CORNERS:
+            return
         self._render()
 
     def _on_map(self, _event=None):
@@ -2925,6 +3014,7 @@ class NavRailRow(tk.Canvas):
         h = self._h
         t = self._theme
         self._painted_corners = _UI_CORNERS
+        self._last_render_w = w
 
         if self._active:
             fill = mix_hex(t.panel_2, t.accent, 0.12) if t.name != "Modern" else t.panel_3

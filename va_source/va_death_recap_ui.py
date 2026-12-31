@@ -64,13 +64,36 @@ class _StructuredCardList(tk.Frame):
         self._inner = tk.Frame(self._canvas, bg=bg)
         self._win_id = self._canvas.create_window((0, 0), window=self._inner, anchor="nw")
         self._canvas.pack(side="left", fill="both", expand=True)
+        self._last_w = 0
+        self._last_h = 0
+        self._content_h = 0
         self._inner.bind("<Configure>", self._sync_scrollregion)
         self._canvas.bind("<Configure>", self._on_canvas_cfg)
         self._scroll_packed = False
 
+    def _toggle_scrollbar(self, view_h: int | None = None) -> None:
+        if not self._canvas.winfo_exists():
+            return
+        vh = self._canvas.winfo_height() if view_h is None else view_h
+        need = self._content_h > max(10, vh + 2)
+        if need and not self._scroll_packed:
+            self._scroll.pack(side="right", fill="y")
+            self._scroll_packed = True
+        elif not need and self._scroll_packed:
+            self._scroll.pack_forget()
+            self._scroll_packed = False
+
     def _on_canvas_cfg(self, event):
-        self._canvas.itemconfigure(self._win_id, width=max(10, event.width))
-        self._sync_scrollregion()
+        w = max(10, event.width)
+        if w != self._last_w:
+            self._last_w = w
+            self._canvas.itemconfigure(self._win_id, width=w)
+        if event.height != self._last_h:
+            self._last_h = event.height
+            if self._content_h > 0:
+                self._toggle_scrollbar(event.height)
+            else:
+                self._sync_scrollregion()
 
     def _sync_scrollregion(self, _event=None):
         if not self._canvas.winfo_exists():
@@ -78,13 +101,8 @@ class _StructuredCardList(tk.Frame):
         bbox = self._canvas.bbox("all")
         if bbox:
             self._canvas.configure(scrollregion=bbox)
-            need = (bbox[3] - bbox[1]) > max(10, self._canvas.winfo_height() + 2)
-            if need and not self._scroll_packed:
-                self._scroll.pack(side="right", fill="y")
-                self._scroll_packed = True
-            elif not need and self._scroll_packed:
-                self._scroll.pack_forget()
-                self._scroll_packed = False
+            self._content_h = bbox[3] - bbox[1]
+            self._toggle_scrollbar()
 
     def _on_yscroll(self, lo, hi):
         self._scroll.set(lo, hi)
@@ -834,6 +852,19 @@ class DeathRecapWindow:
         )
         self._list_scroller = SmoothCanvasScroller(self._list_canvas, self._list_scroll)
         self._list_scroll_packed = False
+        self._list_content_h = 0
+
+        def _toggle_list_sb(view_h: int | None = None):
+            if not self._list_canvas.winfo_exists():
+                return
+            vh = self._list_canvas.winfo_height() if view_h is None else view_h
+            need = self._list_content_h > max(10, vh + 2)
+            if need and not self._list_scroll_packed:
+                self._list_scroll.pack(side="right", fill="y")
+                self._list_scroll_packed = True
+            elif not need and self._list_scroll_packed:
+                self._list_scroll.pack_forget()
+                self._list_scroll_packed = False
 
         def _sync_list_scroll(_e=None):
             if not self._list_canvas.winfo_exists():
@@ -841,23 +872,29 @@ class DeathRecapWindow:
             bbox = self._list_canvas.bbox("all")
             if bbox:
                 self._list_canvas.configure(scrollregion=bbox)
-                need = (bbox[3] - bbox[1]) > max(10, self._list_canvas.winfo_height() + 2)
-                if need and not self._list_scroll_packed:
-                    self._list_scroll.pack(side="right", fill="y")
-                    self._list_scroll_packed = True
-                elif not need and self._list_scroll_packed:
-                    self._list_scroll.pack_forget()
-                    self._list_scroll_packed = False
+                self._list_content_h = bbox[3] - bbox[1]
+                _toggle_list_sb()
 
         self._list_canvas.configure(yscrollcommand=self._list_scroll.set)
         self._list_canvas.pack(side="left", fill="both", expand=True)
         self._list_inner = tk.Frame(self._list_canvas, bg=t.panel)
         self._list_win_id = self._list_canvas.create_window((0, 0), window=self._list_inner, anchor="nw")
+        self._list_last_w = 0
+        self._list_last_h = 0
         self._list_inner.bind("<Configure>", _sync_list_scroll)
-        self._list_canvas.bind("<Configure>", lambda e: (
-            self._list_canvas.itemconfigure(self._list_win_id, width=e.width),
-            _sync_list_scroll(),
-        ))
+
+        def _on_list_cfg(e):
+            if e.width != self._list_last_w:
+                self._list_last_w = e.width
+                self._list_canvas.itemconfigure(self._list_win_id, width=e.width)
+            if e.height != self._list_last_h:
+                self._list_last_h = e.height
+                if self._list_content_h > 0:
+                    _toggle_list_sb(e.height)
+                else:
+                    _sync_list_scroll()
+
+        self._list_canvas.bind("<Configure>", _on_list_cfg)
 
         side_foot = tk.Frame(sidebar, bg=t.panel)
         side_foot.pack(fill="x")
@@ -974,7 +1011,28 @@ class DeathRecapWindow:
             poe_card, height=156, bg=t.panel, highlightthickness=0, bd=0,
         )
         self._damage_bars_canvas.pack(fill="x")
-        self._damage_bars_canvas.bind("<Configure>", lambda _e: self._render_poe_damage_card() if self._selected_entry else None)
+        self._dmg_last_size = (0, 0)
+        self._dmg_resize_job = None
+
+        def _on_dmg_cfg(e):
+            sz = (e.width, e.height)
+            if sz == self._dmg_last_size or not self._selected_entry:
+                return
+            self._dmg_last_size = sz
+            if not self._damage_bars_canvas.winfo_viewable():
+                self._render_poe_damage_card()
+                return
+            if self._dmg_resize_job is not None:
+                try:
+                    self._damage_bars_canvas.after_cancel(self._dmg_resize_job)
+                except tk.TclError:
+                    pass
+            self._dmg_resize_job = self._damage_bars_canvas.after(60, lambda: (
+                setattr(self, "_dmg_resize_job", None),
+                self._render_poe_damage_card() if (self._selected_entry and self._damage_bars_canvas.winfo_exists()) else None,
+            ))
+
+        self._damage_bars_canvas.bind("<Configure>", _on_dmg_cfg)
 
         self._sources_header = tk.Label(
             poe_card, text="TOP DAMAGE SOURCES", bg=t.panel, fg=t.muted,
@@ -1024,7 +1082,28 @@ class DeathRecapWindow:
         self._timeline_canvas.bind("<ButtonRelease-1>", self._on_timeline_release)
         self._timeline_canvas.bind("<Motion>", self._on_timeline_motion)
         self._timeline_canvas.bind("<Leave>", lambda _e: self._hide_timeline_tip())
-        self._timeline_canvas.bind("<Configure>", lambda _e: self._draw_timeline())
+        self._tl_last_size = (0, 0)
+        self._tl_resize_job = None
+
+        def _on_tl_cfg(e):
+            sz = (e.width, e.height)
+            if sz == self._tl_last_size:
+                return
+            self._tl_last_size = sz
+            if not self._timeline_canvas.winfo_viewable():
+                self._draw_timeline()
+                return
+            if self._tl_resize_job is not None:
+                try:
+                    self._timeline_canvas.after_cancel(self._tl_resize_job)
+                except tk.TclError:
+                    pass
+            self._tl_resize_job = self._timeline_canvas.after(60, lambda: (
+                setattr(self, "_tl_resize_job", None),
+                self._draw_timeline() if self._timeline_canvas.winfo_exists() else None,
+            ))
+
+        self._timeline_canvas.bind("<Configure>", _on_tl_cfg)
 
         # 4. Bottom 2-column structured detail cards: Hits & active debuffs | Defense audit
         bottom = tk.Frame(parent, bg=t.bg)
@@ -1074,7 +1153,28 @@ class DeathRecapWindow:
             wrap, height=175, bg=t.panel_2, highlightthickness=1, highlightbackground=t.line, bd=0,
         )
         self._analytics_canvas.pack(fill="x", pady=(0, 10))
-        self._analytics_canvas.bind("<Configure>", lambda _e: self._render_analytics())
+        self._ana_last_size = (0, 0)
+        self._ana_resize_job = None
+
+        def _on_ana_cfg(e):
+            sz = (e.width, e.height)
+            if sz == self._ana_last_size:
+                return
+            self._ana_last_size = sz
+            if not self._analytics_canvas.winfo_viewable():
+                self._render_analytics()
+                return
+            if self._ana_resize_job is not None:
+                try:
+                    self._analytics_canvas.after_cancel(self._ana_resize_job)
+                except tk.TclError:
+                    pass
+            self._ana_resize_job = self._analytics_canvas.after(60, lambda: (
+                setattr(self, "_ana_resize_job", None),
+                self._render_analytics() if self._analytics_canvas.winfo_exists() else None,
+            ))
+
+        self._analytics_canvas.bind("<Configure>", _on_ana_cfg)
         self._analytics_text = self._make_scroll_text(wrap, font=("Segoe UI", 9), padx=12, pady=10, top_pad=0)
 
     def _set_view_mode(self, mode: str) -> None:

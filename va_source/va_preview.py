@@ -177,8 +177,16 @@ class LayoutPreview:
         )
         self._preview_mode_seg.pack(side="right", padx=(0, 6))
 
-        self.preview = tk.Canvas(parent, bg=theme.ink, bd=0, width=120, height=120, takefocus=True,
-                                 highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.line)
+        # Clipping host frame keeps self.preview pinned at (0,0) during live window drags so
+        # Tk's Canvas ConfigureNotify never repaints all 500+ items on every resize pixel.
+        self._preview_host = tk.Frame(
+            parent, bg=theme.ink, bd=0,
+            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.line,
+        )
+        self.preview = tk.Canvas(
+            self._preview_host, bg=theme.ink, bd=0, width=120, height=120, takefocus=True,
+            highlightthickness=0,
+        )
         self._preview_alpha_layers = {}
         self._preview_layout_menu = LayoutMenu(self.root, self.preview, theme=theme)
         self.preview.bind("<ButtonPress-1>", self._preview_press)
@@ -192,8 +200,8 @@ class LayoutPreview:
         for key, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
             self.preview.bind(f"<{key}>", lambda _event, dx=dx, dy=dy: self._nudge_bars(dx, dy))
 
-        # Floating rounded contextual selection pill inside bottom-left of the preview canvas
-        self._position_bar = self._build_preview_position(self.preview)
+        # Floating rounded contextual selection pill inside bottom-left of the preview viewport
+        self._position_bar = self._build_preview_position(self._preview_host)
         self._position_bar.place(x=12, rely=1.0, y=-12, anchor="sw")
         self._position_bar.lift()
 
@@ -303,21 +311,60 @@ class LayoutPreview:
                 self._perf_dock.pack(side="bottom", fill="x", pady=(10, 0))
             else:
                 self._perf_dock.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
-        self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self._preview_host.pack(fill="both", expand=True, padx=14, pady=(0, 14))
+        self.preview.place(x=0, y=0, anchor="nw", width=120, height=120)
+        self._position_bar.lift()
         self._preview_last_w = 0
+        self._preview_last_h = 0
+        self._preview_applied_size = (0, 0)
+        self._preview_resize_job = None
 
-        def _on_preview_configure(event):
-            new_w = getattr(event, "width", 0)
-            old_w = self._preview_last_w
-            self._preview_last_w = new_w
-            if getattr(self, "_nav_sliding", False):
-                if old_w > 0 and new_w > 0 and new_w != old_w:
-                    self.preview.move("all", (new_w - old_w) * 0.5, 0)
+        def _apply_preview_viewport(w: int, h: int) -> None:
+            if not self.preview.winfo_exists():
                 return
+            w_i, h_i = max(2, int(w)), max(2, int(h))
+            if self._preview_applied_size != (w_i, h_i):
+                self._preview_applied_size = (w_i, h_i)
+                self.preview.place_configure(width=w_i, height=h_i)
+                if self._position_bar.winfo_exists():
+                    self._position_bar.lift()
+
+        self._apply_preview_viewport = _apply_preview_viewport
+
+        def _flush_preview_resize():
+            self._preview_resize_job = None
+            if not self._preview_host.winfo_exists() or getattr(self, "_nav_sliding", False):
+                return
+            iw = max(2, self._preview_host.winfo_width() - 2)
+            ih = max(2, self._preview_host.winfo_height() - 2)
+            _apply_preview_viewport(iw, ih)
             self._refresh_preview()
 
-        self.preview.bind("<Configure>", _on_preview_configure)
-        self.preview.after_idle(lambda: self._refresh_preview() if self.preview.winfo_exists() else None)
+        def _on_preview_host_configure(event):
+            new_w = max(2, getattr(event, "width", 0) - 2)
+            new_h = max(2, getattr(event, "height", 0) - 2)
+            old_w, old_h = self._preview_last_w, self._preview_last_h
+            if new_w == old_w and new_h == old_h:
+                return
+            self._preview_last_w, self._preview_last_h = new_w, new_h
+            if getattr(self, "_nav_sliding", False):
+                return
+            if old_w <= 0 or old_h <= 0 or not self._preview_host.winfo_viewable():
+                _apply_preview_viewport(new_w, new_h)
+                self._refresh_preview()
+                return
+            prev_job = self._preview_resize_job
+            if prev_job is not None:
+                try:
+                    self._preview_host.after_cancel(prev_job)
+                except tk.TclError:
+                    pass
+            self._preview_resize_job = self._preview_host.after(85, _flush_preview_resize)
+
+        self._preview_host.bind("<Configure>", _on_preview_host_configure)
+        self._preview_host.after_idle(
+            lambda: _flush_preview_resize() if self._preview_host.winfo_exists() else None
+        )
 
     def _build_preview_position(self, parent):
         theme = self._preview_theme()
@@ -811,7 +858,20 @@ class LayoutPreview:
         self._sync_preview_position(layout)
 
     def _refresh_preview(self, effect_views=None, glow_phase=None):
-        width, height = self.preview.winfo_width(), self.preview.winfo_height()
+        host = getattr(self, "_preview_host", None)
+        if host is not None and host.winfo_exists():
+            hw, hh = host.winfo_width() - 2, host.winfo_height() - 2
+            if hw >= 2 and hh >= 2 and getattr(self, "_preview_resize_job", None) is None and not getattr(self, "_nav_sliding", False):
+                apply_vp = getattr(self, "_apply_preview_viewport", None)
+                if callable(apply_vp):
+                    apply_vp(hw, hh)
+                width, height = hw, hh
+            else:
+                width, height = self._preview_applied_size
+                if width < 2 or height < 2:
+                    width, height = self.preview.winfo_width(), self.preview.winfo_height()
+        else:
+            width, height = self.preview.winfo_width(), self.preview.winfo_height()
         if width < 2 or height < 2:
             return
         sample = self.preview_mode.get() == "Sample"

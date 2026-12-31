@@ -583,11 +583,11 @@ def build_panel_sheen(parent, theme: AppTheme, *, height: int = 3):
         return tk.Frame(parent, bg=theme.panel_glow, height=max(1, min(2, height)))
     h = max(2, min(3, height))
     canvas = tk.Canvas(parent, width=1, height=h, bg=theme.panel, bd=0, highlightthickness=0)
-    state = {"width": 0, "photo": None}
+    state = {"width": 0, "photo": None, "job": None}
 
-    def redraw(event=None):
-        width = max(1, event.width if event is not None else canvas.winfo_width())
-        if width <= 1 or width == state["width"]:
+    def _paint(width: int):
+        state["job"] = None
+        if not canvas.winfo_exists() or width <= 1 or width == state["width"]:
             return
         state["width"] = width
         canvas.delete("all")
@@ -596,6 +596,21 @@ def build_panel_sheen(parent, theme: AppTheme, *, height: int = 3):
         state["photo"] = photo
         canvas._sheen_photo = photo
         canvas.create_image(0, 0, image=photo, anchor="nw")
+
+    def redraw(event=None):
+        width = max(1, event.width if event is not None else canvas.winfo_width())
+        if width <= 1 or width == state["width"]:
+            return
+        if state["width"] == 0 or not canvas.winfo_viewable():
+            _paint(width)
+            return
+        prev = state["job"]
+        if prev is not None:
+            try:
+                canvas.after_cancel(prev)
+            except tk.TclError:
+                pass
+        state["job"] = canvas.after(55, lambda w=width: _paint(w))
 
     canvas.bind("<Configure>", redraw)
     return canvas
@@ -662,11 +677,11 @@ def build_ornament_rail(parent, theme: AppTheme, *, height: int = 8):
         rail_height = max(3, min(4, height)) if theme.name == "Modern" else max(3, height // 2)
         if theme.name == "Modern" and ImageTk is not None:
             canvas = tk.Canvas(parent, height=rail_height, bg=theme.bg, bd=0, highlightthickness=0)
-            state = {"width": 0, "photo": None}
+            state = {"width": 0, "photo": None, "job": None}
 
-            def redraw_modern(event=None):
-                width = max(1, event.width if event is not None else canvas.winfo_width())
-                if width == state["width"]:
+            def _paint_modern(width: int):
+                state["job"] = None
+                if not canvas.winfo_exists() or width <= 1 or width == state["width"]:
                     return
                 state["width"] = width
                 canvas.delete("all")
@@ -675,6 +690,21 @@ def build_ornament_rail(parent, theme: AppTheme, *, height: int = 8):
                 state["photo"] = photo
                 canvas._rail_photo = photo
                 canvas.create_image(0, 0, image=photo, anchor="nw")
+
+            def redraw_modern(event=None):
+                width = max(1, event.width if event is not None else canvas.winfo_width())
+                if width <= 1 or width == state["width"]:
+                    return
+                if state["width"] == 0 or not canvas.winfo_viewable():
+                    _paint_modern(width)
+                    return
+                prev = state["job"]
+                if prev is not None:
+                    try:
+                        canvas.after_cancel(prev)
+                    except tk.TclError:
+                        pass
+                state["job"] = canvas.after(55, lambda w=width: _paint_modern(w))
 
             canvas.bind("<Configure>", redraw_modern)
             return canvas
@@ -687,14 +717,16 @@ def build_ornament_rail(parent, theme: AppTheme, *, height: int = 8):
 
     def redraw(event=None):
         width = max(1, event.width if event is not None else canvas.winfo_width())
-        if width == state["width"]:
+        # Pre-render horizontally tiled metal rail wide once so resizing never re-runs PIL.
+        if width <= state["width"]:
             return
-        state["width"] = width
+        target_w = max(width, 2560)
+        state["width"] = target_w
         canvas.delete("all")
-        banner = render_ornament_rail(theme, width, height)
+        banner = render_ornament_rail(theme, target_w, height)
         if banner is None:
-            canvas.create_rectangle(0, 0, width, height - 1, fill=theme.rail_bar, outline="")
-            canvas.create_line(0, height - 1, width, height - 1, fill=theme.rail_edge)
+            canvas.create_rectangle(0, 0, target_w, height - 1, fill=theme.rail_bar, outline="")
+            canvas.create_line(0, height - 1, target_w, height - 1, fill=theme.rail_edge)
             return
         photo = ImageTk.PhotoImage(banner, master=canvas)
         state["photo"] = photo

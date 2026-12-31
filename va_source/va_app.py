@@ -2713,7 +2713,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         ew = 14
         prev_h0 = preview_panel.winfo_height()
         dock_h = dock.winfo_height() if (not show and dock.winfo_height() > 8) else max(48, dock.winfo_reqheight())
-        preview_cv = getattr(self, "preview", None)
+        preview_cv = getattr(self, "_preview_host", None) or getattr(self, "preview", None)
         tb_h = preview_cv.winfo_y() if (preview_cv is not None and preview_cv.winfo_exists()) else 54
         pad_x = preview_cv.winfo_x() if (preview_cv is not None and preview_cv.winfo_exists()) else 14
         pad_b = 14

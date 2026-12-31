@@ -307,7 +307,15 @@ class _BloodProgressBar(tk.Canvas):
             width // 2, self._bar_h // 2 + 1, text="0%", fill="#fae6e8", font=("Segoe UI", 8, "bold"),
         )
 
-        self.bind("<Configure>", lambda _e: self._render(force=True))
+        self._last_cfg_size = (0, 0)
+
+        def _on_bar_cfg(e):
+            sz = (e.width, e.height)
+            if sz != self._last_cfg_size:
+                self._last_cfg_size = sz
+                self._render(force=True)
+
+        self.bind("<Configure>", _on_bar_cfg)
         self.bind("<Destroy>", lambda _e: self.stop(), add="+")
         self._render(force=True)
 
@@ -848,7 +856,7 @@ class SettingsControls:
             if item_w is not None:
                 kwargs["width"] = item_w
             self._header_action_windows.append((canvas.create_window(0, banner_h // 2, **kwargs), widget, item_w))
-        bg_state = {"width": 0, "photo": None, "art": None}
+        bg_state = {"width": 0, "photo": None, "art": None, "recomp_job": None, "last_layout_w": 0}
 
         def _crop_backdrop(art, x0, y0, x1, y1):
             if art is None:
@@ -861,6 +869,7 @@ class SettingsControls:
             return art.crop((cx0, cy0, cx1, cy1))
 
         def _recomposite_header_widgets():
+            bg_state["recomp_job"] = None
             art = bg_state.get("art")
             if art is None or ImageTk is None or not canvas.winfo_exists():
                 return
@@ -880,7 +889,16 @@ class SettingsControls:
                 if hasattr(widget, "set_backdrop_crop"):
                     widget.set_backdrop_crop(crop)
 
-        def layout_actions(width=None):
+        def _schedule_recomposite():
+            prev = bg_state.get("recomp_job")
+            if prev is not None:
+                try:
+                    canvas.after_cancel(prev)
+                except tk.TclError:
+                    pass
+            bg_state["recomp_job"] = canvas.after(65, _recomposite_header_widgets)
+
+        def layout_actions(width=None, *, immediate_recomposite: bool = True):
             if not canvas.winfo_exists():
                 return
             w = max(1, width if width is not None else canvas.winfo_width())
@@ -897,16 +915,22 @@ class SettingsControls:
                     cursor_x -= actual_w + gap * 2
                 else:
                     cursor_x -= actual_w + gap
-            _recomposite_header_widgets()
+            if immediate_recomposite or not canvas.winfo_viewable():
+                _recomposite_header_widgets()
+            else:
+                _schedule_recomposite()
 
         self._layout_header_actions = layout_actions
         self._recomposite_header_widgets = _recomposite_header_widgets
 
         def redraw_header(event=None):
             width = max(1, event.width if event is not None else canvas.winfo_width())
-            if width != bg_state["width"] and ImageTk is not None:
-                bg_state["width"] = width
-                art = render_header_backdrop(theme, width, banner_h)
+            first_paint = bg_state["width"] == 0
+            # Pre-render backdrop wide enough for 1440p/4K so live window resizing never re-renders PIL art.
+            if width > bg_state["width"] and ImageTk is not None:
+                target_w = max(width, 2560)
+                bg_state["width"] = target_w
+                art = render_header_backdrop(theme, target_w, banner_h)
                 bg_state["art"] = art
                 if art is not None:
                     photo = ImageTk.PhotoImage(art, master=canvas)
@@ -914,7 +938,9 @@ class SettingsControls:
                     canvas._header_bg_photo = photo
                     canvas.itemconfigure(backdrop_item, image=photo)
                     canvas.tag_lower(backdrop_item)
-            layout_actions(width)
+            if width != bg_state["last_layout_w"] or first_paint:
+                bg_state["last_layout_w"] = width
+                layout_actions(width, immediate_recomposite=first_paint)
 
         canvas.bind("<Configure>", redraw_header)
         return 0
@@ -1305,7 +1331,7 @@ class SettingsControls:
             gap1 = max(0, sx0 - start_w)
             gap2 = max(0, rx0 - (sx0 + sw))
             prev_h = preview_panel.winfo_height()
-            preview_cv = getattr(self, "preview", None)
+            preview_cv = getattr(self, "_preview_host", None) or getattr(self, "preview", None)
             tb_h = preview_cv.winfo_y() if (preview_cv is not None and preview_cv.winfo_exists()) else 54
             pad_x = preview_cv.winfo_x() if (preview_cv is not None and preview_cv.winfo_exists()) else 14
             prev_cv_h = preview_cv.winfo_height() if (preview_cv is not None and preview_cv.winfo_exists()) else max(40, prev_h - tb_h - 14)
@@ -1735,26 +1761,46 @@ class SettingsControls:
         self.scroll_inner = tk.Frame(self.scroll_canvas, bg=theme.panel)
         self.scroll_window_id = self.scroll_canvas.create_window((0, 0), window=self.scroll_inner, anchor="nw")
 
+        self._scroll_content_h = 0
+
+        def _toggle_settings_sb(view_h: int | None = None):
+            if not self.scroll_canvas.winfo_exists():
+                return
+            vh = self.scroll_canvas.winfo_height() if view_h is None else view_h
+            need = self._scroll_content_h > max(10, vh + 4)
+            if need and not self._settings_sb_packed:
+                scrollbar.pack(side="right", fill="y", padx=(0, 2), pady=4)
+                self._settings_sb_packed = True
+            elif not need and self._settings_sb_packed:
+                scrollbar.pack_forget()
+                self._settings_sb_packed = False
+
         def _sync_settings_sb(_e=None):
             if not self.scroll_canvas.winfo_exists():
                 return
             bbox = self.scroll_canvas.bbox("all")
             if bbox:
                 self.scroll_canvas.configure(scrollregion=bbox)
-                need = (bbox[3] - bbox[1]) > max(10, self.scroll_canvas.winfo_height() + 4)
-                if need and not self._settings_sb_packed:
-                    scrollbar.pack(side="right", fill="y", padx=(0, 2), pady=4)
-                    self._settings_sb_packed = True
-                elif not need and self._settings_sb_packed:
-                    scrollbar.pack_forget()
-                    self._settings_sb_packed = False
+                self._scroll_content_h = bbox[3] - bbox[1]
+                _toggle_settings_sb()
 
         self._sync_settings_sb = _sync_settings_sb
+        self._scroll_last_w = 0
+        self._scroll_last_h = 0
         self.scroll_inner.bind("<Configure>", _sync_settings_sb)
-        self.scroll_canvas.bind("<Configure>", lambda event: (
-            self.scroll_canvas.itemconfigure(self.scroll_window_id, width=event.width),
-            _sync_settings_sb(),
-        ))
+
+        def _on_scroll_canvas_cfg(event):
+            if event.width != self._scroll_last_w:
+                self._scroll_last_w = event.width
+                self.scroll_canvas.itemconfigure(self.scroll_window_id, width=event.width)
+            if event.height != self._scroll_last_h:
+                self._scroll_last_h = event.height
+                if self._scroll_content_h > 0:
+                    _toggle_settings_sb(event.height)
+                else:
+                    _sync_settings_sb()
+
+        self.scroll_canvas.bind("<Configure>", _on_scroll_canvas_cfg)
 
         self._settings_pages = {}
         self._effect_bar_selectors = {}
