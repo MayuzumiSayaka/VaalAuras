@@ -2006,6 +2006,9 @@ class SettingsControls:
             recomp()
         if hasattr(self, "_refresh_preview"):
             self._refresh_preview()
+        dr = getattr(self, "_death_recap_window", None)
+        if dr is not None and dr.exists() and hasattr(dr, "refresh_corners"):
+            dr.refresh_corners()
 
     def _apply_app_theme(self):
         set_ui_corners(ui_corners_mode(self.settings))
@@ -2918,8 +2921,10 @@ class SettingsControls:
 
         card_bg = parent.cget("bg")
         for action, description in HOTKEY_LABELS.items():
-            row = tk.Frame(parent, bg=theme.panel, padx=8, pady=6,
-                           highlightthickness=1, highlightbackground=theme.line)
+            row = RoundedFrame(
+                parent, bg=theme.panel, border=theme.line, outer_bg=card_bg,
+                radius=7, padx=8, pady=6,
+            )
             row.pack(fill="x", pady=(0, 5))
             self._label(row, description, theme.text, 9, True, bg=theme.panel, wraplength=220, justify="left").pack(anchor="w")
             line = tk.Frame(row, bg=theme.panel)
@@ -3458,8 +3463,10 @@ class SettingsControls:
     def _confirm_delete_bar(self, name):
         theme = self._app_theme()
         previous_focus = self.root.focus_get()
-        prompt = tk.Frame(self.root, bg=theme.panel, padx=14, pady=12,
-                          highlightbackground=theme.accent, highlightthickness=1)
+        prompt = RoundedFrame(
+            self.root, bg=theme.panel, border=theme.accent, outer_bg=theme.bg,
+            radius=10, padx=14, pady=12,
+        )
         confirmed = False
 
         def close(delete=False):
@@ -4247,8 +4254,10 @@ class SettingsControls:
 
         for slot in self.settings["skills"]["slots"]:
             sid = slot["id"]
-            card = tk.Frame(frame, bg=theme.panel, highlightthickness=1, highlightbackground=theme.line,
-                            padx=4, pady=5)
+            card = RoundedFrame(
+                frame, bg=theme.panel, border=theme.line, outer_bg=frame.cget("bg"),
+                radius=7, padx=6, pady=6,
+            )
             card.pack(fill="x", pady=(0, 5))
             card.columnconfigure(1, weight=1)
             key_entry = tk.Entry(
@@ -4330,9 +4339,9 @@ class SettingsControls:
         bar_configs = exerted_bar_configs(self.settings)
         for skill_key, display_name in warcry_skills:
             cfg = exerted_counter_config(self.settings, skill_key)
-            card = tk.Frame(
-                frame, bg=theme.panel_2, padx=8, pady=7,
-                highlightthickness=1, highlightbackground=theme.line,
+            card = RoundedFrame(
+                frame, bg=theme.panel_2, border=theme.line, outer_bg=frame.cget("bg"),
+                radius=7, padx=8, pady=7,
             )
             card.pack(fill="x", pady=(0, 6))
 

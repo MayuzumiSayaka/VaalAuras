@@ -46,6 +46,7 @@ from va_ui_kit import (
     mix_hex,
     render_status_dot,
     render_transparent_rounded_pill,
+    ui_radius,
 )
 
 
@@ -1072,11 +1073,16 @@ class DeathRecapWindow:
             tk.Label(legend, text=sym, bg=t.panel, fg=sym_col, font=("Segoe UI", 8, "bold")).pack(side="left", padx=(10, 3))
             tk.Label(legend, text=lbl_txt, bg=t.panel, fg=t.muted, font=("Segoe UI", 8)).pack(side="left")
 
-        self._timeline_canvas = tk.Canvas(
-            graph_card, height=114, bg="#0d0b0e",
-            highlightthickness=1, highlightbackground=t.line, bd=0, cursor="sb_h_double_arrow",
+        timeline_well = RoundedFrame(
+            graph_card, bg="#0d0b0e", border=t.line, outer_bg=t.panel,
+            radius=8, padx=3, pady=3,
         )
-        self._timeline_canvas.pack(fill="x", pady=(6, 0))
+        timeline_well.pack(fill="x", pady=(6, 0))
+        self._timeline_canvas = tk.Canvas(
+            timeline_well, height=114, bg="#0d0b0e",
+            highlightthickness=0, bd=0, cursor="sb_h_double_arrow",
+        )
+        self._timeline_canvas.pack(fill="x")
         self._timeline_canvas.bind("<Button-1>", self._on_timeline_press)
         self._timeline_canvas.bind("<B1-Motion>", self._on_timeline_drag)
         self._timeline_canvas.bind("<ButtonRelease-1>", self._on_timeline_release)
@@ -1149,10 +1155,15 @@ class DeathRecapWindow:
             font=("Segoe UI", 12, "bold"), anchor="w",
         )
         self._analytics_head.pack(fill="x", pady=(0, 8))
-        self._analytics_canvas = tk.Canvas(
-            wrap, height=175, bg=t.panel_2, highlightthickness=1, highlightbackground=t.line, bd=0,
+        analytics_well = RoundedFrame(
+            wrap, bg=t.panel_2, border=t.line, outer_bg=t.panel,
+            radius=8, padx=4, pady=4,
         )
-        self._analytics_canvas.pack(fill="x", pady=(0, 10))
+        analytics_well.pack(fill="x", pady=(0, 10))
+        self._analytics_canvas = tk.Canvas(
+            analytics_well, height=175, bg=t.panel_2, highlightthickness=0, bd=0,
+        )
+        self._analytics_canvas.pack(fill="x")
         self._ana_last_size = (0, 0)
         self._ana_resize_job = None
 
@@ -1432,12 +1443,15 @@ class DeathRecapWindow:
         self, parent, *, spacing1: int = 0, font=("Segoe UI", 8), padx: int = 8, pady: int = 6, top_pad: int = 5,
     ) -> tk.Text:
         t = self.theme
-        body = tk.Frame(parent, bg=t.panel)
+        body = RoundedFrame(
+            parent, bg=t.panel_2, border=t.line, outer_bg=t.panel,
+            radius=8, padx=4, pady=4,
+        )
         body.pack(fill="both", expand=True, pady=(top_pad, 0))
         scroll = ttk.Scrollbar(body, orient="vertical", style="DeathRecap.Vertical.TScrollbar")
         text = tk.Text(
             body, wrap="word", height=7, padx=padx, pady=pady,
-            **text_area_options(t, font=font),
+            **text_area_options(t, font=font, highlightthickness=0),
         )
         scroll.configure(command=text.yview)
         text.configure(yscrollcommand=scroll.set, spacing1=spacing1)
@@ -1692,13 +1706,20 @@ class DeathRecapWindow:
                 # Colored element dot
                 dot_cy = (y + 6) * aa
                 draw.ellipse((2 * aa, dot_cy - 3 * aa, 8 * aa, dot_cy + 3 * aa), fill=hex_to_rgba(col, 255))
-                # Sleek rounded capsule bar track + fill
+                # Sleek rounded/square capsule bar track + fill (honors global UI corners mode)
                 by0 = (y + 17) * aa
                 by1 = (y + 24) * aa
-                draw.rounded_rectangle((2 * aa, by0, (cw - 4) * aa, by1), radius=4 * aa, fill=hex_to_rgba(t.panel_2, 255))
+                bar_r = ui_radius(4) * aa
+                if bar_r > 0:
+                    draw.rounded_rectangle((2 * aa, by0, (cw - 4) * aa, by1), radius=bar_r, fill=hex_to_rgba(t.panel_2, 255))
+                else:
+                    draw.rectangle((2 * aa, by0, (cw - 4) * aa, by1), fill=hex_to_rgba(t.panel_2, 255))
                 if amt > 0:
                     fill_w = max(8, int((cw - 6) * amt / max_val))
-                    draw.rounded_rectangle((2 * aa, by0, (2 + fill_w) * aa, by1), radius=4 * aa, fill=hex_to_rgba(col, 255))
+                    if bar_r > 0:
+                        draw.rounded_rectangle((2 * aa, by0, (2 + fill_w) * aa, by1), radius=bar_r, fill=hex_to_rgba(col, 255))
+                    else:
+                        draw.rectangle((2 * aa, by0, (2 + fill_w) * aa, by1), fill=hex_to_rgba(col, 255))
             ph = ImageTk.PhotoImage(bar_layer.resize((cw, ch_px), Image.Resampling.LANCZOS), master=c)
             self._damage_bars_photo = ph
             c.create_image(0, 0, image=ph, anchor="nw")
@@ -2140,26 +2161,58 @@ class DeathRecapWindow:
             character=self._filter_char.get(),
             kind=kind_map.get(self._filter_kind.get(), "death"),
         )
+        n_entries = summary["total_entries"]
+        entry_word = "entry" if n_entries == 1 else "entries"
         self._analytics_head.configure(
-            text=f"Build Weakness Analytics - {summary['total_entries']} entries "
+            text=f"Build Weakness Analytics - {n_entries} {entry_word} "
                  f"({summary['scraped_count']} with PoE2 Death Summary)"
         )
         c = self._analytics_canvas
         c.delete("all")
         cw = max(360, c.winfo_width())
-        c.create_text(14, 12, text="Cumulative Damage Taken by Element",
-                      fill=t.accent_hi, font=("Segoe UI", 9, "bold"), anchor="nw")
+        ch_px = max(175, c.winfo_height() if c.winfo_height() > 20 else 175)
         shares = summary["element_shares"]
         max_total = max((shares[e]["total"] for e in DAMAGE_ELEMENTS), default=1) or 1
-        bar_w = max(180, cw - 240)
+        bar_w = max(140, cw - 305)
+        if ImageTk is not None:
+            aa = 2
+            bar_r = ui_radius(5) * aa
+            fill_r = max(0, bar_r - aa)
+            bar_img = Image.new("RGBA", (cw * aa, ch_px * aa), hex_to_rgba(t.panel_2, 255))
+            draw = ImageDraw.Draw(bar_img)
+            bg_rgba = hex_to_rgba(t.bg, 255)
+            line_rgba = hex_to_rgba(t.line, 255)
+            for idx, elem in enumerate(DAMAGE_ELEMENTS):
+                info = shares[elem]
+                y = 38 + idx * 26
+                bx0, by0, bx1, by1 = 95 * aa, (y + 3) * aa, (95 + bar_w) * aa, (y + 17) * aa
+                if bar_r > 0:
+                    draw.rounded_rectangle((bx0, by0, bx1, by1), radius=bar_r, fill=bg_rgba, outline=line_rgba, width=aa)
+                else:
+                    draw.rectangle((bx0, by0, bx1, by1), fill=bg_rgba, outline=line_rgba, width=aa)
+                if info["total"] > 0:
+                    fw = max(6, int((bar_w - 2) * info["total"] / max_total))
+                    fx0, fy0, fx1, fy1 = 96 * aa, (y + 4) * aa, (96 + fw) * aa, (y + 16) * aa
+                    fcol = hex_to_rgba(ELEMENT_COLORS[elem], 255)
+                    if fill_r > 0:
+                        draw.rounded_rectangle((fx0, fy0, fx1, fy1), radius=fill_r, fill=fcol)
+                    else:
+                        draw.rectangle((fx0, fy0, fx1, fy1), fill=fcol)
+            ph = ImageTk.PhotoImage(bar_img.resize((cw, ch_px), Image.Resampling.LANCZOS), master=c)
+            self._analytics_bars_photo = ph
+            c.create_image(0, 0, image=ph, anchor="nw")
+
+        c.create_text(14, 12, text="Cumulative Damage Taken by Element",
+                      fill=t.accent_hi, font=("Segoe UI", 9, "bold"), anchor="nw")
         for idx, elem in enumerate(DAMAGE_ELEMENTS):
             info = shares[elem]
             y = 38 + idx * 26
             c.create_text(14, y + 2, text=ELEMENT_LABELS[elem], fill=t.text, font=("Segoe UI", 9, "bold"), anchor="nw")
-            c.create_rectangle(95, y + 3, 95 + bar_w, y + 17, fill=t.bg, outline=t.line)
-            if info["total"] > 0:
-                fw = max(4, int(bar_w * info["total"] / max_total))
-                c.create_rectangle(96, y + 4, 96 + fw, y + 16, fill=ELEMENT_COLORS[elem], outline="")
+            if ImageTk is None:
+                c.create_rectangle(95, y + 3, 95 + bar_w, y + 17, fill=t.bg, outline=t.line)
+                if info["total"] > 0:
+                    fw = max(4, int(bar_w * info["total"] / max_total))
+                    c.create_rectangle(96, y + 4, 96 + fw, y + 16, fill=ELEMENT_COLORS[elem], outline="")
             mit_s = f" · avg {info['avg_mitigation_pct']}% mit" if info["avg_mitigation_pct"] is not None else ""
             c.create_text(
                 105 + bar_w, y + 2,
@@ -2190,6 +2243,15 @@ class DeathRecapWindow:
             for area, cnt in summary["top_areas"]:
                 lines.append(f"  • {area}: {cnt}")
         self._set_text(self._analytics_text, "\n".join(lines))
+
+    def refresh_corners(self) -> None:
+        if not self.exists():
+            return
+        if self._selected_entry:
+            self._render_poe_damage_card()
+            self._render_video_frame()
+        if self._view_mode == "analytics":
+            self._render_analytics()
 
     def _on_space_key(self, _event=None):
         if self._view_mode == "recap":
