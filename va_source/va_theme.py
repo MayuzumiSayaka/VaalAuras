@@ -725,6 +725,10 @@ class SmoothCanvasScroller:
         self._pending_pages = 0
         self._flushing = False
         self._job = None
+        self._glide_job = None
+        self._glide_target = None
+        self._glide_last_t = 0.0
+        self._in_glide_step = False
         self._last_paint = 0.0
         if scrollbar is not None:
             scrollbar.configure(command=self.yview)
@@ -735,7 +739,18 @@ class SmoothCanvasScroller:
             self.cancel()
             self._orig_yview = None
 
+    def _cancel_glide(self):
+        job = self._glide_job
+        self._glide_job = None
+        self._glide_target = None
+        if job is not None:
+            try:
+                self.canvas.after_cancel(job)
+            except tk.TclError:
+                pass
+
     def cancel(self):
+        self._cancel_glide()
         job = self._job
         self._job = None
         self._pending_moveto = None
@@ -785,18 +800,7 @@ class SmoothCanvasScroller:
 
         started = time.perf_counter()
         self._flushing = True
-        hwnd = 0
-        user32 = None
-        if sys.platform == "win32" and _WIN32_REDRAW_WINDOW is not None:
-            try:
-                if self.canvas.winfo_viewable():
-                    hwnd = self.canvas.winfo_id()
-                    user32 = ctypes.windll.user32
-            except Exception:
-                hwnd = 0
         try:
-            if hwnd and user32 is not None:
-                user32.SendMessageW(hwnd, 0x000B, 0, 0)  # WM_SETREDRAW = FALSE (prevents BitBlt tearing!)
             if moveto is not None:
                 self._orig_yview("moveto", moveto)
             if pages:
@@ -804,17 +808,10 @@ class SmoothCanvasScroller:
             if units:
                 self._orig_yview("scroll", units, "units")
             self.canvas.update_idletasks()
+            self._sync_windows_paint()
         except tk.TclError:
             return
         finally:
-            if hwnd and user32 is not None:
-                try:
-                    user32.SendMessageW(hwnd, 0x000B, 1, 0)  # WM_SETREDRAW = TRUE
-                    _WIN32_REDRAW_WINDOW(hwnd, None, None, 0x0004 | 0x0001 | _RDW_ALLCHILDREN | _RDW_UPDATENOW)
-                except Exception:
-                    pass
-            else:
-                self._sync_windows_paint()
             self._last_paint = time.perf_counter()
             self._flushing = False
 
@@ -829,6 +826,8 @@ class SmoothCanvasScroller:
     def yview(self, *args):
         if not args:
             return self._orig_yview()
+        if not self._in_glide_step:
+            self._cancel_glide()
         cmd = args[0]
         if cmd == "moveto" and len(args) >= 2:
             self._pending_moveto = args[1]
@@ -852,16 +851,77 @@ class SmoothCanvasScroller:
             wait = max(1, int(round(self._frame_ms - elapsed_ms)))
             self._job = self.canvas.after(wait, self._flush_from_timer)
 
+    def _step_glide(self, *, first_tick: bool = False):
+        self._glide_job = None
+        if not self.canvas.winfo_exists() or self._glide_target is None:
+            self._glide_target = None
+            return
+        try:
+            lo, hi = self._orig_yview()
+        except tk.TclError:
+            self._glide_target = None
+            return
+        bbox = self.canvas.bbox("all")
+        total_h = max(1.0, float(bbox[3] - bbox[1])) if bbox else 1000.0
+        max_lo = max(0.0, 1.0 - (hi - lo))
+        target = max(0.0, min(max_lo, self._glide_target))
+        self._glide_target = target
+        diff = target - lo
+        now = time.perf_counter()
+        if abs(diff) * total_h <= 1.25:
+            next_pos = target
+            done = True
+        else:
+            dt = max(0.004, min(0.04, now - self._glide_last_t))
+            # Instant response on tick 0 + buttery exponential ease-out (~90-100fps, zero rubber-band lag).
+            alpha = 0.30 if first_tick else (1.0 - pow(2.718281828, -dt * 26.0))
+            step = diff * min(1.0, max(0.20, alpha))
+            min_step = 1.0 / total_h
+            if abs(step) < min_step:
+                step = min_step if diff > 0 else -min_step
+            next_pos = lo + step
+            if (diff > 0 and next_pos >= target) or (diff < 0 and next_pos <= target):
+                next_pos = target
+                done = True
+            else:
+                done = False
+        self._glide_last_t = now
+        self._in_glide_step = True
+        try:
+            self.yview("moveto", next_pos)
+        finally:
+            self._in_glide_step = False
+        if done:
+            self._glide_target = None
+        elif self.canvas.winfo_exists():
+            self._glide_job = self.canvas.after(10, self._step_glide)
+
     def scroll(self, number: int, what: str = "units"):
-        # Crisp immediate tear-free scroll (zero rubber-band wheel lag)
-        old_job = getattr(self, "_glide_job", None)
-        if old_job is not None:
+        if what == "units" and number and self.canvas.winfo_exists() and self.canvas.winfo_viewable():
             try:
-                self.canvas.after_cancel(old_job)
+                lo, hi = self._orig_yview()
             except tk.TclError:
-                pass
-            self._glide_job = None
-        self._anim_target = None
+                return
+            max_lo = max(0.0, 1.0 - (hi - lo))
+            if max_lo <= 0.0001:
+                return
+            bbox = self.canvas.bbox("all")
+            total_h = max(1.0, float(bbox[3] - bbox[1])) if bbox else 1000.0
+            try:
+                yinc = float(self.canvas.cget("yscrollincrement") or 0)
+            except (tk.TclError, ValueError, TypeError):
+                yinc = 0.0
+            if yinc > 1.0:
+                px = float(number) * (48.0 if (yinc <= 24.0 and abs(number) == 1) else yinc)
+            else:
+                px = float(number) * 58.0
+            base = self._glide_target if self._glide_target is not None else lo
+            self._glide_target = max(0.0, min(max_lo, base + px / total_h))
+            if self._glide_job is None:
+                self._glide_last_t = time.perf_counter()
+                self._step_glide(first_tick=True)
+            return
+        self._cancel_glide()
         self.yview("scroll", number, what)
 
     def animate_to(self, fraction: float, *, duration_ms: int = 180):
@@ -877,46 +937,37 @@ class SmoothCanvasScroller:
             return
         max_lo = max(0.0, 1.0 - (hi - lo))
         target = max(0.0, min(max_lo, float(fraction)))
-        self._anim_target = target
         start = lo
         if abs(target - start) < 0.001:
-            self._anim_target = None
+            self._cancel_glide()
             return
+        self._cancel_glide()
+        self._glide_target = target
         t0 = time.perf_counter()
         dur = max(0.04, duration_ms / 1000.0)
-        old_job = getattr(self, "_glide_job", None)
-        if old_job is not None:
-            try:
-                self.canvas.after_cancel(old_job)
-            except tk.TclError:
-                pass
-            self._glide_job = None
 
         def _tick():
             self._glide_job = None
             if not self.canvas.winfo_exists():
-                self._anim_target = None
+                self._glide_target = None
                 return
             u = min(1.0, (time.perf_counter() - t0) / dur)
             eased = 1.0 - (1.0 - u) ** 3
             pos = start + (target - start) * eased
-            self.yview("moveto", pos)
+            self._in_glide_step = True
+            try:
+                self.yview("moveto", pos)
+            finally:
+                self._in_glide_step = False
             if u < 1.0:
-                self._glide_job = self.canvas.after(14, _tick)
+                self._glide_job = self.canvas.after(10, _tick)
             else:
-                self._anim_target = None
+                self._glide_target = None
 
         _tick()
 
     def moveto(self, fraction: float, *, immediate: bool = False):
-        old_job = getattr(self, "_glide_job", None)
-        if old_job is not None:
-            try:
-                self.canvas.after_cancel(old_job)
-            except tk.TclError:
-                pass
-            self._glide_job = None
-        self._anim_target = None
+        self._cancel_glide()
         if immediate and not self._flushing:
             self.cancel()
             try:

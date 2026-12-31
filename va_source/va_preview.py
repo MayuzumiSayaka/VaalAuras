@@ -304,7 +304,19 @@ class LayoutPreview:
             else:
                 self._perf_dock.pack(side="bottom", fill="x", padx=14, pady=(0, 10))
         self.preview.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-        self.preview.bind("<Configure>", lambda _e: self._refresh_preview())
+        self._preview_last_w = 0
+
+        def _on_preview_configure(event):
+            new_w = getattr(event, "width", 0)
+            old_w = self._preview_last_w
+            self._preview_last_w = new_w
+            if getattr(self, "_nav_sliding", False):
+                if old_w > 0 and new_w > 0 and new_w != old_w:
+                    self.preview.move("all", (new_w - old_w) * 0.5, 0)
+                return
+            self._refresh_preview()
+
+        self.preview.bind("<Configure>", _on_preview_configure)
         self.preview.after_idle(lambda: self._refresh_preview() if self.preview.winfo_exists() else None)
 
     def _build_preview_position(self, parent):

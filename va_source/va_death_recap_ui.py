@@ -40,10 +40,12 @@ from va_ui_kit import (
     SegmentedControl,
     _render_rounded_box_img,
     apply_dark_titlebar,
+    get_ui_corners,
     load_theme_logo_icon,
     make_rounded_pill_label,
     mix_hex,
     render_status_dot,
+    render_transparent_rounded_pill,
 )
 
 
@@ -505,7 +507,7 @@ class DeathRecapWindow:
         body.pack(fill="both", expand=True)
         tk.Label(
             body, text=title, bg=t.panel, fg=t.red if error else t.accent_hi,
-            font=(t.title_font, 11, "bold"), anchor="w",
+            font=("Segoe UI", 11, "bold"), anchor="w",
         ).pack(anchor="w")
         tk.Label(
             body, text=message, bg=t.panel, fg=t.text, font=("Segoe UI", 9),
@@ -765,7 +767,7 @@ class DeathRecapWindow:
 
         tk.Label(
             top, text="Death Recap", bg=t.panel, fg=t.accent_hi,
-            font=(t.title_font, 15, "bold"),
+            font=("Segoe UI", 15, "bold"),
         ).pack(side="left")
 
         mode_seg = SegmentedControl(
@@ -986,7 +988,7 @@ class DeathRecapWindow:
         self._nameplate_lbl = tk.Label(poe_card, bg=t.panel, bd=0)
         self._nameplate_lbl.pack(fill="x", pady=(4, 0))
 
-        # 3. 100 Hz Resource Timeline Card
+        # 3. Resource Timeline Card
         graph_card = RoundedFrame(
             parent, bg=t.panel, border=t.panel_border, outer_bg=t.bg,
             radius=10, padx=12, pady=8,
@@ -996,7 +998,7 @@ class DeathRecapWindow:
         g_head = tk.Frame(graph_card, bg=t.panel)
         g_head.pack(fill="x")
         tk.Label(
-            g_head, text="100 Hz resource timeline",
+            g_head, text="Resource Timeline",
             bg=t.panel, fg=t.text, font=("Segoe UI", 10, "bold"),
         ).pack(side="left")
         legend = tk.Frame(g_head, bg=t.panel)
@@ -1065,7 +1067,7 @@ class DeathRecapWindow:
         wrap.pack(fill="both", expand=True)
         self._analytics_head = tk.Label(
             wrap, text="Build Weakness Analytics", bg=t.panel, fg=t.accent_hi,
-            font=(t.title_font, 12, "bold"), anchor="w",
+            font=("Segoe UI", 12, "bold"), anchor="w",
         )
         self._analytics_head.pack(fill="x", pady=(0, 8))
         self._analytics_canvas = tk.Canvas(
@@ -1416,29 +1418,49 @@ class DeathRecapWindow:
 
         c.create_image(0, 0, image=photo, anchor="nw")
 
-        # Top-left overlaid rounded pill: Frame X / Y · speed (auto-sized tightly to text)
-        from va_ui_kit import _get_font
-        pill_f = _get_font(8, True, c)
+        # Top-left overlaid transparent-corner rounded pill: Frame X / Y · speed
+        from va_ui_kit import _measure_text
+        pill_cache = getattr(self, "_replay_pill_photos", None)
+        if pill_cache is None:
+            pill_cache = self._replay_pill_photos = {}
         speed_txt = (self._speed_var.get() or "0.5x").replace("x", "×")
         tl_txt = f"Frame {idx + 1} / {len(self._frames)} · {speed_txt}"
-        tl_w, tl_h = max(72, pill_f.measure(tl_txt) + 20), 22
+        tl_w, tl_h = max(72, _measure_text(8, True, tl_txt, c) + 20), 22
         if ImageTk is not None:
-            tl_ph = ImageTk.PhotoImage(_render_rounded_box_img(tl_w, tl_h, "#09080c", "#151014", t.panel_border, 6, 1), master=c)
+            tl_key = (tl_w, tl_h, "#151014", t.panel_border, 7, get_ui_corners())
+            tl_ph = pill_cache.get(tl_key)
+            if tl_ph is None:
+                if len(pill_cache) > 48:
+                    pill_cache.clear()
+                tl_ph = ImageTk.PhotoImage(
+                    render_transparent_rounded_pill(tl_w, tl_h, "#151014", t.panel_border, radius=7, border_w=1),
+                    master=c,
+                )
+                pill_cache[tl_key] = tl_ph
             self._replay_tl_photo = tl_ph
             c.create_image(10, 10, image=tl_ph, anchor="nw")
         else:
             c.create_rectangle(10, 10, 10 + tl_w, 10 + tl_h, fill="#151014", outline=t.panel_border)
         c.create_text(10 + tl_w // 2, 10 + tl_h // 2, text=tl_txt, fill=t.text, font=("Segoe UI", 8, "bold"))
 
-        # Top-right overlaid rounded crimson pill: timestamp + Fatal hit (auto-sized tightly to text)
+        # Top-right overlaid transparent-corner rounded crimson pill: timestamp + Fatal hit
         is_fatal_area = abs(t_rel - float(self._selected_entry.get("fatal_t_rel", 0.0))) < 0.20
         t_lbl = f"{t_rel:+.2f} s" if abs(t_rel) >= 0.005 else "0.00 s"
         tr_txt = f"{t_lbl} · Fatal hit" if is_fatal_area and self._selected_entry.get("kind") != "near_death" else t_lbl
-        tr_w, tr_h = max(62, pill_f.measure(tr_txt) + 20), 22
+        tr_w, tr_h = max(62, _measure_text(8, True, tr_txt, c) + 20), 22
         tr_bg = "#3e1318" if is_fatal_area else "#151014"
         tr_rim = t.red if is_fatal_area else t.panel_border
         if ImageTk is not None:
-            tr_ph = ImageTk.PhotoImage(_render_rounded_box_img(tr_w, tr_h, "#09080c", tr_bg, tr_rim, 6, 1), master=c)
+            tr_key = (tr_w, tr_h, tr_bg, tr_rim, 7, get_ui_corners())
+            tr_ph = pill_cache.get(tr_key)
+            if tr_ph is None:
+                if len(pill_cache) > 48:
+                    pill_cache.clear()
+                tr_ph = ImageTk.PhotoImage(
+                    render_transparent_rounded_pill(tr_w, tr_h, tr_bg, tr_rim, radius=7, border_w=1, fill_alpha=230),
+                    master=c,
+                )
+                pill_cache[tr_key] = tr_ph
             self._replay_tr_photo = tr_ph
             c.create_image(cw - 10 - tr_w, 10, image=tr_ph, anchor="nw")
         else:
@@ -1502,10 +1524,19 @@ class DeathRecapWindow:
         box_h = len(rows) * size + (len(rows) - 1) * gap
         box_x0 = max(8, (width - box_w) // 2)
         box_y0 = max(36, height - 8 - box_h)
-        canvas.create_rectangle(
-            box_x0 - 6, box_y0 - 5, box_x0 + box_w + 6, box_y0 + box_h + 5,
-            fill="#0d0c12", outline=self.theme.panel_border,
-        )
+        if ImageTk is not None:
+            db_w, db_h = box_w + 12, box_h + 10
+            db_ph = ImageTk.PhotoImage(
+                render_transparent_rounded_pill(db_w, db_h, "#0d0c12", self.theme.panel_border, radius=7, border_w=1, fill_alpha=220),
+                master=canvas,
+            )
+            self._video_debuff_box_photo = db_ph
+            canvas.create_image(box_x0 - 6, box_y0 - 5, image=db_ph, anchor="nw")
+        else:
+            canvas.create_rectangle(
+                box_x0 - 6, box_y0 - 5, box_x0 + box_w + 6, box_y0 + box_h + 5,
+                fill="#0d0c12", outline=self.theme.panel_border,
+            )
         for row_idx, row in enumerate(rows):
             row_w = len(row) * size + (len(row) - 1) * gap
             rx0 = max(8, (width - row_w) // 2)

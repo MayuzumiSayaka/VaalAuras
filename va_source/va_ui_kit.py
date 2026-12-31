@@ -26,6 +26,10 @@ if sys.platform == "win32":
 
 _UI_CORNERS: str = "rounded"
 _FONT_CACHE: dict[tuple[int, int, str], tkfont.Font] = {}
+_TEXT_WIDTH_CACHE: dict[tuple[int, int, bool, str], int] = {}
+_FONT_BOUND_ROOTS: set[int] = set()
+_FROZEN_HWNDS: dict[int, int] = {}
+_FROZEN_ROOTS: dict[int, int] = {}
 
 
 def set_ui_corners(mode: str | None) -> str:
@@ -47,8 +51,7 @@ def ui_radius(radius: int | float) -> int:
     return 0 if _UI_CORNERS == "square" else max(0, int(round(radius)))
 
 
-def _get_font(size: int, bold: bool = True, master: tk.Misc | None = None) -> tkfont.Font:
-    """Cached Tk Font lookup so widgets never allocate a Win32 HFONT inside _render()."""
+def _resolve_root(master: tk.Misc | None):
     top = None
     if master is not None and hasattr(master, "tk"):
         try:
@@ -58,21 +61,69 @@ def _get_font(size: int, bold: bool = True, master: tk.Misc | None = None) -> tk
             top = None
     if top is None:
         top = getattr(tk, "_default_root", None)
+    return top
+
+
+def _bind_font_cache_cleanup(top) -> int:
     root_id = id(top) if top is not None else 0
+    if top is not None and root_id not in _FONT_BOUND_ROOTS:
+        _FONT_BOUND_ROOTS.add(root_id)
+
+        def _cleanup(event, rid=root_id, owner=top):
+            if event.widget is owner:
+                _FONT_BOUND_ROOTS.discard(rid)
+                for k in [k for k in _FONT_CACHE if k[0] == rid]:
+                    _FONT_CACHE.pop(k, None)
+                for k in [k for k in _TEXT_WIDTH_CACHE if k[0] == rid]:
+                    _TEXT_WIDTH_CACHE.pop(k, None)
+                for k in [k for k in _CORNER_PHOTO_CACHE if k[0] == rid]:
+                    _CORNER_PHOTO_CACHE.pop(k, None)
+
+        try:
+            top.bind("<Destroy>", _cleanup, add="+")
+        except tk.TclError:
+            _FONT_BOUND_ROOTS.discard(root_id)
+    return root_id
+
+
+def _get_font(size: int, bold: bool = True, master: tk.Misc | None = None) -> tkfont.Font:
+    """Cached Tk Font lookup so widgets never allocate a Win32 HFONT inside _render()."""
+    top = _resolve_root(master)
+    root_id = _bind_font_cache_cleanup(top)
     weight = "bold" if bold else "normal"
     key = (root_id, int(size), weight)
     f = _FONT_CACHE.get(key)
     if f is not None:
-        try:
-            f.measure("A")
-            return f
-        except tk.TclError:
-            _FONT_CACHE.pop(key, None)
+        return f
     if len(_FONT_CACHE) > 96:
         _FONT_CACHE.clear()
+        _TEXT_WIDTH_CACHE.clear()
     f = tkfont.Font(root=top, family="Segoe UI", size=int(size), weight=weight)
     _FONT_CACHE[key] = f
     return f
+
+
+def _measure_text(size: int, bold: bool, text: str, master: tk.Misc | None = None) -> int:
+    """Cached text width lookup avoiding repeated Tcl font.measure round-trips."""
+    if not text:
+        return 0
+    top = _resolve_root(master)
+    root_id = _bind_font_cache_cleanup(top)
+    key = (root_id, int(size), bool(bold), text)
+    w = _TEXT_WIDTH_CACHE.get(key)
+    if w is not None:
+        return w
+    f = _get_font(size, bold, top)
+    try:
+        w = int(f.measure(text))
+    except tk.TclError:
+        _FONT_CACHE.pop((root_id, int(size), "bold" if bold else "normal"), None)
+        f = _get_font(size, bold, top)
+        w = int(f.measure(text))
+    if len(_TEXT_WIDTH_CACHE) > 2048:
+        _TEXT_WIDTH_CACHE.clear()
+    _TEXT_WIDTH_CACHE[key] = w
+    return w
 
 
 def rounded_rect_points(
@@ -102,24 +153,53 @@ def rounded_rect_points(
 
 @contextmanager
 def freeze_redraw(widget: tk.Misc | None):
-    """Suspend Win32 repainting during bulk widget rebuilds/swaps to eliminate flicker & tearing."""
+    """Re-entrant Win32 WM_SETREDRAW guard for atomic bulk widget rebuilds without partial-paint flashes."""
     if sys.platform != "win32" or widget is None:
         yield
         return
     hwnd = 0
+    top_id = 0
+    is_top = False
     try:
         if widget.winfo_exists() and widget.winfo_viewable():
             hwnd = widget.winfo_id()
+            top = widget.winfo_toplevel()
+            top_id = id(top)
+            is_top = (widget is top)
     except Exception:
         hwnd = 0
     if not hwnd:
         yield
         return
+    # Skip nested child freezes while an ancestor top-level window is already frozen so inner
+    # helpers (e.g. _select_settings_tab during _apply_app_theme) never flush half-built UI.
+    if (not is_top and _FROZEN_ROOTS.get(top_id, 0) > 0) or _FROZEN_HWNDS.get(hwnd, 0) > 0:
+        _FROZEN_HWNDS[hwnd] = _FROZEN_HWNDS.get(hwnd, 0) + 1
+        try:
+            yield
+        finally:
+            rem = _FROZEN_HWNDS.get(hwnd, 1) - 1
+            if rem <= 0:
+                _FROZEN_HWNDS.pop(hwnd, None)
+            else:
+                _FROZEN_HWNDS[hwnd] = rem
+        return
+
     user32 = ctypes.windll.user32
+    _FROZEN_HWNDS[hwnd] = 1
+    if is_top:
+        _FROZEN_ROOTS[top_id] = _FROZEN_ROOTS.get(top_id, 0) + 1
     user32.SendMessageW(hwnd, 0x000B, 0, 0)
     try:
         yield
     finally:
+        _FROZEN_HWNDS.pop(hwnd, None)
+        if is_top:
+            rem_r = _FROZEN_ROOTS.get(top_id, 1) - 1
+            if rem_r <= 0:
+                _FROZEN_ROOTS.pop(top_id, None)
+            else:
+                _FROZEN_ROOTS[top_id] = rem_r
         try:
             if widget.winfo_exists():
                 widget.update_idletasks()
@@ -627,18 +707,70 @@ def render_rounded_pill_on_backdrop(
     return base.resize((w, h), Image.Resampling.LANCZOS)
 
 
+@lru_cache(maxsize=256)
+def _render_rounded_corners_sheet(
+    rad: int, border_w: int, outer_bg: str, fill_hex: str, border_hex: str,
+) -> tuple[Image.Image, int]:
+    """Render a tiny 4x-supersampled corner sheet aligned flush to pixel 0 for seamless 9-slice borders."""
+    r = max(1, int(rad))
+    bw = max(1, int(border_w))
+    corner = r + bw + 1
+    sz = corner * 2 + 2
+    aa = 4
+    ssz = sz * aa
+    img = Image.new("RGBA", (ssz, ssz), hex_to_rgba(outer_bg, 255))
+    # Draw flush at (0, 0, ssz-1, ssz-1) with BOX area-averaging so the 1px straight edge
+    # sits 100% on pixel 0 with zero half-pixel blur or Lanczos ringing at the tile seam.
+    ImageDraw.Draw(img).rounded_rectangle(
+        (0, 0, ssz - 1, ssz - 1),
+        radius=r * aa,
+        fill=hex_to_rgba(fill_hex, 255),
+        outline=hex_to_rgba(border_hex, 255),
+        width=bw * aa,
+    )
+    return img.resize((sz, sz), Image.Resampling.BOX), corner
+
+
 @lru_cache(maxsize=512)
 def _render_rounded_box_cached(
     w: int, h: int, outer_bg: str, fill_hex: str, border_hex: str, radius: int, border_w: int, grad_top: str | None,
 ) -> Image.Image:
-    """Cached 2x-supersampled rounded (or crisp square when radius==0) surface with optional vertical gradient."""
+    """Fast 9-slice 4x-corner rounded (or crisp 1x square when radius==0) surface with optional gradient."""
     w_i, h_i = max(2, int(w)), max(2, int(h))
+    bw_i = max(1, int(border_w))
+    rad_i = min(max(0, int(radius)), min(w_i, h_i) // 2)
+
+    if grad_top is None:
+        fill_rgba = hex_to_rgba(fill_hex, 255)
+        rim_rgba = hex_to_rgba(border_hex, 255)
+        if rad_i == 0:
+            img = Image.new("RGBA", (w_i, h_i), fill_rgba)
+            ImageDraw.Draw(img).rectangle((0, 0, w_i - 1, h_i - 1), outline=rim_rgba, width=bw_i)
+            return img
+        corner = rad_i + bw_i + 1
+        if w_i > corner * 2 and h_i > corner * 2:
+            sheet, c = _render_rounded_corners_sheet(rad_i, bw_i, outer_bg, fill_hex, border_hex)
+            sw_s = sheet.width
+            img = Image.new("RGBA", (w_i, h_i), fill_rgba)
+            draw = ImageDraw.Draw(img)
+            # Draw straight 1x border strips along edges between the 4 anti-aliased corners
+            for i in range(bw_i):
+                draw.line([(c, i), (w_i - c - 1, i)], fill=rim_rgba)
+                draw.line([(c, h_i - 1 - i), (w_i - c - 1, h_i - 1 - i)], fill=rim_rgba)
+                draw.line([(i, c), (i, h_i - c - 1)], fill=rim_rgba)
+                draw.line([(w_i - 1 - i, c), (w_i - 1 - i, h_i - c - 1)], fill=rim_rgba)
+            img.paste(sheet.crop((0, 0, c, c)), (0, 0))
+            img.paste(sheet.crop((sw_s - c, 0, sw_s, c)), (w_i - c, 0))
+            img.paste(sheet.crop((0, sw_s - c, c, sw_s)), (0, h_i - c))
+            img.paste(sheet.crop((sw_s - c, sw_s - c, sw_s, sw_s)), (w_i - c, h_i - c))
+            return img
+
     aa = 4 if (w_i * h_i <= 40000) else 2
     sw, sh = w_i * aa, h_i * aa
     img = Image.new("RGBA", (sw, sh), hex_to_rgba(outer_bg, 255))
-    pad = max(1, (border_w * aa) // 2)
-    rad = min(max(0, int(radius)) * aa, min(sw, sh) // 2)
-    bw = max(1, border_w * aa)
+    pad = max(1, (bw_i * aa) // 2)
+    rad = min(rad_i * aa, min(sw, sh) // 2)
+    bw = max(1, bw_i * aa)
 
     if grad_top is not None:
         r0, g0, b0, _ = hex_to_rgba(grad_top, 255)
@@ -689,8 +821,66 @@ def _render_rounded_box_img(
     return _render_rounded_box_cached(w, h, outer_bg, fill_hex, border_hex, ui_radius(radius), border_w, grad_top)
 
 
+@lru_cache(maxsize=256)
+def _render_transparent_rounded_pill_cached(
+    w: int, h: int, fill_hex: str, border_hex: str, radius: int, border_w: int, fill_alpha: int, border_alpha: int,
+) -> Image.Image:
+    """4x-supersampled rounded pill on a true transparent RGBA canvas (zero black corner edges over video)."""
+    w_i, h_i = max(4, int(w)), max(4, int(h))
+    aa = 4
+    sw, sh = w_i * aa, h_i * aa
+    img = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    pad = max(1, (border_w * aa) // 2)
+    rad = min(max(0, int(radius)) * aa, min(sw, sh) // 2)
+    bw = max(1, int(border_w) * aa)
+    fill_rgba = hex_to_rgba(fill_hex, fill_alpha)
+    rim_rgba = hex_to_rgba(border_hex, border_alpha)
+    if rad > 0:
+        draw.rounded_rectangle((pad, pad, sw - pad - 1, sh - pad - 1), radius=rad, fill=fill_rgba, outline=rim_rgba, width=bw)
+    else:
+        draw.rectangle((pad, pad, sw - pad - 1, sh - pad - 1), fill=fill_rgba, outline=rim_rgba, width=bw)
+    return img.resize((w_i, h_i), Image.Resampling.LANCZOS)
+
+
+def render_transparent_rounded_pill(
+    w: int, h: int, fill_hex: str, border_hex: str, radius: int = 7, border_w: int = 1,
+    fill_alpha: int = 224, border_alpha: int = 245,
+) -> Image.Image:
+    return _render_transparent_rounded_pill_cached(
+        w, h, fill_hex, border_hex, ui_radius(radius), border_w, fill_alpha, border_alpha,
+    )
+
+
+_CORNER_PHOTO_CACHE: dict[tuple, tuple] = {}
+
+
+def _get_corner_photos(
+    master: tk.Misc, rad: int, border_w: int, outer_bg: str, fill_hex: str, border_hex: str,
+) -> tuple[object, object, object, object, int]:
+    """Cached 4x-supersampled tiny corner PhotoImages shared by all RoundedFrames of the same style."""
+    top = _resolve_root(master)
+    root_id = _bind_font_cache_cleanup(top)
+    key = (root_id, int(rad), int(border_w), outer_bg, fill_hex, border_hex)
+    cached = _CORNER_PHOTO_CACHE.get(key)
+    if cached is not None:
+        return cached
+    sheet, c = _render_rounded_corners_sheet(rad, border_w, outer_bg, fill_hex, border_hex)
+    sw = sheet.width
+    owner = top if top is not None else master
+    tl = ImageTk.PhotoImage(sheet.crop((0, 0, c, c)), master=owner)
+    tr = ImageTk.PhotoImage(sheet.crop((sw - c, 0, sw, c)), master=owner)
+    bl = ImageTk.PhotoImage(sheet.crop((0, sw - c, c, sw)), master=owner)
+    br = ImageTk.PhotoImage(sheet.crop((sw - c, sw - c, sw, sw)), master=owner)
+    res = (tl, tr, bl, br, c)
+    if len(_CORNER_PHOTO_CACHE) > 256:
+        _CORNER_PHOTO_CACHE.clear()
+    _CORNER_PHOTO_CACHE[key] = res
+    return res
+
+
 class RoundedFrame(tk.Frame):
-    """Real Tk Frame with native pack/grid auto-sizing AND smooth anti-aliased rounded corners."""
+    """Real Tk Frame with native pack/grid auto-sizing AND 0-alloc 9-slice rounded/square borders."""
 
     def __init__(
         self,
@@ -714,15 +904,18 @@ class RoundedFrame(tk.Frame):
         self._pady = int(pady)
         self._bg_photo = None
         self._last_size = (0, 0)
-        super().__init__(parent, bg=self._outer_bg, padx=padx, pady=pady, bd=0, highlightthickness=0, cursor=cursor)
-        self._bg_lbl = tk.Label(self, bg=self._outer_bg, bd=0, highlightthickness=0, cursor=cursor)
+        self._painted_corners: str | None = None
+        self._c_items_built = False
+        super().__init__(parent, bg=self._fill_bg, padx=padx, pady=pady, bd=0, highlightthickness=0, cursor=cursor)
+        self._bg_lbl = tk.Canvas(self, bg=self._fill_bg, bd=0, highlightthickness=0, cursor=cursor)
         self._bg_lbl.place(
             x=-self._padx, y=-self._pady,
             relwidth=1.0, relheight=1.0,
             width=self._padx * 2, height=self._pady * 2,
         )
-        self._bg_lbl.lower()
+        tk.Misc.lower(self._bg_lbl)
         self.bind("<Configure>", self._on_resize, add="+")
+        self.bind("<Map>", self._on_map, add="+")
 
     def cget(self, key: str):
         if key in ("bg", "background"):
@@ -732,42 +925,106 @@ class RoundedFrame(tk.Frame):
     def __getitem__(self, key: str):
         return self.cget(key)
 
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            w, h = self.winfo_width(), self.winfo_height()
+            if w >= 4 and h >= 4:
+                self._last_size = (w, h)
+                self._paint(w, h)
+
     def _on_resize(self, event=None):
         w = event.width if event is not None else self.winfo_width()
         h = event.height if event is not None else self.winfo_height()
-        if w < 6 or h < 6 or (w, h) == self._last_size:
+        if w < 4 or h < 4 or ((w, h) == self._last_size and self._painted_corners == _UI_CORNERS):
             return
         self._last_size = (w, h)
         self._paint(w, h)
 
-    def _paint(self, w: int, h: int):
-        if ImageTk is None or not self.winfo_exists():
+    def _ensure_items(self):
+        if self._c_items_built:
             return
-        img = _render_rounded_box_img(w, h, self._outer_bg, self._fill_bg, self._border_col, self._radius, self._border_w)
-        ph = ImageTk.PhotoImage(img, master=self)
-        self._bg_photo = ph
-        self._bg_lbl.configure(image=ph)
-        self._bg_lbl.lower()
+        self._c_items_built = True
+        c = self._bg_lbl
+        bc = self._border_col
+        self._e_top = c.create_rectangle(0, 0, 1, 1, fill=bc, outline="")
+        self._e_bot = c.create_rectangle(0, 0, 1, 1, fill=bc, outline="")
+        self._e_lft = c.create_rectangle(0, 0, 1, 1, fill=bc, outline="")
+        self._e_rgt = c.create_rectangle(0, 0, 1, 1, fill=bc, outline="")
+        self._c_tl = c.create_image(0, 0, anchor="nw", state="hidden")
+        self._c_tr = c.create_image(0, 0, anchor="ne", state="hidden")
+        self._c_bl = c.create_image(0, 0, anchor="sw", state="hidden")
+        self._c_br = c.create_image(0, 0, anchor="se", state="hidden")
+
+    def _paint(self, w: int, h: int):
+        if not self.winfo_exists():
+            return
+        self._painted_corners = _UI_CORNERS
+        self._ensure_items()
+        cv = self._bg_lbl
+        bw = max(1, self._border_w)
+        rad = ui_radius(self._radius)
+        bc = self._border_col
+
+        if ImageTk is not None and rad > 0:
+            tl, tr, bl, br, c = _get_corner_photos(self, rad, bw, self._outer_bg, self._fill_bg, bc)
+            if w > c * 2 and h > c * 2:
+                self._bg_photo = (tl, tr, bl, br)
+                cv.coords(self._e_top, c, 0, w - c, bw)
+                cv.coords(self._e_bot, c, h - bw, w - c, h)
+                cv.coords(self._e_lft, 0, c, bw, h - c)
+                cv.coords(self._e_rgt, w - bw, c, w, h - c)
+                for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
+                    cv.itemconfigure(eid, fill=bc, state="normal")
+                cv.itemconfigure(self._c_tl, image=tl, state="normal")
+                cv.coords(self._c_tl, 0, 0)
+                cv.itemconfigure(self._c_tr, image=tr, state="normal")
+                cv.coords(self._c_tr, w, 0)
+                cv.itemconfigure(self._c_bl, image=bl, state="normal")
+                cv.coords(self._c_bl, 0, h)
+                cv.itemconfigure(self._c_br, image=br, state="normal")
+                cv.coords(self._c_br, w, h)
+                tk.Misc.lower(cv)
+                return
+
+        # Square corners or tiny transient height during slide animations.
+        for cid in (self._c_tl, self._c_tr, self._c_bl, self._c_br):
+            cv.itemconfigure(cid, state="hidden")
+        cv.coords(self._e_top, 0, 0, w, bw)
+        cv.coords(self._e_bot, 0, h - bw, w, h)
+        cv.coords(self._e_lft, 0, 0, bw, h)
+        cv.coords(self._e_rgt, w - bw, 0, w, h)
+        for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
+            cv.itemconfigure(eid, fill=bc, state="normal")
+        tk.Misc.lower(cv)
+
+    def refresh_corners(self):
+        self._painted_corners = None
+        if not self.winfo_exists() or not self.winfo_ismapped():
+            return
+        w, h = self.winfo_width(), self.winfo_height()
+        if w >= 4 and h >= 4:
+            self._last_size = (w, h)
+            self._paint(w, h)
 
     def set_style(self, *, bg: str | None = None, border: str | None = None, outer_bg: str | None = None, border_w: int | None = None):
         changed = False
         if bg is not None and bg != self._fill_bg:
             self._fill_bg = bg
+            super().configure(bg=bg)
+            self._bg_lbl.configure(bg=bg)
             changed = True
         if border is not None and border != self._border_col:
             self._border_col = border
             changed = True
         if outer_bg is not None and outer_bg != self._outer_bg:
             self._outer_bg = outer_bg
-            super().configure(bg=outer_bg)
-            self._bg_lbl.configure(bg=outer_bg)
             changed = True
         if border_w is not None and border_w != self._border_w:
             self._border_w = border_w
             changed = True
         if changed:
             w, h = self.winfo_width(), self.winfo_height()
-            if w >= 6 and h >= 6:
+            if w >= 4 and h >= 4:
                 self._paint(w, h)
 
 
@@ -830,6 +1087,7 @@ class RoundedButton(tk.Canvas):
         self._icon_photo = None
         self._custom_fill: str | None = None
         self._custom_fg: str | None = None
+        self._painted_corners: str | None = None
 
         w, h = self._measure()
         super().__init__(
@@ -842,8 +1100,18 @@ class RoundedButton(tk.Canvas):
         self.bind("<Return>", self._on_click)
         self.bind("<space>", self._on_click)
         self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Map>", self._on_map, add="+")
         self.bind("<Destroy>", self._on_destroy, add="+")
-        self._render()
+
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self._render(rebuild=True)
+
+    def refresh_corners(self):
+        self._state_photos = {}
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render(rebuild=True)
 
     def _palette(self):
         t = self._theme
@@ -876,7 +1144,7 @@ class RoundedButton(tk.Canvas):
 
     def _measure(self) -> tuple[int, int]:
         f = _get_font(self._font_size, True, self)
-        tw = f.measure(self._text) if self._text else 0
+        tw = _measure_text(self._font_size, True, self._text, self) if self._text else 0
         th = f.metrics("linespace")
         w = self._padx * 2 + tw
         if self._dot_color:
@@ -884,8 +1152,7 @@ class RoundedButton(tk.Canvas):
         if self._icon is not None:
             w += 18 if self._text else 16
         if self._kbd:
-            kf = _get_font(max(7, self._font_size - 1), True, self)
-            w += kf.measure(self._kbd) + 18
+            w += _measure_text(max(7, self._font_size - 1), True, self._kbd, self) + 18
         h = max(26 if self._compact else 34, th + self._pady * 2)
         if self._fixed_width is not None:
             w = self._fixed_width
@@ -975,7 +1242,12 @@ class RoundedButton(tk.Canvas):
             fill, rim, fg = n_bg, n_rim, n_fg
 
         rad = ui_radius((h // 2) if self._capsule else self._radius)
-        if not rebuild and getattr(self, "_last_geom", None) == (w, h) and getattr(self, "_bg_item", None) is not None:
+        if (
+            not rebuild
+            and self._painted_corners == _UI_CORNERS
+            and getattr(self, "_last_geom", None) == (w, h)
+            and getattr(self, "_bg_item", None) is not None
+        ):
             if ImageTk is not None:
                 ph = self._bg_photo_for(w, h, is_hov, is_dis, fill, rim, rad)
                 self._photo = ph
@@ -986,6 +1258,7 @@ class RoundedButton(tk.Canvas):
                 self.itemconfigure(self._txt_item, fill=fg)
             return
 
+        self._painted_corners = _UI_CORNERS
         self._last_geom = (w, h)
         self.delete("all")
         self._bg_item = None
@@ -998,10 +1271,8 @@ class RoundedButton(tk.Canvas):
             self._bg_item = self.create_rectangle(1, 1, w - 2, h - 2, fill=fill, outline=rim)
 
         # Compute horizontal layout centered inside button
-        f = _get_font(self._font_size, True, self)
-        tw = f.measure(self._text) if self._text else 0
-        kf = _get_font(max(7, self._font_size - 1), True, self)
-        kw = (kf.measure(self._kbd) + 12) if self._kbd else 0
+        tw = _measure_text(self._font_size, True, self._text, self) if self._text else 0
+        kw = (_measure_text(max(7, self._font_size - 1), True, self._kbd, self) + 12) if self._kbd else 0
         content_w = tw
         if self._dot_color:
             content_w += 13
@@ -1183,6 +1454,7 @@ class TogglePill(tk.Canvas):
         self._last_t = 0.0
         self._img_id = None
         self._frame_photos: dict[tuple, object] = {}
+        self._painted_corners: str | None = None
         super().__init__(
             parent, width=self._pill_w, height=self._pill_h, bg=self._bg,
             bd=0, highlightthickness=0, cursor="hand2", takefocus=True,
@@ -1192,9 +1464,18 @@ class TogglePill(tk.Canvas):
         self.bind("<Return>", self._toggle)
         self.bind("<Enter>", lambda _e: self._set_hover(True))
         self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<Map>", self._on_map, add="+")
         self._trace_id = self._var.trace_add("write", lambda *_: self._on_var_changed())
         self.bind("<Destroy>", self._on_destroy, add="+")
-        self._render()
+
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self._render()
+
+    def refresh_corners(self):
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render()
 
     def _on_destroy(self, event):
         if event.widget is self:
@@ -1270,6 +1551,7 @@ class TogglePill(tk.Canvas):
     def _render(self):
         if not self.winfo_exists():
             return
+        self._painted_corners = _UI_CORNERS
         p = ease_out_cubic(self._pos) if self._target_pos > 0.5 else 1.0 - ease_out_cubic(1.0 - self._pos)
         step_idx = max(0, min(8, round(p * 8)))
         t = self._theme
@@ -1415,6 +1697,7 @@ class SegmentedControl(tk.Canvas):
             bd=0, highlightthickness=0, cursor="hand2", takefocus=True,
         )
         self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Map>", self._on_map, add="+")
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
@@ -1422,13 +1705,21 @@ class SegmentedControl(tk.Canvas):
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._render()
 
+    def _on_map(self, _event=None):
+        if getattr(self, "_geom_key", None) is None or self._geom_key[2] != _UI_CORNERS:
+            self._render()
+
+    def refresh_corners(self):
+        self._geom_key = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render()
+
     def _compute_req_width(self) -> int:
-        f = _get_font(self._font_size, True, self)
         pad = 16 if self._compact else 22
         if self._equal_width:
-            max_w = max((f.measure(lbl) + pad for _, lbl in self._seg_options), default=56)
+            max_w = max((_measure_text(self._font_size, True, lbl, self) + pad for _, lbl in self._seg_options), default=56)
             return max_w * len(self._seg_options) + 8
-        return sum(f.measure(lbl) + pad for _, lbl in self._seg_options) + 8
+        return sum(_measure_text(self._font_size, True, lbl, self) + pad for _, lbl in self._seg_options) + 8
 
     def _active_index(self) -> int:
         cur = self._var.get()
@@ -1633,7 +1924,7 @@ class SegmentedControl(tk.Canvas):
 
 
 class ThemeSwatchStrip(tk.Frame):
-    """5-theme visual selector showing each theme's static eye/emblem logo (no movement) with smooth hover."""
+    """5-theme visual selector showing each theme's static eye/emblem logo with zero-alloc instant hover."""
 
     def __init__(
         self,
@@ -1654,17 +1945,17 @@ class ThemeSwatchStrip(tk.Frame):
         strip_bg = bg or parent.cget("bg")
         super().__init__(parent, bg=strip_bg)
         self._tiles: dict[str, tk.Canvas] = {}
-        self._hover_t: dict[str, float] = {n: 0.0 for n in APP_THEME_NAMES}
-        self._hover_target: dict[str, float] = {n: 0.0 for n in APP_THEME_NAMES}
-        self._anim_job = None
-        self._last_t = 0.0
-        self._photos: dict[str, object] = {}
+        self._tile_items: dict[str, dict] = {}
+        self._tile_photos: dict[tuple, object] = {}
+        self._logo_photos: dict[tuple, object] = {}
+        self._hovered: set[str] = set()
+        self._painted_corners: str | None = None
 
         gap_x = 4 if compact else 7
         tile_h = 38 if horizontal else (44 if compact else 56)
-        mf = _get_font(8 if horizontal else (7 if compact else 8), True, self)
+        fsz = 8 if horizontal else (7 if compact else 8)
         max_req_w = max(
-            ((mf.measure(n) + 38) if horizontal else max(48 if compact else 66, mf.measure(n) + 12))
+            ((_measure_text(fsz, True, n, self) + 38) if horizontal else max(48 if compact else 66, _measure_text(fsz, True, n, self) + 12))
             for n in APP_THEME_NAMES
         )
         for col, name in enumerate(APP_THEME_NAMES):
@@ -1674,60 +1965,44 @@ class ThemeSwatchStrip(tk.Frame):
                 bd=0, highlightthickness=0, cursor="hand2",
             )
             c.grid(row=0, column=col, sticky="ew", padx=(0, gap_x) if col < len(APP_THEME_NAMES) - 1 else 0)
-            c.bind("<Configure>", lambda _e, n=name: self._render_tile(n))
+            c.bind("<Configure>", lambda _e, n=name: self._render_tile(n, rebuild=True))
             c.bind("<Button-1>", lambda _e, n=name: self._choose(n))
-            c.bind("<Enter>", lambda _e, n=name: self._set_hover(n, 1.0))
-            c.bind("<Leave>", lambda _e, n=name: self._set_hover(n, 0.0))
+            c.bind("<Enter>", lambda _e, n=name: self._set_hover(n, True))
+            c.bind("<Leave>", lambda _e, n=name: self._set_hover(n, False))
             self._tiles[name] = c
 
         self._trace_id = self._var.trace_add("write", lambda *_: self._render_all())
+        self.bind("<Map>", self._on_map, add="+")
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._render_all()
 
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self.refresh_corners()
+
+    def refresh_corners(self):
+        self._tile_photos.clear()
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render_all(rebuild=True)
+
     def _on_destroy(self, event):
-        if event.widget is self:
-            if self._anim_job is not None:
-                try:
-                    self.after_cancel(self._anim_job)
-                except tk.TclError:
-                    pass
-                self._anim_job = None
-            if self._trace_id:
-                try:
-                    self._var.trace_remove("write", self._trace_id)
-                except tk.TclError:
-                    pass
-                self._trace_id = None
+        if event.widget is self and self._trace_id:
+            try:
+                self._var.trace_remove("write", self._trace_id)
+            except tk.TclError:
+                pass
+            self._trace_id = None
 
-    def _set_hover(self, name: str, target: float):
-        self._hover_target[name] = target
-        if not self.winfo_ismapped():
-            self._hover_t[name] = target
-            self._render_tile(name)
+    def _set_hover(self, name: str, hovered: bool):
+        changed = (name in self._hovered) != bool(hovered)
+        if not changed:
             return
-        if self._anim_job is None:
-            self._last_t = time.perf_counter()
-            self._anim_job = self.after(16, self._step_anim)
-
-    def _step_anim(self):
-        self._anim_job = None
-        if not self.winfo_exists():
-            return
-        now = time.perf_counter()
-        dt = max(0.004, min(0.05, now - self._last_t))
-        self._last_t = now
-        rate = dt / 0.115
-        active_any = False
-        for name in APP_THEME_NAMES:
-            cur, tgt = self._hover_t[name], self._hover_target[name]
-            if abs(cur - tgt) > 0.01:
-                cur = min(tgt, cur + rate) if cur < tgt else max(tgt, cur - rate)
-                self._hover_t[name] = cur
-                self._render_tile(name)
-                if abs(cur - tgt) > 0.01:
-                    active_any = True
-        if active_any:
-            self._anim_job = self.after(16, self._step_anim)
+        if hovered:
+            self._hovered.add(name)
+        else:
+            self._hovered.discard(name)
+        self._render_tile(name, rebuild=False)
 
     def _choose(self, name: str):
         if self._var.get() != name:
@@ -1737,11 +2012,27 @@ class ThemeSwatchStrip(tk.Frame):
         else:
             self._render_all()
 
-    def _render_all(self):
+    def _render_all(self, rebuild: bool = False):
+        self._painted_corners = _UI_CORNERS
         for name in APP_THEME_NAMES:
-            self._render_tile(name)
+            self._render_tile(name, rebuild=rebuild)
 
-    def _render_tile(self, name: str):
+    def _bg_photo(self, c: tk.Canvas, name: str, w: int, h: int, outer_bg: str, active: bool, hovered: bool):
+        key = (name, w, h, active, hovered, _UI_CORNERS)
+        ph = self._tile_photos.get(key)
+        if ph is not None:
+            return ph
+        t = self._theme
+        spec = APP_THEMES[name]
+        base_bg = mix_hex(t.panel_2, spec.primary, 0.22) if active else t.panel_2
+        fill = mix_hex(base_bg, t.panel_3, 0.45 if (hovered and not active) else (0.18 if hovered else 0.0))
+        rim = spec.accent_hi if active else (mix_hex(t.line, spec.accent, 0.65) if hovered else t.line)
+        border_w = 2 if active else 1
+        ph = ImageTk.PhotoImage(_render_rounded_box_img(w, h, outer_bg, fill, rim, 8, border_w), master=c)
+        self._tile_photos[key] = ph
+        return ph
+
+    def _render_tile(self, name: str, rebuild: bool = False):
         c = self._tiles.get(name)
         if c is None or not c.winfo_exists():
             return
@@ -1750,50 +2041,59 @@ class ThemeSwatchStrip(tk.Frame):
         t = self._theme
         spec = APP_THEMES[name]
         active = self._var.get() == name
-        hov = self._hover_t.get(name, 0.0)
+        hovered = name in self._hovered
         outer_bg = c.cget("bg")
+        fg = t.accent_hi if (active and t.name != "Modern") else (t.text if (active or hovered) else t.muted)
+        items = self._tile_items.get(name)
 
-        base_bg = mix_hex(t.panel_2, spec.primary, 0.22) if active else t.panel_2
-        fill = mix_hex(base_bg, t.panel_3, 0.45 * hov if not active else 0.18 * hov)
-        rim = spec.accent_hi if active else mix_hex(t.line, spec.accent, 0.65 * hov)
-        border_w = 2 if active else 1
-        fg = t.accent_hi if (active and t.name != "Modern") else (t.text if active else mix_hex(t.muted, t.text, hov))
+        if not rebuild and items is not None and items.get("geom") == (w, h, _UI_CORNERS):
+            if ImageTk is not None:
+                c.itemconfigure(items["bg"], image=self._bg_photo(c, name, w, h, outer_bg, active, hovered))
+            else:
+                base_bg = mix_hex(t.panel_2, spec.primary, 0.22) if active else t.panel_2
+                fill = mix_hex(base_bg, t.panel_3, 0.45 if (hovered and not active) else (0.18 if hovered else 0.0))
+                rim = spec.accent_hi if active else (mix_hex(t.line, spec.accent, 0.65) if hovered else t.line)
+                c.itemconfigure(items["bg"], fill=fill, outline=rim)
+            c.itemconfigure(items["txt"], fill=fg)
+            return
 
+        self._painted_corners = _UI_CORNERS
         c.delete("all")
         if ImageTk is not None:
-            box_img = _render_rounded_box_img(w, h, outer_bg, fill, rim, 8, border_w)
-            ph = ImageTk.PhotoImage(box_img, master=c)
-            self._photos[f"bg_{name}"] = ph
-            c.create_image(0, 0, image=ph, anchor="nw")
+            bg_id = c.create_image(0, 0, image=self._bg_photo(c, name, w, h, outer_bg, active, hovered), anchor="nw")
         else:
-            c.create_rectangle(1, 1, w - 2, h - 2, fill=fill, outline=rim)
+            base_bg = mix_hex(t.panel_2, spec.primary, 0.22) if active else t.panel_2
+            rim = spec.accent_hi if active else t.line
+            bg_id = c.create_rectangle(1, 1, w - 2, h - 2, fill=base_bg, outline=rim)
 
         logo_sz = 20 if self._horizontal else (18 if self._compact else 24)
-        logo_img = load_theme_logo_icon(name, logo_sz)
+        lkey = (name, logo_sz)
+        lph = self._logo_photos.get(lkey)
+        if lph is None and ImageTk is not None:
+            logo_img = load_theme_logo_icon(name, logo_sz)
+            if logo_img is not None:
+                lph = ImageTk.PhotoImage(logo_img, master=c)
+                self._logo_photos[lkey] = lph
         font_sz = 8 if self._horizontal else (7 if (self._compact or len(name) >= 9 or w < 68) else 8)
 
-        f = _get_font(font_sz, True, c)
         if self._horizontal:
-            tw = f.measure(name)
-            total_w = (logo_sz + 6 if logo_img is not None else 0) + tw
+            tw = _measure_text(font_sz, True, name, c)
+            total_w = (logo_sz + 6 if lph is not None else 0) + tw
             x0 = max(6, (w - total_w) / 2.0)
             cy = h / 2.0
-            if logo_img is not None and ImageTk is not None:
-                lph = ImageTk.PhotoImage(logo_img, master=c)
-                self._photos[f"logo_{name}"] = lph
+            if lph is not None:
                 c.create_image(round(x0), round(cy), image=lph, anchor="w")
                 x0 += logo_sz + 6
-            c.create_text(round(x0), round(cy), text=name, fill=fg, font=("Segoe UI", font_sz, "bold"), anchor="w")
+            txt_id = c.create_text(round(x0), round(cy), text=name, fill=fg, font=("Segoe UI", font_sz, "bold"), anchor="w")
         else:
-            if logo_img is not None and ImageTk is not None:
-                lph = ImageTk.PhotoImage(logo_img, master=c)
-                self._photos[f"logo_{name}"] = lph
+            if lph is not None:
                 c.create_image(w // 2, 13 if self._compact else 18, image=lph, anchor="center")
             else:
                 r = 6
                 cx, cy = w // 2, 13 if self._compact else 16
                 c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=spec.primary, outline=spec.accent, width=2)
-            c.create_text(w // 2, h - (10 if self._compact else 12), text=name, fill=fg, font=("Segoe UI", font_sz, "bold"))
+            txt_id = c.create_text(w // 2, h - (10 if self._compact else 12), text=name, fill=fg, font=("Segoe UI", font_sz, "bold"))
+        self._tile_items[name] = {"geom": (w, h, _UI_CORNERS), "bg": bg_id, "txt": txt_id}
 
 
 def make_surface_card(
@@ -1865,13 +2165,23 @@ class RoundedPillLabel(tk.Canvas):
         self._fixed_height = int(fixed_height) if fixed_height is not None else None
         self._backdrop_crop = backdrop_crop
         self._pill_photo = None
+        self._painted_corners: str | None = None
         w, h = self._measure()
         super().__init__(parent, width=w, height=h, bg=self._outer_bg, bd=0, highlightthickness=0)
-        self._render()
+        self.bind("<Map>", self._on_map, add="+")
+
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self._render()
+
+    def refresh_corners(self):
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render()
 
     def _measure(self) -> tuple[int, int]:
         f = _get_font(self._font_size, self._bold, self)
-        tw = f.measure(self._text) if self._text else 12
+        tw = _measure_text(self._font_size, self._bold, self._text, self) if self._text else 12
         th = f.metrics("linespace")
         dot_extra = 14 if self._dot_color else 0
         w = max(self._min_width, 18, tw + self._padx * 2 + dot_extra)
@@ -1885,13 +2195,13 @@ class RoundedPillLabel(tk.Canvas):
     def _render(self):
         if not self.winfo_exists():
             return
+        self._painted_corners = _UI_CORNERS
         w, h = self._measure()
         super().configure(width=w, height=h)
         rad = ui_radius((h // 2) if self._capsule else self._radius)
         self.delete("all")
         weight = "bold" if self._bold else "normal"
-        f = _get_font(self._font_size, self._bold, self)
-        tw = f.measure(self._text) if self._text else 0
+        tw = _measure_text(self._font_size, self._bold, self._text, self) if self._text else 0
         dot_d = 8
         dot_gap = 6 if self._dot_color else 0
         total_w = tw + (dot_d + dot_gap if self._dot_color else 0)
@@ -2027,11 +2337,12 @@ class RoundedDropdown(tk.Canvas):
         self._photo = None
         self._chev_photo = None
         self._popup: tk.Toplevel | None = None
+        self._popup_anim_job = None
         self._disabled = False
         self._select_callbacks: list = []
+        self._painted_corners: str | None = None
 
-        f = _get_font(self._font_size, True, parent)
-        max_tw = max((f.measure(v) for v in (self._values or (self._var.get() or " ",))), default=36)
+        max_tw = max((_measure_text(self._font_size, True, v, parent) for v in (self._values or (self._var.get() or " ",))), default=36)
         w = max(self._min_width, min(220, max_tw + 34))
         super().__init__(
             parent, width=w, height=self._height, bg=self._outer_bg,
@@ -2041,9 +2352,23 @@ class RoundedDropdown(tk.Canvas):
         self.bind("<Leave>", lambda _e: self._set_hover(False))
         self.bind("<ButtonRelease-1>", self._open_menu)
         self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Map>", self._on_map, add="+")
         self._trace_id = self._var.trace_add("write", lambda *_: self._render())
         self.bind("<Destroy>", self._on_destroy, add="+")
-        self._render()
+
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self._render()
+
+    def refresh_corners(self):
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render()
+
+    def cget(self, key: str):
+        if key == "values":
+            return self._values
+        return super().cget(key)
 
     def bind(self, sequence=None, func=None, add=None):
         if sequence == "<<ComboboxSelected>>" and callable(func):
@@ -2120,6 +2445,13 @@ class RoundedDropdown(tk.Canvas):
             self._render()
 
     def _close_popup(self):
+        job = getattr(self, "_popup_anim_job", None)
+        self._popup_anim_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
         pop = self._popup
         self._popup = None
         if pop is not None and pop.winfo_exists():
@@ -2189,12 +2521,41 @@ class RoundedDropdown(tk.Canvas):
         rx = self.winfo_rootx()
         ry = self.winfo_rooty() + self.winfo_height() + 2
         scr_h = self.winfo_screenheight()
+        drop_up = False
         if ry + pop_h > scr_h - 16:
             ry = max(8, self.winfo_rooty() - pop_h - 2)
-        top.geometry(f"{pop_w}x{pop_h}+{rx}+{ry}")
-        top.deiconify()
-        top.lift()
-        top.focus_set()
+            drop_up = True
+
+        if self.winfo_viewable() and pop_h > 36:
+            start_h = max(18, pop_h // 4)
+            sy = (ry + pop_h - start_h) if drop_up else ry
+            top.geometry(f"{pop_w}x{start_h}+{rx}+{sy}")
+            top.deiconify()
+            top.lift()
+            top.focus_set()
+            t0 = time.perf_counter()
+            dur = 0.095
+
+            def _slide_pop():
+                self._popup_anim_job = None
+                if self._popup is not top or not top.winfo_exists():
+                    return
+                u = min(1.0, (time.perf_counter() - t0) / dur)
+                cur_h = max(start_h, round(start_h + (pop_h - start_h) * ease_out_cubic(u)))
+                cy = (ry + pop_h - cur_h) if drop_up else ry
+                try:
+                    top.geometry(f"{pop_w}x{cur_h}+{rx}+{cy}")
+                except tk.TclError:
+                    return
+                if u < 1.0:
+                    self._popup_anim_job = self.after(14, _slide_pop)
+
+            self._popup_anim_job = self.after(14, _slide_pop)
+        else:
+            top.geometry(f"{pop_w}x{pop_h}+{rx}+{ry}")
+            top.deiconify()
+            top.lift()
+            top.focus_set()
 
         def _outside_click(ev):
             if top.winfo_exists():
@@ -2213,6 +2574,7 @@ class RoundedDropdown(tk.Canvas):
     def _render(self):
         if not self.winfo_exists():
             return
+        self._painted_corners = _UI_CORNERS
         w = max(self._min_width, self.winfo_width() if self.winfo_width() > 4 else int(self["width"]))
         h = self._height
         t = self._theme
@@ -2263,10 +2625,12 @@ class RoundedSlider(tk.Canvas):
         self._bg = bg or parent.cget("bg")
         self._hovered = False
         self._dragging = False
+        self._disabled = False
         self._geom_w = 0
         self._track_id = None
         self._fill_id = None
         self._thumb_id = None
+        self._painted_corners: str | None = None
         super().__init__(
             parent, width=int(length), height=20, bg=self._bg,
             bd=0, highlightthickness=0, cursor="hand2", takefocus=True,
@@ -2277,9 +2641,18 @@ class RoundedSlider(tk.Canvas):
         self.bind("<Enter>", lambda _e: self._set_hover(True))
         self.bind("<Leave>", lambda _e: self._set_hover(False))
         self.bind("<Configure>", lambda _e: self._render(rebuild=True))
+        self.bind("<Map>", self._on_map, add="+")
         self._trace_id = self._var.trace_add("write", lambda *_: self._render(rebuild=False))
         self.bind("<Destroy>", self._on_destroy, add="+")
-        self._render(rebuild=True)
+
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self._render(rebuild=True)
+
+    def refresh_corners(self):
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render(rebuild=True)
 
     def _on_destroy(self, event):
         if event.widget is self and self._trace_id:
@@ -2289,9 +2662,20 @@ class RoundedSlider(tk.Canvas):
                 pass
             self._trace_id = None
 
+    def configure(self, cnf=None, **kw):
+        if "state" in kw:
+            st = str(kw.pop("state"))
+            self._disabled = (st == "disabled")
+            super().configure(cursor="" if self._disabled else "hand2")
+            self._render(rebuild=False)
+        return super().configure(cnf, **kw) if (cnf or kw) else None
+
+    config = configure
+
     def _set_hover(self, hovered: bool):
-        if self._hovered != hovered:
-            self._hovered = hovered
+        nh = bool(hovered and not self._disabled)
+        if self._hovered != nh:
+            self._hovered = nh
             self._render(rebuild=False)
 
     def _value_from_x(self, x: float) -> float:
@@ -2301,6 +2685,8 @@ class RoundedSlider(tk.Canvas):
         return self._from + frac * (self._to - self._from)
 
     def _update_from_x(self, x: float):
+        if self._disabled:
+            return
         val = self._value_from_x(x)
         self._var.set(val)
         if callable(self._command):
@@ -2308,6 +2694,8 @@ class RoundedSlider(tk.Canvas):
         self._render(rebuild=False)
 
     def _press(self, event):
+        if self._disabled:
+            return
         self._dragging = True
         if callable(self._on_press):
             self._on_press(event)
@@ -2341,14 +2729,20 @@ class RoundedSlider(tk.Canvas):
         th = 5.0
         tx = pad + frac * max(1.0, w - pad * 2.0)
 
-        fill_col = mix_hex(t.primary, t.accent, 0.36 if t.name != "Modern" else 0.12)
-        if self._hovered or self._dragging:
-            fill_col = mix_hex(fill_col, t.accent_hi, 0.22)
-        thumb_fill = "#f6e7cf" if t.name != "Modern" else "#f4f5f8"
-        thumb_rim = t.accent_hi if (self._hovered or self._dragging) else t.accent
-        tr = 6.5 if (self._hovered or self._dragging) else 6.0
+        if self._disabled:
+            fill_col = t.line
+            thumb_fill = t.panel_3
+            thumb_rim = t.line
+        else:
+            fill_col = mix_hex(t.primary, t.accent, 0.36 if t.name != "Modern" else 0.12)
+            if self._hovered or self._dragging:
+                fill_col = mix_hex(fill_col, t.accent_hi, 0.22)
+            thumb_fill = "#f6e7cf" if t.name != "Modern" else "#f4f5f8"
+            thumb_rim = t.accent_hi if (self._hovered or self._dragging) else t.accent
+        tr = 6.5 if ((self._hovered or self._dragging) and not self._disabled) else 6.0
 
-        if rebuild or self._geom_w != w or self._track_id is None:
+        if rebuild or self._geom_w != w or self._track_id is None or self._painted_corners != _UI_CORNERS:
+            self._painted_corners = _UI_CORNERS
             self._geom_w = w
             self.delete("all")
             self._track_id = self.create_polygon(
@@ -2376,11 +2770,11 @@ class RoundedSlider(tk.Canvas):
             else:
                 self.itemconfigure(self._fill_id, state="hidden")
             self.coords(self._thumb_id, tx - tr, cy - tr, tx + tr, cy + tr)
-            self.itemconfigure(self._thumb_id, outline=thumb_rim)
+            self.itemconfigure(self._thumb_id, fill=thumb_fill, outline=thumb_rim)
 
 
 class NavRailRow(tk.Canvas):
-    """Single-canvas nav rail item with rounded (or square) active yellow/accent outline & zero HWND flicker."""
+    """Single-canvas nav rail item with smooth sliding collapse width, cached hover states & zero flicker."""
 
     def __init__(
         self,
@@ -2403,8 +2797,10 @@ class NavRailRow(tk.Canvas):
         self._count_text = count_text
         self._active = False
         self._hovered = False
-        self._photo_bg = None
-        self._icon_photos: dict[bool, object] = {}
+        self._bg_photos: dict[tuple, object] = {}
+        self._icon_photos: dict[tuple, object] = {}
+        self._items_built = False
+        self._painted_corners: str | None = None
         self._h = 34
         super().__init__(
             parent, height=self._h, width=42 if collapsed else 158,
@@ -2414,7 +2810,26 @@ class NavRailRow(tk.Canvas):
         self.bind("<Enter>", lambda _e: self._set_hover(True))
         self.bind("<Leave>", lambda _e: self._set_hover(False))
         self.bind("<Configure>", lambda _e: self._render())
+        self.bind("<Map>", self._on_map, add="+")
         self._render()
+
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self.refresh_corners()
+
+    def refresh_corners(self):
+        self._bg_photos.clear()
+        self._icon_photos.clear()
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render()
+
+    def set_collapsed(self, collapsed: bool):
+        collapsed = bool(collapsed)
+        if self._collapsed != collapsed:
+            self._collapsed = collapsed
+            self.configure(width=42 if collapsed else 158)
+            self._render()
 
     def _on_click(self, _e=None):
         if callable(self._command):
@@ -2445,7 +2860,7 @@ class NavRailRow(tk.Canvas):
         w = max(34, self.winfo_width() if self.winfo_width() > 4 else int(self["width"]))
         h = self._h
         t = self._theme
-        self.delete("all")
+        self._painted_corners = _UI_CORNERS
 
         if self._active:
             fill = mix_hex(t.panel_2, t.accent, 0.12) if t.name != "Modern" else t.panel_3
@@ -2457,34 +2872,200 @@ class NavRailRow(tk.Canvas):
             fill = t.panel
             rim = t.panel
 
+        if not self._items_built:
+            self._items_built = True
+            self.delete("all")
+            if ImageTk is not None:
+                self._bg_id = self.create_image(0, 0, anchor="nw", state="hidden")
+                self._icon_id = self.create_image(21, h // 2, anchor="center")
+            else:
+                self._bg_id = self.create_rectangle(1, 1, w - 2, h - 2, fill=fill, outline=rim, state="hidden")
+                self._icon_id = None
+            self._bar_id = self.create_polygon(
+                rounded_rect_points(3, 8, 6, h - 8, ui_radius(2)),
+                smooth=False, fill=t.accent, outline="", state="hidden",
+            )
+            self._txt_id = self.create_text(39, h / 2.0, text=self._title, fill=t.muted, font=("Segoe UI", 9, "bold"), anchor="w")
+            self._cnt_id = (
+                self.create_text(w - 10, h / 2.0, text=self._count_text, fill=t.muted, font=("Segoe UI", 8, "bold"), anchor="e")
+                if self._count_text else None
+            )
+
         rad = ui_radius(8)
         if self._active or self._hovered:
             if ImageTk is not None:
-                ph = ImageTk.PhotoImage(_render_rounded_box_img(w, h, t.panel, fill, rim, rad, 1), master=self)
-                self._photo_bg = ph
-                self.create_image(0, 0, image=ph, anchor="nw")
+                bkey = (w, h, fill, rim, rad)
+                ph = self._bg_photos.get(bkey)
+                if ph is None:
+                    ph = ImageTk.PhotoImage(_render_rounded_box_img(w, h, t.panel, fill, rim, rad, 1), master=self)
+                    if len(self._bg_photos) > 24:
+                        self._bg_photos.clear()
+                    self._bg_photos[bkey] = ph
+                self.itemconfigure(self._bg_id, image=ph, state="normal")
             else:
-                self.create_rectangle(1, 1, w - 2, h - 2, fill=fill, outline=rim)
+                self.coords(self._bg_id, 1, 1, w - 2, h - 2)
+                self.itemconfigure(self._bg_id, fill=fill, outline=rim, state="normal")
+        else:
+            self.itemconfigure(self._bg_id, state="hidden")
 
         if self._active:
-            bar_r = ui_radius(2)
-            self.create_polygon(
-                rounded_rect_points(3, 8, 6, h - 8, bar_r),
-                smooth=False, fill=t.accent, outline="",
-            )
+            self.coords(self._bar_id, *rounded_rect_points(3, 8, 6, h - 8, ui_radius(2)))
+            self.itemconfigure(self._bar_id, state="normal")
+        else:
+            self.itemconfigure(self._bar_id, state="hidden")
 
-        if ImageTk is not None:
-            iph = self._icon_photos.get(self._active)
+        if ImageTk is not None and self._icon_id is not None:
+            ikey = (self._active, fill, _UI_CORNERS)
+            iph = self._icon_photos.get(ikey)
             if iph is None:
                 im = render_nav_badge_icon(self._icon_key, 22, self._accent_hex, fill, active=self._active, pad_right=0)
                 iph = ImageTk.PhotoImage(im, master=self)
-                self._icon_photos[self._active] = iph
-            ix = (w // 2) if self._collapsed else 21
-            self.create_image(ix, h // 2, image=iph, anchor="center")
+                if len(self._icon_photos) > 12:
+                    self._icon_photos.clear()
+                self._icon_photos[ikey] = iph
+            ix = (w // 2) if w <= 50 else 21
+            self.itemconfigure(self._icon_id, image=iph)
+            self.coords(self._icon_id, ix, h // 2)
 
-        if not self._collapsed:
+        # Smoothly reveal/hide labels during horizontal sidebar slide without text clipping into the icon.
+        label_alpha = 0.0 if (self._collapsed and w <= 56) else max(0.0, min(1.0, (w - 64.0) / 56.0))
+        if label_alpha > 0.04:
             fg = (t.text if t.name == "Modern" else t.accent_hi) if self._active else (t.text if self._hovered else t.muted)
-            self.create_text(39, h / 2.0, text=self._title, fill=fg, font=("Segoe UI", 9, "bold"), anchor="w")
-            if self._count_text:
-                cfg = t.accent_hi if self._active else mix_hex(t.panel, t.muted, 0.78)
-                self.create_text(w - 10, h / 2.0, text=self._count_text, fill=cfg, font=("Segoe UI", 8, "bold"), anchor="e")
+            self.itemconfigure(self._txt_id, fill=mix_hex(fill, fg, label_alpha), state="normal")
+            if self._cnt_id is not None:
+                if w >= 112:
+                    cfg = t.accent_hi if self._active else mix_hex(t.panel, t.muted, 0.78)
+                    self.coords(self._cnt_id, w - 10, h / 2.0)
+                    self.itemconfigure(self._cnt_id, fill=mix_hex(fill, cfg, label_alpha), state="normal")
+                else:
+                    self.itemconfigure(self._cnt_id, state="hidden")
+        else:
+            self.itemconfigure(self._txt_id, state="hidden")
+            if self._cnt_id is not None:
+                self.itemconfigure(self._cnt_id, state="hidden")
+
+
+def refresh_ui_corners(root: tk.Misc | None) -> None:
+    """Repaint global rounded/square corners across existing widgets in-place (zero rebuild)."""
+    if root is None or not root.winfo_exists():
+        return
+    stack = [root]
+    while stack:
+        w = stack.pop()
+        fn = getattr(w, "refresh_corners", None)
+        if callable(fn):
+            try:
+                fn()
+            except tk.TclError:
+                pass
+        try:
+            stack.extend(w.winfo_children())
+        except tk.TclError:
+            pass
+
+
+def slide_pack_widget(
+    widget: tk.Misc,
+    show: bool,
+    *,
+    pack_kwargs: dict | None = None,
+    duration_ms: int = 160,
+    on_done=None,
+) -> None:
+    """Smoothly slide a packed container open/closed vertically (instant fallback when hidden/headless)."""
+    if not widget.winfo_exists():
+        return
+    prev_job = getattr(widget, "_slide_pack_job", None)
+    if prev_job is not None:
+        try:
+            widget.after_cancel(prev_job)
+        except tk.TclError:
+            pass
+        widget._slide_pack_job = None
+
+    kw = dict(pack_kwargs or {})
+    parent = getattr(widget, "master", None)
+    viewable = bool(parent is not None and parent.winfo_exists() and parent.winfo_viewable())
+
+    if show:
+        if not viewable:
+            widget.pack_propagate(True)
+            if not widget.winfo_manager():
+                widget.pack(**kw)
+            if callable(on_done):
+                on_done()
+            return
+        widget.pack_propagate(True)
+        if not widget.winfo_manager():
+            widget.pack(**kw)
+        widget.update_idletasks()
+        target_h = max(1, widget.winfo_reqheight())
+        if target_h <= 8:
+            if callable(on_done):
+                on_done()
+            return
+        widget.pack_propagate(False)
+        widget.configure(height=2)
+        t0 = time.perf_counter()
+        dur = max(0.05, duration_ms / 1000.0)
+
+        def _tick_open():
+            widget._slide_pack_job = None
+            if not widget.winfo_exists():
+                return
+            u = min(1.0, (time.perf_counter() - t0) / dur)
+            cur_h = max(2, round(2 + (target_h - 2) * ease_out_cubic(u)))
+            try:
+                widget.configure(height=cur_h)
+            except tk.TclError:
+                return
+            if u < 1.0:
+                widget._slide_pack_job = widget.after(14, _tick_open)
+            else:
+                widget.pack_propagate(True)
+                if callable(on_done):
+                    on_done()
+
+        widget._slide_pack_job = widget.after(14, _tick_open)
+    else:
+        if not widget.winfo_manager():
+            if callable(on_done):
+                on_done()
+            return
+        if not viewable:
+            widget.pack_propagate(True)
+            widget.pack_forget()
+            if callable(on_done):
+                on_done()
+            return
+        start_h = max(1, widget.winfo_height() or widget.winfo_reqheight())
+        if start_h <= 8:
+            widget.pack_propagate(True)
+            widget.pack_forget()
+            if callable(on_done):
+                on_done()
+            return
+        widget.pack_propagate(False)
+        widget.configure(height=start_h)
+        t0 = time.perf_counter()
+        dur = max(0.05, duration_ms / 1000.0)
+
+        def _tick_close():
+            widget._slide_pack_job = None
+            if not widget.winfo_exists():
+                return
+            u = min(1.0, (time.perf_counter() - t0) / dur)
+            cur_h = max(1, round(start_h * (1.0 - ease_out_cubic(u))))
+            if u < 1.0 and cur_h > 2:
+                try:
+                    widget.configure(height=cur_h)
+                except tk.TclError:
+                    return
+                widget._slide_pack_job = widget.after(14, _tick_close)
+            else:
+                widget.pack_propagate(True)
+                widget.pack_forget()
+                if callable(on_done):
+                    on_done()
+
+        widget._slide_pack_job = widget.after(14, _tick_close)
