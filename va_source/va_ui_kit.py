@@ -21,8 +21,52 @@ except ImportError:
     ImageTk = None
 
 if sys.platform == "win32":
+    import atexit
     import ctypes
     from ctypes import wintypes
+
+_HIRES_TIMER_REFS: int = 0
+
+
+def acquire_hires_timer() -> bool:
+    """Ref-counted Windows 1ms timer resolution so 8ms/120fps animations don't quantize to 32fps."""
+    global _HIRES_TIMER_REFS
+    if sys.platform != "win32":
+        return False
+    if _HIRES_TIMER_REFS == 0:
+        try:
+            if ctypes.windll.winmm.timeBeginPeriod(1) != 0:
+                return False
+        except Exception:
+            return False
+    _HIRES_TIMER_REFS += 1
+    return True
+
+
+def release_hires_timer() -> None:
+    """Release one reference to Windows 1ms timer resolution."""
+    global _HIRES_TIMER_REFS
+    if sys.platform != "win32" or _HIRES_TIMER_REFS <= 0:
+        return
+    _HIRES_TIMER_REFS -= 1
+    if _HIRES_TIMER_REFS == 0:
+        try:
+            ctypes.windll.winmm.timeEndPeriod(1)
+        except Exception:
+            pass
+
+
+if sys.platform == "win32":
+    def _cleanup_hires_timer():
+        global _HIRES_TIMER_REFS
+        if _HIRES_TIMER_REFS > 0:
+            _HIRES_TIMER_REFS = 0
+            try:
+                ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+
+    atexit.register(_cleanup_hires_timer)
 
 _UI_CORNERS: str = "rounded"
 _FONT_CACHE: dict[tuple[int, int, str], tkfont.Font] = {}
@@ -215,6 +259,11 @@ def freeze_redraw(widget: tk.Misc | None):
 def ease_out_cubic(t: float) -> float:
     x = max(0.0, min(1.0, float(t)))
     return 1.0 - (1.0 - x) ** 3
+
+
+def ease_out_quart(t: float) -> float:
+    x = max(0.0, min(1.0, float(t)))
+    return 1.0 - (1.0 - x) ** 4
 
 
 def mix_hex(color_a: str, color_b: str, weight: float) -> str:
@@ -1485,6 +1534,7 @@ class TogglePill(tk.Canvas):
                 except tk.TclError:
                     pass
                 self._anim_job = None
+                release_hires_timer()
             if self._trace_id:
                 try:
                     self._var.trace_remove("write", self._trace_id)
@@ -1521,15 +1571,17 @@ class TogglePill(tk.Canvas):
             self._render()
             return
         if self._anim_job is None:
+            acquire_hires_timer()
             self._last_t = time.perf_counter()
-            self._anim_job = self.after(16, self._step_anim)
+            self._anim_job = self.after(8, self._step_anim)
 
     def _step_anim(self):
         self._anim_job = None
         if not self.winfo_exists():
+            release_hires_timer()
             return
         now = time.perf_counter()
-        dt = max(0.008, min(0.04, now - self._last_t))
+        dt = max(0.004, min(0.04, now - self._last_t))
         self._last_t = now
         dp = dt / 0.115
         if self._pos < self._target_pos:
@@ -1538,7 +1590,9 @@ class TogglePill(tk.Canvas):
             self._pos = max(self._target_pos, self._pos - dp)
         self._render()
         if abs(self._pos - self._target_pos) > 0.01:
-            self._anim_job = self.after(16, self._step_anim)
+            self._anim_job = self.after(8, self._step_anim)
+        else:
+            release_hires_timer()
 
     def _toggle(self, _event=None):
         if self._disabled:
@@ -1736,6 +1790,7 @@ class SegmentedControl(tk.Canvas):
                 except tk.TclError:
                     pass
                 self._anim_job = None
+                release_hires_timer()
             if self._trace_id:
                 try:
                     self._var.trace_remove("write", self._trace_id)
@@ -1752,26 +1807,29 @@ class SegmentedControl(tk.Canvas):
             self._render()
             return
         if self._anim_job is None:
+            acquire_hires_timer()
             self._last_t = time.perf_counter()
-            self._anim_job = self.after(16, self._step_anim)
+            self._anim_job = self.after(8, self._step_anim)
 
     def _step_anim(self):
         self._anim_job = None
         if not self.winfo_exists():
+            release_hires_timer()
             return
         now = time.perf_counter()
         dt = max(0.004, min(0.05, now - self._last_t))
         self._last_t = now
         diff = self._target_idx - self._cur_idx
-        if abs(diff) <= 0.012:
+        if abs(diff) <= 0.008:
             self._cur_idx = self._target_idx
             self._render()
+            release_hires_timer()
             return
-        # Exponential ease-out glide (~155ms settle)
-        step = diff * min(1.0, 1.0 - math.exp(-dt * 22.0))
+        # Smooth 120Hz exponential ease-out glide (~145ms settle)
+        step = diff * min(1.0, 1.0 - math.exp(-dt * 24.0))
         self._cur_idx += step
         self._render()
-        self._anim_job = self.after(16, self._step_anim)
+        self._anim_job = self.after(8, self._step_anim)
 
     def _index_at_x(self, x: float) -> int:
         for i, (x0, x1) in enumerate(self._seg_bounds):
@@ -2452,6 +2510,7 @@ class RoundedDropdown(tk.Canvas):
                 self.after_cancel(job)
             except tk.TclError:
                 pass
+            release_hires_timer()
         pop = self._popup
         self._popup = None
         if pop is not None and pop.winfo_exists():
@@ -2533,24 +2592,29 @@ class RoundedDropdown(tk.Canvas):
             top.deiconify()
             top.lift()
             top.focus_set()
+            acquire_hires_timer()
             t0 = time.perf_counter()
             dur = 0.095
 
             def _slide_pop():
                 self._popup_anim_job = None
                 if self._popup is not top or not top.winfo_exists():
+                    release_hires_timer()
                     return
                 u = min(1.0, (time.perf_counter() - t0) / dur)
-                cur_h = max(start_h, round(start_h + (pop_h - start_h) * ease_out_cubic(u)))
+                cur_h = max(start_h, round(start_h + (pop_h - start_h) * ease_out_quart(u)))
                 cy = (ry + pop_h - cur_h) if drop_up else ry
                 try:
                     top.geometry(f"{pop_w}x{cur_h}+{rx}+{cy}")
                 except tk.TclError:
+                    release_hires_timer()
                     return
                 if u < 1.0:
-                    self._popup_anim_job = self.after(14, _slide_pop)
+                    self._popup_anim_job = self.after(8, _slide_pop)
+                else:
+                    release_hires_timer()
 
-            self._popup_anim_job = self.after(14, _slide_pop)
+            self._popup_anim_job = self.after(8, _slide_pop)
         else:
             top.geometry(f"{pop_w}x{pop_h}+{rx}+{ry}")
             top.deiconify()
@@ -2964,6 +3028,171 @@ def refresh_ui_corners(root: tk.Misc | None) -> None:
             pass
 
 
+class Win32SlideStage:
+    """Zero-tear 120fps double-buffered Win32 BitBlt compositor for sliding multi-widget panels."""
+
+    _SRCCOPY = 0x00CC0020
+
+    def __init__(self, container: tk.Misc, bg_hex: str):
+        self._container = container
+        self._closed = False
+        self._frame: tk.Frame | None = None
+        self._stage_hwnd = 0
+        self._hdc_dst = 0
+        self._hdc_src = 0
+        self._hbmp_src = 0
+        self._old_src = 0
+        self._hdc_buf = 0
+        self._hbmp_buf = 0
+        self._old_buf = 0
+        self._brushes: dict[str, int] = {}
+        self.width = 0
+        self.height = 0
+        self.ok = False
+
+        if sys.platform != "win32" or not container.winfo_exists() or not container.winfo_viewable():
+            return
+
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        rc = wintypes.RECT()
+        pt = wintypes.POINT(0, 0)
+        hwnd = container.winfo_id()
+        if not user32.GetClientRect(hwnd, ctypes.byref(rc)):
+            return
+        user32.ClientToScreen(hwnd, ctypes.byref(pt))
+        w, h = int(rc.right), int(rc.bottom)
+        if w < 16 or h < 16:
+            return
+        self.width, self.height = w, h
+
+        # 1. Snapshot exact live screen pixels of container BEFORE covering it (~1-4 ms).
+        hdc_scr = user32.GetDC(0)
+        if not hdc_scr:
+            return
+        try:
+            self._hdc_src = gdi32.CreateCompatibleDC(hdc_scr)
+            self._hbmp_src = gdi32.CreateCompatibleBitmap(hdc_scr, w, h)
+            self._old_src = gdi32.SelectObject(self._hdc_src, self._hbmp_src)
+            gdi32.BitBlt(self._hdc_src, 0, 0, w, h, hdc_scr, pt.x, pt.y, self._SRCCOPY)
+
+            self._hdc_buf = gdi32.CreateCompatibleDC(hdc_scr)
+            self._hbmp_buf = gdi32.CreateCompatibleBitmap(hdc_scr, w, h)
+            self._old_buf = gdi32.SelectObject(self._hdc_buf, self._hbmp_buf)
+            gdi32.BitBlt(self._hdc_buf, 0, 0, w, h, self._hdc_src, 0, 0, self._SRCCOPY)
+        finally:
+            user32.ReleaseDC(0, hdc_scr)
+
+        # 2. Place a single lightweight cover Frame over container & blit initial frame immediately.
+        stage = tk.Frame(container, bg=bg_hex, bd=0, highlightthickness=0)
+        stage.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        stage.lift()
+        stage.update_idletasks()
+        self._frame = stage
+        self._stage_hwnd = stage.winfo_id()
+        self._hdc_dst = user32.GetDC(self._stage_hwnd)
+        if not self._hdc_dst:
+            self.close()
+            return
+        self.present()
+        stage.bind("<Expose>", lambda _e: self.present() if not self._closed else None)
+        stage.bind("<Destroy>", lambda e: self.close() if e.widget is stage else None, add="+")
+        self.ok = True
+
+    def _brush(self, hex_col: str) -> int:
+        b = self._brushes.get(hex_col)
+        if b is None:
+            r, g, bl, _ = hex_to_rgba(hex_col)
+            colorref = (bl << 16) | (g << 8) | r
+            b = ctypes.windll.gdi32.CreateSolidBrush(colorref)
+            self._brushes[hex_col] = b
+        return b
+
+    def fill_rect(self, x0: int, y0: int, x1: int, y1: int, hex_col: str) -> None:
+        if self._closed or not self._hdc_buf or x1 <= x0 or y1 <= y0:
+            return
+        rc = wintypes.RECT(int(x0), int(y0), int(x1), int(y1))
+        ctypes.windll.user32.FillRect(self._hdc_buf, ctypes.byref(rc), self._brush(hex_col))
+
+    def blit_src(self, dx: int, dy: int, w: int, h: int, sx: int, sy: int, src_dc: int | None = None) -> None:
+        if self._closed or not self._hdc_buf or w <= 0 or h <= 0:
+            return
+        dc = self._hdc_src if src_dc is None else src_dc
+        if dc:
+            ctypes.windll.gdi32.BitBlt(
+                self._hdc_buf, int(dx), int(dy), int(w), int(h), dc, int(sx), int(sy), self._SRCCOPY,
+            )
+
+    def snapshot_rect_to_dc(self, x: int, y: int, w: int, h: int) -> tuple[int, int, int] | None:
+        """Copy a sub-rectangle from src into an independent HBITMAP/DC that outlives this stage."""
+        if self._closed or not self._hdc_src or w <= 0 or h <= 0:
+            return None
+        gdi32 = ctypes.windll.gdi32
+        dc = gdi32.CreateCompatibleDC(self._hdc_src)
+        bmp = gdi32.CreateCompatibleBitmap(self._hdc_src, int(w), int(h))
+        old = gdi32.SelectObject(dc, bmp)
+        gdi32.BitBlt(dc, 0, 0, int(w), int(h), self._hdc_src, int(x), int(y), self._SRCCOPY)
+        return (dc, bmp, old)
+
+    @staticmethod
+    def free_dc_snapshot(snap: tuple[int, int, int] | None) -> None:
+        if not snap or sys.platform != "win32":
+            return
+        dc, bmp, old = snap
+        gdi32 = ctypes.windll.gdi32
+        try:
+            gdi32.SelectObject(dc, old)
+            gdi32.DeleteObject(bmp)
+            gdi32.DeleteDC(dc)
+        except Exception:
+            pass
+
+    def present(self) -> None:
+        if self._closed or not self._hdc_dst or not self._hdc_buf:
+            return
+        ctypes.windll.gdi32.BitBlt(
+            self._hdc_dst, 0, 0, self.width, self.height, self._hdc_buf, 0, 0, self._SRCCOPY,
+        )
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self.ok = False
+        user32 = ctypes.windll.user32
+        gdi32 = ctypes.windll.gdi32
+        if self._hdc_dst and self._stage_hwnd:
+            try:
+                user32.ReleaseDC(self._stage_hwnd, self._hdc_dst)
+            except Exception:
+                pass
+            self._hdc_dst = 0
+        for dc, bmp, old in ((self._hdc_buf, self._hbmp_buf, self._old_buf), (self._hdc_src, self._hbmp_src, self._old_src)):
+            if dc:
+                try:
+                    gdi32.SelectObject(dc, old)
+                    gdi32.DeleteObject(bmp)
+                    gdi32.DeleteDC(dc)
+                except Exception:
+                    pass
+        self._hdc_buf = self._hbmp_buf = self._old_buf = 0
+        self._hdc_src = self._hbmp_src = self._old_src = 0
+        for br in self._brushes.values():
+            try:
+                gdi32.DeleteObject(br)
+            except Exception:
+                pass
+        self._brushes.clear()
+        frame = self._frame
+        self._frame = None
+        if frame is not None:
+            try:
+                if frame.winfo_exists():
+                    frame.destroy()
+            except tk.TclError:
+                pass
+
+
 def slide_pack_widget(
     widget: tk.Misc,
     show: bool,
@@ -2972,7 +3201,7 @@ def slide_pack_widget(
     duration_ms: int = 160,
     on_done=None,
 ) -> None:
-    """Smoothly slide a packed container open/closed vertically (instant fallback when hidden/headless)."""
+    """Smoothly slide a packed container open/closed vertically (120Hz paced; instant fallback when headless)."""
     if not widget.winfo_exists():
         return
     prev_job = getattr(widget, "_slide_pack_job", None)
@@ -2982,6 +3211,7 @@ def slide_pack_widget(
         except tk.TclError:
             pass
         widget._slide_pack_job = None
+        release_hires_timer()
 
     kw = dict(pack_kwargs or {})
     parent = getattr(widget, "master", None)
@@ -3006,27 +3236,31 @@ def slide_pack_widget(
             return
         widget.pack_propagate(False)
         widget.configure(height=2)
+        acquire_hires_timer()
         t0 = time.perf_counter()
         dur = max(0.05, duration_ms / 1000.0)
 
         def _tick_open():
             widget._slide_pack_job = None
             if not widget.winfo_exists():
+                release_hires_timer()
                 return
             u = min(1.0, (time.perf_counter() - t0) / dur)
-            cur_h = max(2, round(2 + (target_h - 2) * ease_out_cubic(u)))
+            cur_h = max(2, round(2 + (target_h - 2) * ease_out_quart(u)))
             try:
                 widget.configure(height=cur_h)
             except tk.TclError:
+                release_hires_timer()
                 return
             if u < 1.0:
-                widget._slide_pack_job = widget.after(14, _tick_open)
+                widget._slide_pack_job = widget.after(8, _tick_open)
             else:
+                release_hires_timer()
                 widget.pack_propagate(True)
                 if callable(on_done):
                     on_done()
 
-        widget._slide_pack_job = widget.after(14, _tick_open)
+        widget._slide_pack_job = widget.after(8, _tick_open)
     else:
         if not widget.winfo_manager():
             if callable(on_done):
@@ -3047,25 +3281,29 @@ def slide_pack_widget(
             return
         widget.pack_propagate(False)
         widget.configure(height=start_h)
+        acquire_hires_timer()
         t0 = time.perf_counter()
         dur = max(0.05, duration_ms / 1000.0)
 
         def _tick_close():
             widget._slide_pack_job = None
             if not widget.winfo_exists():
+                release_hires_timer()
                 return
             u = min(1.0, (time.perf_counter() - t0) / dur)
-            cur_h = max(1, round(start_h * (1.0 - ease_out_cubic(u))))
+            cur_h = max(1, round(start_h * (1.0 - ease_out_quart(u))))
             if u < 1.0 and cur_h > 2:
                 try:
                     widget.configure(height=cur_h)
                 except tk.TclError:
+                    release_hires_timer()
                     return
-                widget._slide_pack_job = widget.after(14, _tick_close)
+                widget._slide_pack_job = widget.after(8, _tick_close)
             else:
+                release_hires_timer()
                 widget.pack_propagate(True)
                 widget.pack_forget()
                 if callable(on_done):
                     on_done()
 
-        widget._slide_pack_job = widget.after(14, _tick_close)
+        widget._slide_pack_job = widget.after(8, _tick_close)

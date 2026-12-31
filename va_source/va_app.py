@@ -2622,18 +2622,15 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         right_col = getattr(self, "_right_col", None)
         preview = getattr(self, "preview", None)
         if dock is not None and dock.winfo_exists():
-            from va_ui_kit import slide_pack_widget
             packed = bool(dock.winfo_manager())
-            if enabled and not packed:
+            if enabled != packed:
                 if right_col is not None and dock.master is right_col:
                     pkw = {"side": "bottom", "fill": "x", "pady": (10, 0)}
                 elif preview is not None and preview.winfo_exists() and preview.winfo_manager():
                     pkw = {"side": "bottom", "fill": "x", "padx": 14, "pady": (0, 10), "before": preview}
                 else:
                     pkw = {"side": "bottom", "fill": "x", "padx": 14, "pady": (0, 10)}
-                slide_pack_widget(dock, True, pack_kwargs=pkw, duration_ms=170)
-            elif not enabled and packed:
-                slide_pack_widget(dock, False, duration_ms=155)
+                self._animate_perf_dock(dock, enabled, pkw)
 
         graph = getattr(self, "_perf_graph", None)
         if graph is not None and graph.winfo_exists():
@@ -2667,6 +2664,139 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             monitor = self._current_monitor() if hasattr(self, "_current_monitor") else None
             if monitor:
                 perf_mon.set_monitor_refresh_hz(monitor_refresh_hz(monitor))
+
+    def _animate_perf_dock(self, dock, show: bool, pack_kwargs: dict):
+        """120fps double-buffered Win32 BitBlt vertical slide for the Telemetry Strip dock."""
+        from va_ui_kit import (
+            Win32SlideStage,
+            acquire_hires_timer,
+            ease_out_quart,
+            freeze_redraw,
+            release_hires_timer,
+            slide_pack_widget,
+        )
+
+        prev_job = getattr(self, "_dock_slide_job", None)
+        self._dock_slide_job = None
+        if prev_job is not None:
+            try:
+                self.root.after_cancel(prev_job)
+            except tk.TclError:
+                pass
+            release_hires_timer()
+        prev_stage = getattr(self, "_dock_slide_stage", None)
+        self._dock_slide_stage = None
+        if prev_stage is not None:
+            prev_stage.close()
+
+        right_col = getattr(self, "_right_col", None)
+        preview_panel = getattr(self, "_preview_panel", None)
+        if (
+            sys.platform != "win32"
+            or right_col is None
+            or preview_panel is None
+            or dock.master is not right_col
+            or not right_col.winfo_exists()
+            or not right_col.winfo_viewable()
+        ):
+            slide_pack_widget(dock, show, pack_kwargs=pack_kwargs, duration_ms=160)
+            return
+
+        theme = self._app_theme()
+        stage = Win32SlideStage(right_col, theme.bg)
+        if not stage.ok:
+            slide_pack_widget(dock, show, pack_kwargs=pack_kwargs, duration_ms=160)
+            return
+
+        W, H = stage.width, stage.height
+        gap = 10
+        ew = 14
+        prev_h0 = preview_panel.winfo_height()
+        dock_h = dock.winfo_height() if (not show and dock.winfo_height() > 8) else max(48, dock.winfo_reqheight())
+        preview_cv = getattr(self, "preview", None)
+        tb_h = preview_cv.winfo_y() if (preview_cv is not None and preview_cv.winfo_exists()) else 54
+        pad_x = preview_cv.winfo_x() if (preview_cv is not None and preview_cv.winfo_exists()) else 14
+        pad_b = 14
+        pos_bar = getattr(self, "_position_bar", None)
+        has_pos = bool(pos_bar is not None and pos_bar.winfo_exists() and pos_bar.winfo_ismapped())
+        pos_x = (pad_x + pos_bar.winfo_x()) if has_pos else 26
+        pos_y0 = (tb_h + pos_bar.winfo_y()) if has_pos else max(tb_h, prev_h0 - 52)
+        pos_w = pos_bar.winfo_width() if has_pos else 0
+        pos_h = pos_bar.winfo_height() if has_pos else 0
+        pos_from_bot = prev_h0 - pos_y0
+
+        start_dock_h = 0 if show else (dock_h + gap)
+        end_dock_h = (dock_h + gap) if show else 0
+
+        self._dock_slide_stage = stage
+        acquire_hires_timer()
+        t0 = time.perf_counter()
+        dur = 0.19
+
+        def _step():
+            self._dock_slide_job = None
+            if not right_col.winfo_exists() or stage._closed:
+                release_hires_timer()
+                if self._dock_slide_stage is stage:
+                    self._dock_slide_stage = None
+                stage.close()
+                return
+            u = min(1.0, (time.perf_counter() - t0) / dur)
+            cur_slot = round(start_dock_h + (end_dock_h - start_dock_h) * ease_out_quart(u))
+            cur_prev_h = max(tb_h + 40, H - cur_slot)
+
+            stage.fill_rect(0, 0, W, H, theme.bg)
+            # Preview panel top + interior + rising/falling bottom frame + bottom-left selection pill.
+            keep_h = max(tb_h, cur_prev_h - pad_b)
+            stage.blit_src(0, 0, W, min(keep_h, prev_h0 - pad_b), 0, 0)
+            if cur_prev_h > prev_h0:
+                extra_y0 = prev_h0 - pad_b - 1
+                extra_y1 = cur_prev_h - pad_b
+                stage.fill_rect(0, extra_y0, W, extra_y1, theme.panel)
+                stage.fill_rect(pad_x, extra_y0, W - pad_x, extra_y1, theme.ink)
+                stage.fill_rect(0, extra_y0, 1, extra_y1, theme.line)
+                stage.fill_rect(W - 1, extra_y0, W, extra_y1, theme.line)
+                stage.fill_rect(pad_x, extra_y0, pad_x + 1, extra_y1, theme.line)
+                stage.fill_rect(W - pad_x - 1, extra_y0, W - pad_x, extra_y1, theme.line)
+            if has_pos and pos_w > 0 and pos_h > 0:
+                new_pos_y = cur_prev_h - pos_from_bot
+                if new_pos_y != pos_y0 and pos_y0 < cur_prev_h - pad_b:
+                    stage.fill_rect(pos_x, pos_y0, pos_x + pos_w, min(cur_prev_h - pad_b, pos_y0 + pos_h), theme.ink)
+                if new_pos_y >= tb_h + 2:
+                    stage.blit_src(pos_x, new_pos_y, pos_w, pos_h, pos_x, pos_y0)
+            # Crisp bottom 14px cap (canvas bottom border + rounded BL/BR panel corners).
+            stage.blit_src(0, cur_prev_h - pad_b - 1, W, pad_b + 1, 0, prev_h0 - pad_b - 1)
+
+            # Sliding dock strip at bottom of right_col.
+            dock_top = cur_prev_h + gap
+            vis_h = H - dock_top
+            if vis_h > 2:
+                if not show:
+                    stage.blit_src(0, dock_top, W, min(vis_h, dock_h), 0, prev_h0 + gap)
+                else:
+                    stage.fill_rect(0, dock_top, W, H, theme.panel)
+                    stage.fill_rect(0, dock_top, W, dock_top + 1, theme.line)
+                    stage.fill_rect(0, dock_top, 1, H, theme.line)
+                    stage.fill_rect(W - 1, dock_top, W, H, theme.line)
+                    if vis_h >= 6:
+                        stage.fill_rect(0, H - 1, W, H, theme.line)
+
+            stage.present()
+            if u < 1.0:
+                self._dock_slide_job = self.root.after(8, _step)
+            else:
+                release_hires_timer()
+                self._dock_slide_stage = None
+                with freeze_redraw(right_col):
+                    if show and not dock.winfo_manager():
+                        dock.pack(**pack_kwargs)
+                    elif not show and dock.winfo_manager():
+                        dock.pack_forget()
+                    if hasattr(self, "_refresh_preview"):
+                        self._refresh_preview()
+                    stage.close()
+
+        _step()
 
     def _maybe_trim_ram(self, sample):
         if sys.platform != "win32" or self.status not in ("running", "warning"):

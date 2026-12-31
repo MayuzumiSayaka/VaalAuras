@@ -728,6 +728,7 @@ class SmoothCanvasScroller:
         self._glide_job = None
         self._glide_target = None
         self._glide_last_t = 0.0
+        self._glide_hires = False
         self._in_glide_step = False
         self._last_paint = 0.0
         if scrollbar is not None:
@@ -739,10 +740,24 @@ class SmoothCanvasScroller:
             self.cancel()
             self._orig_yview = None
 
+    def _set_glide_hires(self, active: bool):
+        if active == self._glide_hires:
+            return
+        self._glide_hires = active
+        if sys.platform == "win32":
+            try:
+                if active:
+                    ctypes.windll.winmm.timeBeginPeriod(1)
+                else:
+                    ctypes.windll.winmm.timeEndPeriod(1)
+            except Exception:
+                pass
+
     def _cancel_glide(self):
         job = self._glide_job
         self._glide_job = None
         self._glide_target = None
+        self._set_glide_hires(False)
         if job is not None:
             try:
                 self.canvas.after_cancel(job)
@@ -893,8 +908,11 @@ class SmoothCanvasScroller:
             self._in_glide_step = False
         if done:
             self._glide_target = None
+            self._set_glide_hires(False)
         elif self.canvas.winfo_exists():
-            self._glide_job = self.canvas.after(10, self._step_glide)
+            self._glide_job = self.canvas.after(8, self._step_glide)
+        else:
+            self._set_glide_hires(False)
 
     def scroll(self, number: int, what: str = "units"):
         if what == "units" and number and self.canvas.winfo_exists() and self.canvas.winfo_viewable():
@@ -918,6 +936,7 @@ class SmoothCanvasScroller:
             base = self._glide_target if self._glide_target is not None else lo
             self._glide_target = max(0.0, min(max_lo, base + px / total_h))
             if self._glide_job is None:
+                self._set_glide_hires(True)
                 self._glide_last_t = time.perf_counter()
                 self._step_glide(first_tick=True)
             return
@@ -943,6 +962,7 @@ class SmoothCanvasScroller:
             return
         self._cancel_glide()
         self._glide_target = target
+        self._set_glide_hires(True)
         t0 = time.perf_counter()
         dur = max(0.04, duration_ms / 1000.0)
 
@@ -950,6 +970,7 @@ class SmoothCanvasScroller:
             self._glide_job = None
             if not self.canvas.winfo_exists():
                 self._glide_target = None
+                self._set_glide_hires(False)
                 return
             u = min(1.0, (time.perf_counter() - t0) / dur)
             eased = 1.0 - (1.0 - u) ** 3
@@ -960,9 +981,10 @@ class SmoothCanvasScroller:
             finally:
                 self._in_glide_step = False
             if u < 1.0:
-                self._glide_job = self.canvas.after(10, _tick)
+                self._glide_job = self.canvas.after(8, _tick)
             else:
                 self._glide_target = None
+                self._set_glide_hires(False)
 
         _tick()
 

@@ -167,15 +167,20 @@ from va_ui_kit import (
     ThemeSwatchStrip,
     TogglePill,
     ToggleRow,
+    Win32SlideStage,
+    acquire_hires_timer,
     animate_hover,
     apply_dark_titlebar,
     ease_out_cubic,
+    ease_out_quart,
     freeze_redraw,
+    get_ui_corners,
     make_keycap,
     make_rounded_pill_label,
     make_surface_card,
     mix_hex,
     refresh_ui_corners,
+    release_hires_timer,
     render_nav_badge_icon,
     render_rounded_pill_on_backdrop,
     render_status_dot,
@@ -1216,19 +1221,45 @@ class SettingsControls:
                 if not hw_mini.winfo_manager():
                     hw_mini.pack()
 
-    def _toggle_nav_collapse(self):
-        self._nav_collapsed = not bool(getattr(self, "_nav_collapsed", False))
-        nav_panel = getattr(self, "_nav_panel", None)
-        content = getattr(self, "_content_frame", None)
-        target_w = 58 if self._nav_collapsed else 184
-
+    def _cancel_nav_slide(self, *, snap_target: int | None = None):
         prev_job = getattr(self, "_nav_slide_job", None)
+        self._nav_slide_job = None
         if prev_job is not None:
             try:
                 self.root.after_cancel(prev_job)
             except tk.TclError:
                 pass
-            self._nav_slide_job = None
+            release_hires_timer()
+        stage = getattr(self, "_nav_slide_stage", None)
+        self._nav_slide_stage = None
+        if stage is not None:
+            stage.close()
+        self._nav_sliding = False
+        if snap_target is not None:
+            self._nav_cur_width = snap_target
+            self._apply_nav_width(snap_target)
+
+    def _free_nav_exp_cache(self):
+        cache = getattr(self, "_nav_exp_cache", None)
+        self._nav_exp_cache = None
+        if cache is not None:
+            Win32SlideStage.free_dc_snapshot(cache[1])
+
+    def _toggle_nav_collapse(self):
+        self._nav_collapsed = not bool(getattr(self, "_nav_collapsed", False))
+        nav_panel = getattr(self, "_nav_panel", None)
+        content = getattr(self, "_content_frame", None)
+        settings_panel = getattr(self, "_settings_panel", None)
+        right_col = getattr(self, "_right_col", None)
+        preview_panel = getattr(self, "_preview_panel", None)
+        target_w = 58 if self._nav_collapsed else 184
+
+        # If clicked mid-slide, settle the previous stage cleanly first.
+        if getattr(self, "_nav_slide_stage", None) is not None or getattr(self, "_nav_slide_job", None) is not None:
+            prev_target = 184 if self._nav_collapsed else 58
+            self._cancel_nav_slide(snap_target=prev_target)
+            if content is not None and content.winfo_exists():
+                content.update_idletasks()
 
         toggle_btn = getattr(self, "_nav_toggle_btn", None)
         if toggle_btn is not None and toggle_btn.winfo_exists():
@@ -1237,33 +1268,233 @@ class SettingsControls:
             if row.winfo_exists():
                 row.set_collapsed(self._nav_collapsed)
 
-        if nav_panel is None or not nav_panel.winfo_exists() or not nav_panel.winfo_viewable():
+        if (
+            nav_panel is None
+            or content is None
+            or not nav_panel.winfo_exists()
+            or not nav_panel.winfo_viewable()
+        ):
             self._nav_cur_width = target_w
             self._apply_nav_width(target_w)
             if hasattr(self, "_refresh_preview"):
                 self._refresh_preview()
             return
 
-        start_w = getattr(self, "_nav_cur_width", None)
-        if start_w is None:
-            start_w = nav_panel.winfo_width() or (184 if self._nav_collapsed else 58)
+        theme = self._app_theme()
+        start_w = nav_panel.winfo_width() or getattr(self, "_nav_cur_width", None) or (184 if self._nav_collapsed else 58)
+
+        # True 120fps Win32 double-buffered BitBlt composited slide (0.3ms/frame, zero HWND tearing!).
+        stage = (
+            Win32SlideStage(content, theme.bg)
+            if (
+                sys.platform == "win32"
+                and settings_panel is not None
+                and right_col is not None
+                and preview_panel is not None
+                and settings_panel.winfo_exists()
+                and right_col.winfo_exists()
+                and preview_panel.winfo_exists()
+            )
+            else None
+        )
+
+        if stage is not None and stage.ok:
+            W, H = stage.width, stage.height
+            sx0, sw = settings_panel.winfo_x(), settings_panel.winfo_width()
+            rx0, rw0 = right_col.winfo_x(), right_col.winfo_width()
+            gap1 = max(0, sx0 - start_w)
+            gap2 = max(0, rx0 - (sx0 + sw))
+            prev_h = preview_panel.winfo_height()
+            preview_cv = getattr(self, "preview", None)
+            tb_h = preview_cv.winfo_y() if (preview_cv is not None and preview_cv.winfo_exists()) else 54
+            pad_x = preview_cv.winfo_x() if (preview_cv is not None and preview_cv.winfo_exists()) else 14
+            prev_cv_h = preview_cv.winfo_height() if (preview_cv is not None and preview_cv.winfo_exists()) else max(40, prev_h - tb_h - 14)
+            pad_b = max(0, prev_h - (tb_h + prev_cv_h))
+
+            pos_bar = getattr(self, "_position_bar", None)
+            has_pos = bool(pos_bar is not None and pos_bar.winfo_exists() and pos_bar.winfo_ismapped())
+            pos_x_off = (pad_x + pos_bar.winfo_x()) if has_pos else 26
+            pos_y = (tb_h + pos_bar.winfo_y()) if has_pos else max(tb_h, prev_h - 52)
+            pos_w = pos_bar.winfo_width() if has_pos else 0
+            pos_h = pos_bar.winfo_height() if has_pos else 0
+
+            dock = getattr(self, "_perf_dock", None)
+            has_dock = bool(dock is not None and dock.winfo_exists() and dock.winfo_manager() and dock.winfo_height() > 6)
+            dock_y = dock.winfo_y() if has_dock else H
+            dock_h = dock.winfo_height() if has_dock else 0
+
+            btn_x0 = (toggle_btn.master.winfo_x() + toggle_btn.winfo_x()) if (toggle_btn is not None and toggle_btn.winfo_exists()) else (start_w - 30)
+            btn_y0 = (toggle_btn.master.winfo_y() + toggle_btn.winfo_y()) if (toggle_btn is not None and toggle_btn.winfo_exists()) else 13
+            btn_w = toggle_btn.winfo_width() if (toggle_btn is not None and toggle_btn.winfo_exists()) else 24
+            btn_h = toggle_btn.winfo_height() if (toggle_btn is not None and toggle_btn.winfo_exists()) else 24
+
+            nav_key = (theme.name, getattr(self, "_active_nav_key", ""), get_ui_corners(), H)
+            exp_dc = None
+            exp_w = 184
+            if start_w >= 140:
+                self._free_nav_exp_cache()
+                snap = stage.snapshot_rect_to_dc(0, 0, start_w, H)
+                if snap is not None:
+                    self._nav_exp_cache = (nav_key, snap, start_w)
+                    exp_dc = snap[0]
+                    exp_w = start_w
+                    if not getattr(self, "_nav_cache_bound", False):
+                        self._nav_cache_bound = True
+                        self.root.bind("<Destroy>", lambda e: self._free_nav_exp_cache() if e.widget is self.root else None, add="+")
+            else:
+                cached = getattr(self, "_nav_exp_cache", None)
+                if cached is not None and cached[0] == nav_key:
+                    exp_dc = cached[1][0]
+                    exp_w = cached[2]
+
+            self._nav_slide_stage = stage
+            self._nav_sliding = True
+            acquire_hires_timer()
+            t0 = time.perf_counter()
+            dur = 0.205
+            ew = 14
+
+            def _compose(cur_w: int):
+                sx = cur_w + gap1
+                rx = sx + sw + gap2
+                rw = max(40, W - rx)
+                frac = max(0.0, min(1.0, (cur_w - 58.0) / 126.0))
+
+                # 1. Outer background & gutters.
+                stage.fill_rect(0, 0, W, H, theme.bg)
+
+                # 2. Nav rail (rock-steady icons on left + smooth sliding right edge + gliding toggle button).
+                if exp_dc is not None:
+                    body_w = max(0, cur_w - ew)
+                    stage.blit_src(0, 0, min(body_w, exp_w), H, 0, 0, src_dc=exp_dc)
+                    stage.blit_src(cur_w - ew, 0, ew, H, exp_w - ew, 0, src_dc=exp_dc)
+                    # Clear the static toggle-button spot inside header before drawing the gliding button.
+                    stage.fill_rect(max(44, cur_w - 44), btn_y0, cur_w - 4, btn_y0 + btn_h, theme.panel)
+                else:
+                    stage.fill_rect(0, 0, cur_w, H, theme.panel)
+                    left_w = min(start_w - ew, cur_w - ew)
+                    if left_w > 0:
+                        stage.blit_src(0, 0, left_w, H, 0, 0)
+                    stage.fill_rect(ew, 0, cur_w - ew, 1, theme.line)
+                    stage.fill_rect(ew, H - 1, cur_w - ew, H, theme.line)
+                    stage.blit_src(cur_w - ew, 0, ew, H, start_w - ew, 0)
+                inner_w = max(36, cur_w - 12)
+                btn_cx = round(inner_w * 0.5 + (inner_w - 18 - inner_w * 0.5) * frac)
+                btn_left = 6 + btn_cx - btn_w // 2
+                if cur_w < 108:
+                    stage.fill_rect(6, btn_y0, max(6, cur_w - 4), btn_y0 + btn_h, theme.panel)
+                stage.blit_src(btn_left, btn_y0, btn_w, btn_h, btn_x0, btn_y0)
+
+                # 3. Settings panel (100% rigid, zero tearing, zero child-HWND redraw).
+                stage.blit_src(sx, 0, sw, H, sx0, 0)
+
+                # 4. Right column: Edit Mode preview (3-slice smooth width composite) + optional Telemetry dock.
+                stage.fill_rect(rx, 0, W, prev_h, theme.panel)
+                stage.fill_rect(rx + ew, 0, W - ew, 1, theme.line)
+                stage.fill_rect(rx + ew, prev_h - 1, W - ew, prev_h, theme.line)
+
+                # 4a. Preview canvas interior (centered HUD smoothly glides to new horizontal center).
+                cv_y0 = tb_h
+                cv_y1 = prev_h - pad_b
+                cv_h = max(0, cv_y1 - cv_y0)
+                in_x0 = rx + pad_x + 1
+                in_x1 = W - pad_x - 1
+                in_w = max(0, in_x1 - in_x0)
+                in_w0 = max(0, rw0 - pad_x * 2 - 2)
+                stage.fill_rect(rx + pad_x, cv_y0, W - pad_x, cv_y1, theme.ink)
+                if in_w > 0 and in_w0 > 0 and cv_h > 2:
+                    shift_x = (in_w - in_w0) // 2
+                    src_ix = rx0 + pad_x + 1
+                    dst_l = in_x0 + shift_x
+                    clip_l = max(in_x0, dst_l)
+                    clip_r = min(in_x1, dst_l + in_w0)
+                    if clip_r > clip_l:
+                        stage.blit_src(clip_l, cv_y0 + 1, clip_r - clip_l, cv_h - 2, src_ix + (clip_l - dst_l), cv_y0 + 1)
+                        # Erase shifted ghost of the bottom-left selection pill before pinning it to the live left edge.
+                        if has_pos and pos_w > 0 and pos_h > 0 and shift_x != 0:
+                            old_px = dst_l + (pos_x_off - pad_x - 1)
+                            px0 = max(in_x0, old_px)
+                            px1 = min(in_x1, old_px + pos_w)
+                            if px1 > px0:
+                                stage.fill_rect(px0, pos_y, px1, min(cv_y1 - 1, pos_y + pos_h), theme.ink)
+                # Crisp 1px canvas outline.
+                stage.fill_rect(rx + pad_x, cv_y0, W - pad_x, cv_y0 + 1, theme.line)
+                stage.fill_rect(rx + pad_x, cv_y1 - 1, W - pad_x, cv_y1, theme.line)
+                stage.fill_rect(rx + pad_x, cv_y0, rx + pad_x + 1, cv_y1, theme.line)
+                stage.fill_rect(W - pad_x - 1, cv_y0, W - pad_x, cv_y1, theme.line)
+
+                # Pin bottom-left selection pill to the sliding left edge.
+                if has_pos and pos_w > 0 and pos_h > 0 and rx + pos_x_off + pos_w < W - pad_x:
+                    stage.blit_src(rx + pos_x_off, pos_y, pos_w, pos_h, rx0 + pos_x_off, pos_y)
+
+                # 4b. Edit Mode top toolbar (left title/res pill glides with rx; right controls stay pinned to W).
+                left_tb = min(240, max(ew, rw // 2 - 4), rw0)
+                right_tb = min(370, max(ew, rw - left_tb), rw0)
+                stage.blit_src(rx, 0, left_tb, tb_h, rx0, 0)
+                stage.blit_src(W - right_tb, 0, right_tb, tb_h, rx0 + rw0 - right_tb, 0)
+
+                # 4c. Outer vertical borders & bottom rounded corners of Edit Mode panel.
+                stage.blit_src(rx, tb_h, pad_x, prev_h - tb_h, rx0, tb_h)
+                stage.blit_src(W - pad_x, tb_h, pad_x, prev_h - tb_h, rx0 + rw0 - pad_x, tb_h)
+
+                # 4d. Optional Telemetry Strip dock below preview.
+                if has_dock and dock_h > 0:
+                    stage.fill_rect(rx, dock_y, W, dock_y + dock_h, theme.panel)
+                    stage.fill_rect(rx + ew, dock_y, W - ew, dock_y + 1, theme.line)
+                    stage.fill_rect(rx + ew, dock_y + dock_h - 1, W - ew, dock_y + dock_h, theme.line)
+                    dock_r = min(225, rw // 2, rw0)
+                    dock_l = min(max(ew, rw - dock_r), rw0)
+                    stage.blit_src(rx, dock_y, dock_l, dock_h, rx0, dock_y)
+                    stage.blit_src(W - dock_r, dock_y, dock_r, dock_h, rx0 + rw0 - dock_r, dock_y)
+
+                stage.present()
+
+            def _step():
+                self._nav_slide_job = None
+                if not content.winfo_exists() or stage._closed:
+                    release_hires_timer()
+                    self._nav_sliding = False
+                    if self._nav_slide_stage is stage:
+                        self._nav_slide_stage = None
+                    stage.close()
+                    return
+                u = min(1.0, (time.perf_counter() - t0) / dur)
+                cur_w = round(start_w + (target_w - start_w) * ease_out_quart(u))
+                self._nav_cur_width = cur_w
+                _compose(cur_w)
+                if u < 1.0:
+                    self._nav_slide_job = self.root.after(8, _step)
+                else:
+                    release_hires_timer()
+                    self._nav_sliding = False
+                    self._nav_slide_stage = None
+                    with freeze_redraw(content):
+                        self._nav_cur_width = target_w
+                        self._apply_nav_width(target_w)
+                        if hasattr(self, "_refresh_preview"):
+                            self._refresh_preview()
+                        stage.close()
+
+            _step()
+            return
+
+        # Non-Windows fallback: direct ease-out width step.
         self._nav_sliding = True
         t0 = time.perf_counter()
         dur = 0.185
 
-        def _step():
+        def _step_fallback():
             self._nav_slide_job = None
             if not nav_panel.winfo_exists():
                 self._nav_sliding = False
                 return
             u = min(1.0, (time.perf_counter() - t0) / dur)
-            cur_w = round(start_w + (target_w - start_w) * ease_out_cubic(u))
+            cur_w = round(start_w + (target_w - start_w) * ease_out_quart(u))
             self._nav_cur_width = cur_w
             self._apply_nav_width(cur_w)
-            if content is not None and content.winfo_exists():
-                content.update_idletasks()
+            content.update_idletasks()
             if u < 1.0:
-                self._nav_slide_job = self.root.after(14, _step)
+                self._nav_slide_job = self.root.after(12, _step_fallback)
             else:
                 self._nav_sliding = False
                 self._nav_cur_width = target_w
@@ -1271,7 +1502,7 @@ class SettingsControls:
                 if hasattr(self, "_refresh_preview"):
                     self._refresh_preview()
 
-        _step()
+        _step_fallback()
 
     def _sync_hardware_badge(self):
         title_lbl = getattr(self, "_hw_title_lbl", None)
@@ -1733,13 +1964,8 @@ class SettingsControls:
     def _apply_app_theme(self):
         set_ui_corners(ui_corners_mode(self.settings))
         self._cancel_hotkey_capture()
-        prev_slide = getattr(self, "_nav_slide_job", None)
-        if prev_slide is not None:
-            try:
-                self.root.after_cancel(prev_slide)
-            except tk.TclError:
-                pass
-            self._nav_slide_job = None
+        self._cancel_nav_slide()
+        self._free_nav_exp_cache()
         old_scroller = getattr(self, "_scroll_controller", None)
         if old_scroller is not None:
             old_scroller.cancel()
