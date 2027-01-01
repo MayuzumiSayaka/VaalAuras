@@ -36,25 +36,25 @@ Sound alerts:
 
 VaalAuras automatically detects your abilities, charms and flasks, although you have to input cooldown of your abilities manually inside 'Skills' tab.
 
-https://github.com/user-attachments/assets/c92c28bd-c197-411a-bc73-3e765c67052c
+https://github.com/user-attachments/assets/3872e38f-49e0-4e45-8274-35459b224a42
 
 The app is inspired by World of Warcraft addons so EVERY feature is fully customizable - from colors, size to text.
 
-- You can edit your layout either in app's built in Edit Mode or alternatively press CTRL + ALT + L to open an in-game layout editor. 
+- You can edit your layout either in app's built in Edit Mode or alternatively press SHIFT + ALT + L to open an in-game layout editor. 
 - You can save, export and import layouts between your characters or your friends.
 - App has 5 distinct themes, 4 of them inspired by Path of Exile 2 visual design and 1 clean, modern theme
 
 There is so much customization available to discover that writing it all here would make this already big wall of text thrice the size.
 
-https://github.com/user-attachments/assets/c3185c09-bc86-41fe-b7b0-4998fac4204e
+https://github.com/user-attachments/assets/7c312001-085a-45a3-aac3-2e4b5d9e1a57
 
 # Performance
 
 We put enormous amounts of effort for the app to be as light on your hardware as possible, though there are limits.
-In combat, with open overlay and using CUDA acceleration as an example, the cost is basically non existent. Almost every heavy task is offloaded to tensor cores of your GPU.
+In combat, with open overlay and using CUDA acceleration as an example, the cost is basically non existent. Almost every task is offloaded to tensor cores of your GPU.
 Performance graph for GPU displays the load on these cores, not your actual CUDA cores.
 
-The app takes ~150mb of RAM and ~400mb of VRAM to run. Cost may vary depending on which detection system you're using.
+The app takes ~150mb of RAM and ~300mb of VRAM to run. Cost may vary depending on which detection system you're using.
 
 Test platforms:
 7800X3D + RTX 5060Ti /
