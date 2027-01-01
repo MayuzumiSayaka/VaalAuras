@@ -8,6 +8,8 @@ VaalAuras is a free, open-source overlay for Path of Exile 2. While tracking is 
 
 ![VaalAuras](https://i.imgur.com/JzNRgRc.png)
 
+https://github.com/user-attachments/assets/3872e38f-49e0-4e45-8274-35459b224a42
+
 # Features
 
 VaalAuras tracks:
@@ -35,8 +37,6 @@ Sound alerts:
 - Assign sounds to individual events like abilities, Glory skills, buffs, debuffs, and flasks. You can also set sounds for low Life, low Mana, full Rage, and full Darkness. Choose built in sounds or use your own .ogg file, with a separate volume setting for each alert.
 
 VaalAuras automatically detects your abilities, charms and flasks, although you have to input cooldown of your abilities manually inside 'Skills' tab.
-
-https://github.com/user-attachments/assets/3872e38f-49e0-4e45-8274-35459b224a42
 
 The app is inspired by World of Warcraft addons so EVERY feature is fully customizable - from colors, size to text.
 
