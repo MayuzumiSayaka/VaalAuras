@@ -6,9 +6,7 @@ VaalAuras is a free, open-source overlay for Path of Exile 2. While tracking is 
 [![Twitch](https://img.shields.io/badge/Twitch-Follow-9146FF?style=for-the-badge&logo=twitch&logoColor=white)](https://twitch.tv/icddsayaka)
 [![Patreon](https://img.shields.io/badge/Patreon-Support-F96854?style=for-the-badge&logo=patreon&logoColor=white)](https://patreon.com/SayakaNyokota)
 
-## Duelist & Shadow support coming day 1!
-
-![VaalAuras](https://i.imgur.com/QNJpRvk.png)
+![VaalAuras](https://i.imgur.com/JzNRgRc.png)
 
 # Features
 
@@ -18,6 +16,20 @@ VaalAuras tracks:
 - Buffs and debuffs - See which tracked effects are active on your character. You can set the app to only display auras you want to see. Want to see only curses or ailments? Nothing is stopping you. You can also set up glow effects for when any set buff or debuff affects your character.
 - Charms - See which charms are equipped and their current charge counts.
 - Flasks - See the charge levels of your Life and Mana Flasks.
+- Boss debuffs and culling strike - See which debuffs are present on the boss at any time and get alerted if the boss is in cull range
+
+Better Death Recap:
+Recently added Death Recap to PoE is a step in a right direction but is very simplistic and doesn't tell you everything.
+
+We improved upon it and made our own twist of it with a lot more information and automatic short replays for deaths and near deaths.
+You can export your replays with 1 click of a button to GIF format to share them with your friends.
+
+Our recap includes a resource timeline which shows:
+- When you were hit and exactly for how much
+- Which debuffs were active on you and for how long
+- A defense audit showing if you had flask charges or other abilities off cooldown which might've saved you from dying.
+
+![Death Recap](https://i.imgur.com/UsUSxPJ.png)
 
 Sound alerts:
 - Assign sounds to individual events like abilities, Glory skills, buffs, debuffs, and flasks. You can also set sounds for low Life, low Mana, full Rage, and full Darkness. Choose built in sounds or use your own .ogg file, with a separate volume setting for each alert.
