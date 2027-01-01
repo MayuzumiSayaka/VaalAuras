@@ -60,7 +60,7 @@ Test platforms:
 7800X3D + RTX 5060Ti /
 9850X3D + RTX 5070
 
-![Performance](https://i.imgur.com/enWAetj.png)
+![Performance](https://i.imgur.com/tJnwWru.png)
 
 ## Download and install
 
