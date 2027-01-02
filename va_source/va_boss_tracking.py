@@ -198,10 +198,10 @@ class BossFrameDetector:
             return False, None, None
         band = frame[search_y0:search_y1, :, :3]
         crimson, dark_track = self._crimson_and_track_masks(band)
-        # Warm peach/gold boss name text ("VARLOCH, THE ASHEN LORD") sits centered inside the bar
-        # over the middle rows; allow it to bridge contiguous track/fill spans without splitting the bar.
+        # Warm peach/white boss name text ("VARLOCH, THE ASHEN LORD", "LORD OF THE PIT") sits centered
+        # inside the bar over the middle rows; bridge it without touching outer gold frame borders.
         bb, bg, br = band[:, :, 0].astype(np.int16), band[:, :, 1].astype(np.int16), band[:, :, 2].astype(np.int16)
-        name_text = (br >= 55) & (bg >= 30) & (br >= bg) & (bg >= bb) & ((br - bb) >= 15)
+        name_text = (br >= 55) & (bg >= 30) & (br >= bg) & (bg >= bb) & (((br - bb) >= 12) | (bb >= 120))
         bar_mask = crimson | dark_track
         row_mask = bar_mask.copy()
         mid_x0 = int(round(w * 0.22))
@@ -210,50 +210,87 @@ class BossFrameDetector:
 
         min_w = max(120, int(round(200.0 * scale)))
         max_w = min(w - 4, int(round(780.0 * scale)))
+        edge_margin = max(4, int(round(10.0 * scale)))
         cx = w / 2.0
         center_tol = max(18.0, 36.0 * scale)
+        bridge_gap = max(4, int(round(6.0 * scale)))
+        min_chain_part = max(24, int(round(32.0 * scale)))
+        dual_gap_max = max(16, int(round(28.0 * scale)))
+        dual_half_min = max(100, int(round(130.0 * scale)))
 
         # Find contiguous vertical row band whose rows contain a centered bar span.
         row_spans = []
+        row_dual_gaps = []
         for ry in range(row_mask.shape[0]):
             row = row_mask[ry]
             if int(row.sum()) < min_w:
                 row_spans.append(None)
+                row_dual_gaps.append(None)
                 continue
             padded = np.concatenate(([0], row.astype(np.uint8), [0]))
             diff = np.diff(padded)
             starts = np.flatnonzero(diff == 1)
             ends = np.flatnonzero(diff == -1)
-            # Keep tight 1px gap tolerance so the ornate 2px+ boss frame cleanly separates
-            # the dark bar interior from dark dungeon backgrounds outside the bar.
+            # Keep tight 1px gap tolerance here so the 2px+ ornate frame cleanly separates
+            # the dark bar interior from dark dungeon backgrounds touching x=0 or x=w.
             merged = []
             for s, e in zip(starts, ends):
                 if merged and s - merged[-1][1] <= 1:
                     merged[-1] = (merged[-1][0], int(e))
                 else:
                     merged.append((int(s), int(e)))
+            # Keep only substantial interior spans (ignores crop-edge background and <=20px ornate endcaps).
+            interior = [
+                (s, e) for s, e in merged
+                if s >= edge_margin and e <= w - edge_margin and (e - s) >= min_chain_part
+            ]
+            # Bridge narrow <=6px internal dividers (live HP-edge flash / phase notches) between interior spans.
+            chained = []
+            for s, e in interior:
+                if chained and s - chained[-1][1] <= bridge_gap:
+                    chained[-1] = (chained[-1][0], e)
+                else:
+                    chained.append((s, e))
             best = None
-            for s, e in merged:
+            dual_gap = None
+            for s, e in chained:
                 span_w = e - s
                 if min_w <= span_w <= max_w and abs((s + e) * 0.5 - cx) <= center_tol:
-                    # Must have either some crimson HP or previously locked dark boss track.
                     red_px = int(crimson[ry, s:e].sum())
                     if red_px >= max(3, int(round(3 * scale))) or self._last_bar_rect is not None:
                         if best is None or span_w > (best[1] - best[0]):
                             best = (s, e)
+            # Dual-boss split bar: two wide interior spans straddling screen center across the ornate divider.
+            if best is None and len(chained) >= 2:
+                for i in range(len(chained) - 1):
+                    s1, e1 = chained[i]
+                    s2, e2 = chained[i + 1]
+                    gap_w = s2 - e1
+                    comb_w = e2 - s1
+                    if ((e1 - s1) >= dual_half_min and (e2 - s2) >= dual_half_min
+                            and 0 < gap_w <= dual_gap_max
+                            and s1 < cx < e2 and abs((e1 + s2) * 0.5 - cx) <= center_tol
+                            and min_w <= comb_w <= max_w and abs((s1 + e2) * 0.5 - cx) <= center_tol):
+                        red_px = int(crimson[ry, s1:e1].sum()) + int(crimson[ry, s2:e2].sum())
+                        if red_px >= max(6, int(round(6 * scale))) or self._last_bar_rect is not None:
+                            if best is None or comb_w > (best[1] - best[0]):
+                                best = (s1, e2)
+                                dual_gap = (e1, s2)
             # Also check pure crimson span directly (100% HP boss bar where left/right border is subtle).
             if best is None and int(crimson[ry].sum()) >= min_w:
                 cpad = np.concatenate(([0], crimson[ry].astype(np.uint8), [0]))
                 cdiff = np.diff(cpad)
                 for s, e in zip(np.flatnonzero(cdiff == 1), np.flatnonzero(cdiff == -1)):
                     span_w = int(e - s)
-                    if min_w <= span_w <= max_w and abs((s + e) * 0.5 - cx) <= center_tol:
+                    if (s >= edge_margin and e <= w - edge_margin
+                            and min_w <= span_w <= max_w and abs((s + e) * 0.5 - cx) <= center_tol):
                         if best is None or span_w > (best[1] - best[0]):
                             best = (int(s), int(e))
             row_spans.append(best)
+            row_dual_gaps.append(dual_gap)
 
         min_h = max(6, int(round(7.0 * scale)))
-        max_h = max(min_h + 4, int(round(28.0 * scale)))
+        max_h = max(min_h + 4, int(round(38.0 * scale)))
         best_group = None
         ry = 0
         while ry < len(row_spans):
@@ -270,30 +307,35 @@ class BossFrameDetector:
                 x0 = int(np.median(lefts))
                 x1 = int(np.median(rights))
                 span_w = x1 - x0
-                if min_w <= span_w <= max_w:
+                if x0 >= edge_margin and x1 <= w - edge_margin and min_w <= span_w <= max_w:
                     sub_c = crimson[start:ry, x0:x1]
                     sub_t = dark_track[start:ry, x0:x1]
                     sub_m = row_mask[start:ry, x0:x1]
                     coverage = float(sub_m.mean())
                     base_cov = float((sub_c | sub_t).mean())
                     red_frac = float(sub_c.mean())
-                    if coverage >= 0.72 and base_cov >= 0.62 and (red_frac >= 0.008 or self._last_bar_rect is not None):
+                    if coverage >= 0.70 and base_cov >= 0.58 and (red_frac >= 0.006 or self._last_bar_rect is not None):
+                        gaps = [row_dual_gaps[i] for i in range(start, ry) if row_dual_gaps[i] is not None]
+                        d_gap = (
+                            (int(np.median([g[0] for g in gaps])), int(np.median([g[1] for g in gaps])))
+                            if len(gaps) >= max(2, gh // 3) else None
+                        )
                         score = span_w * coverage + red_frac * 200.0
                         if best_group is None or score > best_group[0]:
-                            best_group = (score, x0, search_y0 + start, x1, search_y0 + ry)
+                            best_group = (score, x0, search_y0 + start, x1, search_y0 + ry, d_gap)
 
         if best_group is None:
             return False, None, None
 
-        _, bx0, by0, bx1, by1 = best_group
+        _, bx0, by0, bx1, by1, dual_gap = best_group
         bar_h = by1 - by0
         inner_top = by0 + max(1, bar_h // 6)  # avoids thin cyan ES top overlay
         inner_bot = max(inner_top + 1, by1 - 1)
         inner_bgr = frame[inner_top:inner_bot, bx0:bx1, :3]
         inner_crimson, inner_dark = self._crimson_and_track_masks(inner_bgr)
         ib, ig, ir = inner_bgr[:, :, 0].astype(np.int16), inner_bgr[:, :, 1].astype(np.int16), inner_bgr[:, :, 2].astype(np.int16)
-        inner_text = (ir >= 55) & (ig >= 30) & (ir >= ig) & (ig >= ib) & ((ir - ib) >= 15)
-        if float((inner_crimson | inner_dark | inner_text).mean()) < 0.70:
+        inner_text = (ir >= 55) & (ig >= 30) & (ir >= ig) & (ig >= ib) & (((ir - ib) >= 12) | (ib >= 120))
+        if float((inner_crimson | inner_dark | inner_text).mean()) < 0.68:
             return False, None, None
         # Require either visible crimson fill OR clear frame border brightness above/below dark track.
         has_red = float(inner_crimson.mean()) >= 0.005
@@ -307,38 +349,74 @@ class BossFrameDetector:
             if edge_luma < 38.0:
                 return False, None, None
 
-        # Measure left-to-right live crimson HP percentage using rows above/below centered boss name text
-        # so letters drawn across the middle of the bar never create false gaps or false fill.
-        ih = inner_crimson.shape[0]
-        if ih >= 6:
-            top_slice = inner_crimson[:max(2, ih // 3)]
-            bot_slice = inner_crimson[ih - max(2, ih // 4):]
-            col_red = (top_slice.mean(axis=0) >= 0.50) | (bot_slice.mean(axis=0) >= 0.50)
-        else:
-            col_red = inner_crimson.mean(axis=0) >= 0.35
-        span = max(1, bx1 - bx0)
-        # Smooth with a 3-pixel majority window to survive single-pixel sparkles/notches.
-        if span >= 5:
-            kernel = np.ones(3, dtype=np.int16)
-            smooth = np.convolve(col_red.astype(np.int16), kernel, mode="same") >= 2
-        else:
-            smooth = col_red
-
-        # Walk from left edge allowing tiny <=3px gaps (damage flash / phase notch).
-        fill_end = 0
-        gap = 0
-        max_gap = max(3, int(round(4 * scale)))
-        for idx, is_red in enumerate(smooth):
-            if is_red:
-                fill_end = idx + 1
-                gap = 0
+        def _measure_span_hp(sub_crim: np.ndarray) -> float:
+            span = max(1, sub_crim.shape[1])
+            ih = sub_crim.shape[0]
+            if ih >= 6:
+                top_slice = sub_crim[:max(2, ih // 3)]
+                bot_slice = sub_crim[ih - max(2, ih // 4):]
+                col_red = (top_slice.mean(axis=0) >= 0.45) | (bot_slice.mean(axis=0) >= 0.45)
             else:
-                gap += 1
-                if gap > max_gap and fill_end > 0:
-                    break
-                if idx > max(12, int(round(14 * scale))) and fill_end == 0:
-                    break
-        hp_pct = round(max(0.0, min(100.0, (fill_end / span) * 100.0)), 1)
+                col_red = sub_crim.mean(axis=0) >= 0.35
+            if span >= 5:
+                kernel = np.ones(3, dtype=np.int16)
+                smooth = np.convolve(col_red.astype(np.int16), kernel, mode="same") >= 2
+            else:
+                smooth = col_red
+            fill_end = 0
+            gap = 0
+            max_gap = max(4, int(round(6 * scale)))
+            for idx, is_red in enumerate(smooth):
+                if is_red:
+                    fill_end = idx + 1
+                    gap = 0
+                else:
+                    gap += 1
+                    if gap > max_gap and fill_end > 0:
+                        break
+                    if idx > max(12, int(round(14 * scale))) and fill_end == 0:
+                        break
+            return round(max(0.0, min(100.0, (fill_end / span) * 100.0)), 1)
+
+        # Detect dual-boss split bar: a single bar fills monotonically left-to-right, whereas a dual-boss
+        # frame has an ornate center divider near cx followed by a second boss's crimson fill restarting.
+        if dual_gap is None and (bx1 - bx0) >= int(round(480.0 * scale)):
+            span_tot = bx1 - bx0
+            mid_c = int(round(span_tot * 0.5))
+            win_half = max(14, int(round(28.0 * scale)))
+            m0 = max(0, mid_c - win_half)
+            m1 = min(span_tot, mid_c + win_half)
+            col_crim_all = inner_crimson.mean(axis=0)
+            # Check if a real second boss bar restarts right of center (sustained crimson fill, not a 1px sparkle).
+            mid_low = col_crim_all[m0:m1] < 0.20
+            right_probe = col_crim_all[mid_c + int(round(8.0 * scale)):min(span_tot, mid_c + int(round(68.0 * scale)))]
+            if (int(mid_low.sum()) >= max(8, int(round(10.0 * scale)))
+                    and right_probe.size >= 16 and float((right_probe >= 0.55).mean()) >= 0.45):
+                # Find the exact column where the right boss's crimson fill starts right of the center gap.
+                r_starts = np.flatnonzero(col_crim_all[m0:min(span_tot, mid_c + int(round(48.0 * scale)))] >= 0.50)
+                if r_starts.size:
+                    # Take the first strong crimson column after a non-crimson divider run.
+                    d1 = None
+                    for off in r_starts:
+                        cand = m0 + int(off)
+                        if cand >= mid_c - int(round(6.0 * scale)):
+                            pre = col_crim_all[max(0, cand - int(round(16.0 * scale))):cand]
+                            if pre.size >= 6 and float((pre < 0.25).mean()) >= 0.75:
+                                d1 = cand
+                                break
+                    if d1 is not None:
+                        d0 = max(dual_half_min, d1 - int(round(20.0 * scale)))
+                        if d0 >= dual_half_min and (span_tot - d1) >= dual_half_min:
+                            dual_gap = (bx0 + d0, bx0 + d1)
+
+        if dual_gap is not None and bx0 < dual_gap[0] < dual_gap[1] < bx1:
+            l_hp = _measure_span_hp(inner_crimson[:, :dual_gap[0] - bx0])
+            r_hp = _measure_span_hp(inner_crimson[:, dual_gap[1] - bx0:])
+            # Report the lowest live boss HP so Culling Strike alerts as soon as either boss enters cull range.
+            live_hps = [v for v in (l_hp, r_hp) if v > 0.0]
+            hp_pct = min(live_hps) if live_hps else 0.0
+        else:
+            hp_pct = _measure_span_hp(inner_crimson)
         bar_rect = (bx0, by0, bx1, by1)
         self._last_bar_rect = bar_rect
         return True, hp_pct, bar_rect
@@ -349,9 +427,12 @@ class BossFrameDetector:
                 or frame.ndim != 3 or frame.shape[2] < 3):
             return ()
         h, w = frame.shape[:2]
-        bx0, _by0, bx1, by1 = bar_rect
+        bx0, by0, bx1, by1 = bar_rect
         strip_y0 = min(h - 1, by1 + max(1, int(round(2.0 * scale))))
-        strip_y1 = min(h, by1 + max(24, int(round(68.0 * scale))))
+        # Real PoE2 boss debuff icons sit ~60..66px below the top of the HP bar (below stun bar + filigree)
+        # and ~34..40px tall, so anchor strip_y1 off max(by1, by0 + 24) to stay immune to partial by1 cuts.
+        bar_bot_est = max(by1, by0 + int(round(24.0 * scale)))
+        strip_y1 = min(h, bar_bot_est + max(48, int(round(92.0 * scale))))
         strip_x0 = max(0, bx0 - int(round(24.0 * scale)))
         strip_x1 = min(w, bx1 + int(round(24.0 * scale)))
         if strip_y1 - strip_y0 < 16 or strip_x1 - strip_x0 < 20:
@@ -359,29 +440,28 @@ class BossFrameDetector:
 
         strip_rgb = cv2.cvtColor(frame[strip_y0:strip_y1, strip_x0:strip_x1, :3], cv2.COLOR_BGR2RGB)
         sh, sw = strip_rgb.shape[:2]
-        # Candidate icon box sizes under PoE2 boss HP bar (~26..40px at 1080p).
+        # Candidate icon box sizes under PoE2 boss HP bar (~32..36px at 1080p).
         icon_sizes = tuple(dict.fromkeys(
-            max(16, int(round(sz * scale))) for sz in (28.0, 32.0, 36.0)
+            max(16, int(round(sz * scale))) for sz in (32.0, 34.0, 36.0)
             if int(round(sz * scale)) <= sh and int(round(sz * scale)) <= sw
         ))
         if not icon_sizes:
             return ()
 
-        # Find active icon-like x-columns by looking for non-flat foreground regions (edges / contrast).
         gray = cv2.cvtColor(strip_rgb, cv2.COLOR_RGB2GRAY)
         gx = np.abs(cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3))
         gy = np.abs(cv2.Sobel(gray, cv2.CV_16S, 0, 1, ksize=3))
-        edge_energy = (gx + gy).mean(axis=0)
-        active_cols = edge_energy >= 18.0
-        if not active_cols.any():
-            return ()
+        edge_map = gx + gy
 
-        # Gather horizontal candidate centers along active spans with a compact stride.
-        primary_size = icon_sizes[len(icon_sizes) // 2]
-        stride = max(4, primary_size // 5)
+        # Cover both near-bar rows (smaller/synthetic bars) and the PoE2 boss debuff row (~60..68px below by0).
+        poe2_row_base = max(0, by0 + int(round(62.0 * scale)) - strip_y0)
         y_candidates = tuple(dict.fromkeys(
-            max(0, min(sh - primary_size, int(round(y_off * scale))))
-            for y_off in (2.0, 6.0, 10.0, 14.0)
+            max(0, y_val) for y_val in (
+                int(round(6.0 * scale)),
+                poe2_row_base - int(round(4.0 * scale)),
+                poe2_row_base,
+                poe2_row_base + int(round(4.0 * scale)),
+            )
         ))
 
         watched_set = set(watched) if watched is not None else None
@@ -392,8 +472,13 @@ class BossFrameDetector:
         meta = []
         for size in icon_sizes:
             max_y = sh - size
+            stride = max(2, size // 10)
             ys = tuple(dict.fromkeys(min(max_y, y) for y in y_candidates if y <= max_y))
             for y in ys:
+                row_edges = edge_map[y:y + size].mean(axis=0)
+                active_cols = row_edges >= 18.0
+                if not active_cols.any():
+                    continue
                 x = 0
                 while x + size <= sw:
                     if active_cols[x:x + size].mean() >= 0.35:
