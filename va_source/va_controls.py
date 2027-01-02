@@ -2460,8 +2460,8 @@ class SettingsControls:
             ("darkness_full", "Full Darkness", "show_full_darkness_color"),
             ("valour_full", "Full Valour", "show_full_valour_color"),
         )):
-            self._color_swatch(color_grid, color, label, index, toggle=toggle)
-        self._color_swatch(color_grid, "bg", "Bar background", 7)
+            self._color_swatch(color_grid, color, label, index, toggle=toggle, columns=1)
+        self._color_swatch(color_grid, "bg", "Bar background", 7, columns=1)
 
         glow_card, _ = make_surface_card(parent, theme, "Resource border glow", pady=(0, 8), inner_pady=8)
         self._check(glow_card, "Glow on low life", "life_low_glow")
@@ -5977,12 +5977,17 @@ class SettingsControls:
         spinbox.pack(side="right")
         return spinbox
 
-    def _color_swatch(self, parent, key, label, index, *, toggle=None):
+    def _color_swatch(self, parent, key, label, index, *, toggle=None, columns=2):
         theme = self._app_theme()
         row_bg = parent.cget("bg")
         row = tk.Frame(parent, bg=row_bg)
-        row.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 10), pady=4)
-        parent.columnconfigure(index % 2, weight=1)
+        cols = max(1, int(columns))
+        col = index % cols
+        row.grid(
+            row=index // cols, column=col, sticky="ew",
+            padx=(0, 10 if col < cols - 1 else 0), pady=4,
+        )
+        parent.columnconfigure(col, weight=1)
         self._label(row, label, theme.text, 8, bg=row_bg).pack(side="left")
         swatch = RoundedColorSwatch(
             row, self.settings["colors"][key], theme,
