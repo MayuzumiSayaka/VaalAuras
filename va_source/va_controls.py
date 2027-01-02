@@ -6033,13 +6033,12 @@ class SettingsControls:
         globe = self.settings["resource_display"] == "Globe"
         globe_members = resource_globe_members(self.settings)
         dedicated = dedicated_globe_resources(self.settings)
-        for col, (side, title) in enumerate((("left", "LEFT STACK"), ("right", "RIGHT STACK"))):
+        for idx, (side, title) in enumerate((("left", "LEFT STACK"), ("right", "RIGHT STACK"))):
             panel = RoundedFrame(
                 columns, bg=well_bg, border=theme.line, outer_bg=outer_bg,
-                radius=7, padx=6, pady=6,
+                radius=7, padx=8, pady=6,
             )
-            panel.grid(row=0, column=col, sticky="nsew", padx=(0 if col == 0 else 7, 0))
-            columns.columnconfigure(col, weight=1)
+            panel.pack(fill="x", pady=(0 if idx == 0 else 6, 0))
             self._label(panel, f"{side.upper()} GLOBE" if globe else title, theme.muted, 7, True,
                         bg=well_bg).pack(anchor="w", padx=2, pady=(0, 3))
             if globe:
@@ -6059,27 +6058,31 @@ class SettingsControls:
             visible = [name for name in order if name in bars]
             for name in order:
                 row = tk.Frame(panel, bg=well_bg)
-                row.pack(fill="x", pady=1)
+                row.pack(fill="x", pady=2)
                 variable = self._bar_visibility_vars[name]
                 variable.set(self.settings["bar_visibility"].get(name, True) if globe else name in bars)
                 TogglePill(
                     row, variable, theme,
                     command=lambda n=name, v=variable: self._set_bar_visible(n, v.get()),
                     bg=well_bg, width=26, height=15,
-                ).pack(side="left", padx=(0, 5))
+                ).pack(side="left", padx=(0, 6))
+                if not globe:
+                    down = RoundedButton(
+                        row, "↓", lambda s=side, n=name: self._move_bar(s, n, 1), theme,
+                        compact=True, radius=5, font_size=8, padx=0, pady=0,
+                        fixed_width=22, fixed_height=20, outer_bg=well_bg,
+                    )
+                    down.configure(state="normal" if name in bars and name != visible[-1] else "disabled")
+                    down.pack(side="right")
+                    up = RoundedButton(
+                        row, "↑", lambda s=side, n=name: self._move_bar(s, n, -1), theme,
+                        compact=True, radius=5, font_size=8, padx=0, pady=0,
+                        fixed_width=22, fixed_height=20, outer_bg=well_bg,
+                    )
+                    up.configure(state="normal" if name in bars and name != visible[0] else "disabled")
+                    up.pack(side="right", padx=(6, 3))
                 tk.Label(row, text=BAR_LABELS[name], bg=well_bg, fg=theme.text,
                          font=("Segoe UI", 8), anchor="w").pack(side="left", fill="x", expand=True)
-                if globe:
-                    continue
-                up = tk.Button(row, text="↑", width=2, command=lambda s=side, n=name: self._move_bar(s, n, -1),
-                               bg=theme.panel_3, fg=theme.text, activebackground=theme.accent, relief="flat", bd=0,
-                               font=("Segoe UI", 8, "bold"), cursor="hand2",
-                               state="normal" if name in bars and name != visible[0] else "disabled")
-                down = tk.Button(row, text="↓", width=2, command=lambda s=side, n=name: self._move_bar(s, n, 1),
-                                 bg=theme.panel_3, fg=theme.text, activebackground=theme.accent, relief="flat", bd=0,
-                                 font=("Segoe UI", 8, "bold"), cursor="hand2",
-                                 state="normal" if name in bars and name != visible[-1] else "disabled")
-                up.pack(side="left", padx=(2, 1)); down.pack(side="left")
 
     def _set_bar_visible(self, name, visible):
         self.settings["bar_visibility"][name] = bool(visible)
