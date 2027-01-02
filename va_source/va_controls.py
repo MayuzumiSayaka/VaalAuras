@@ -622,7 +622,8 @@ class SettingsControls:
             # Give the main HWND its own icon for the Windows taskbar.
             self.root.iconphoto(False, *window_icons)
             self._window_icons = window_icons
-        self._window_icons_theme = self._app_theme().name
+        theme = self._app_theme()
+        self._window_icons_theme = theme.name
         apply_window_taskbar_identity(
             self.root,
             app_id=APP_USER_MODEL_ID,
@@ -635,6 +636,9 @@ class SettingsControls:
             theme_name=self._window_icons_theme,
             fallback_ico=os.path.join(os.path.dirname(APP_DIR), "vaalauras.ico"),
         )
+        tray = getattr(self, "_tray_icon", None)
+        if tray is not None:
+            tray.set_icon(theme.logo_file)
 
     def _style_windows_title_bar(self, window):
         apply_dark_titlebar(window, self._app_theme())
@@ -759,7 +763,7 @@ class SettingsControls:
         theme = self._app_theme()
         size = round(54 * self.root.winfo_fpixels("1i") / 96)
         logo = self._load_theme_logo()
-        if getattr(self, "_window_icons_theme", None) != theme.name:
+        if not getattr(self, "_defer_window_icons", False) and getattr(self, "_window_icons_theme", None) != theme.name:
             self._set_window_icons(logo)
 
         title_font = (theme.title_font, 27, "bold")
@@ -2021,71 +2025,78 @@ class SettingsControls:
         old_eye = getattr(self, "_logo_eye_anim", None)
         if old_eye is not None:
             old_eye.stop()
-        with freeze_redraw(self.root):
-            self._apply_ttk_theme()
-            self._style_windows_title_bar(self.root)
-            tab = getattr(self, "_settings_page", None) or "Settings"
-            mode = self.preview_mode.get() if hasattr(self, "preview_mode") else "Sample"
-            note_text = self.detection_note.cget("text") if hasattr(self, "detection_note") else ""
-            selected_bars = getattr(self, "_selected_bars", ("life",))
-            inspected_bar = getattr(self, "_inspected_bar", "life")
-            selected_effects = getattr(self, "_selected_effect_slots", ())
-            selected_skill_elements = getattr(self, "_selected_skill_elements", ())
+        self._defer_window_icons = True
+        try:
+            with freeze_redraw(self.root):
+                self._apply_ttk_theme()
+                self._style_windows_title_bar(self.root)
+                tab = getattr(self, "_settings_page", None) or "Settings"
+                mode = self.preview_mode.get() if hasattr(self, "preview_mode") else "Sample"
+                note_text = self.detection_note.cget("text") if hasattr(self, "detection_note") else ""
+                selected_bars = getattr(self, "_selected_bars", ("life",))
+                inspected_bar = getattr(self, "_inspected_bar", "life")
+                selected_effects = getattr(self, "_selected_effect_slots", ())
+                selected_skill_elements = getattr(self, "_selected_skill_elements", ())
 
-            menu = getattr(self, "_preview_layout_menu", None)
-            if menu is not None:
-                menu.dismiss(restore_focus=False)
-            shell = getattr(self, "_shell", None)
-            deferred_destroy = None
-            if shell is not None and shell.winfo_exists():
-                if self.root.winfo_viewable():
-                    old_pages = [p for p in getattr(self, "_settings_pages", {}).values() if p.winfo_exists()]
-                    shell.pack_forget()
-                    deferred_destroy = (shell, old_pages)
-                else:
-                    shell.destroy()
-            for controls in (
-                getattr(self, "_layout_controls", None),
-                getattr(self, "swatches", None),
-                getattr(self, "_effect_ui", None),
-                getattr(self, "_effect_add_buttons", None),
-                getattr(self, "_skill_name_vars", None),
-                getattr(self, "_skill_cd_vars", None),
-                getattr(self, "_skill_dynamic_cd_vars", None),
-                getattr(self, "_skill_key_labels", None),
-                getattr(self, "_skill_key_vars", None),
-                getattr(self, "_exerted_counter_widgets", None),
-            ):
-                if controls is not None:
-                    controls.clear()
-            self._settings_page = None
-            self._bar_drag = self._drag_source = self._drag_target = None
-            self._preview_fit_key = self._last_preview_sig = None
-            self._last_ui_status = None
-            self._selected_bars = selected_bars
-            self._inspected_bar = inspected_bar
-            self._selected_effect_slots = selected_effects
-            self._selected_skill_elements = selected_skill_elements
+                menu = getattr(self, "_preview_layout_menu", None)
+                if menu is not None:
+                    menu.dismiss(restore_focus=False)
+                shell = getattr(self, "_shell", None)
+                deferred_destroy = None
+                if shell is not None and shell.winfo_exists():
+                    if self.root.winfo_viewable():
+                        old_pages = [p for p in getattr(self, "_settings_pages", {}).values() if p.winfo_exists()]
+                        shell.pack_forget()
+                        deferred_destroy = (shell, old_pages)
+                    else:
+                        shell.destroy()
+                for controls in (
+                    getattr(self, "_layout_controls", None),
+                    getattr(self, "swatches", None),
+                    getattr(self, "_effect_ui", None),
+                    getattr(self, "_effect_add_buttons", None),
+                    getattr(self, "_skill_name_vars", None),
+                    getattr(self, "_skill_cd_vars", None),
+                    getattr(self, "_skill_dynamic_cd_vars", None),
+                    getattr(self, "_skill_key_labels", None),
+                    getattr(self, "_skill_key_vars", None),
+                    getattr(self, "_exerted_counter_widgets", None),
+                ):
+                    if controls is not None:
+                        controls.clear()
+                self._settings_page = None
+                self._bar_drag = self._drag_source = self._drag_target = None
+                self._preview_fit_key = self._last_preview_sig = None
+                self._last_ui_status = None
+                self._selected_bars = selected_bars
+                self._inspected_bar = inspected_bar
+                self._selected_effect_slots = selected_effects
+                self._selected_skill_elements = selected_skill_elements
 
-            self._build_ui()
-            self._select_settings_tab(tab)
-            if hasattr(self, "preview_mode"):
-                self.preview_mode.set(mode)
-            if hasattr(self, "_sync_monitor_controls"):
-                self._sync_monitor_controls()
-            if hasattr(self, "_sync_gpu_controls"):
-                self._sync_gpu_controls()
-            if hasattr(self, "stop_event"):
-                self._sync_overlay_button()
-            if hasattr(self, "overlay_test_btn"):
-                self.overlay_test_btn.configure(
-                    text="Stop test" if getattr(self, "overlay_test_mode", False) else "Test overlay"
-                )
-            if hasattr(self, "status"):
-                self._update_status()
-            if hasattr(self, "detection_note"):
-                self.detection_note.config(text=note_text)
-            self._refresh_preview()
+                self._build_ui()
+                self._select_settings_tab(tab)
+                if hasattr(self, "preview_mode"):
+                    self.preview_mode.set(mode)
+                if hasattr(self, "_sync_monitor_controls"):
+                    self._sync_monitor_controls()
+                if hasattr(self, "_sync_gpu_controls"):
+                    self._sync_gpu_controls()
+                if hasattr(self, "stop_event"):
+                    self._sync_overlay_button()
+                if hasattr(self, "overlay_test_btn"):
+                    self.overlay_test_btn.configure(
+                        text="Stop test" if getattr(self, "overlay_test_mode", False) else "Test overlay"
+                    )
+                if hasattr(self, "status"):
+                    self._update_status()
+                if hasattr(self, "detection_note"):
+                    self.detection_note.config(text=note_text)
+                self._refresh_preview()
+        finally:
+            self._defer_window_icons = False
+
+        if getattr(self, "_window_icons_theme", None) != self._app_theme().name:
+            self._set_window_icons(self._load_theme_logo())
 
         if deferred_destroy is not None:
             old_shell, old_pages = deferred_destroy
