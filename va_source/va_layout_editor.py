@@ -895,16 +895,16 @@ class LayoutEditor:
         for ax, ay, anchor, text, font, selected in coordinates:
             c.create_text(ax, ay, anchor=anchor, text=text, fill=theme.accent_hi if selected else theme.accent,
                           font=font, tags="handles")
-        # Floating Center gap pill above the center crosshair when flanking life & mana bars are visible
+        # Floating Center gap pill tucked beneath the top toolbar (out of the center HUD workspace)
         if "life" in self.rects and "mana" in self.rects:
             lx, _, lw, _ = self.rects["life"]
             mx, _, _, _ = self.rects["mana"]
             gap_px = round((mx - (lx + lw)) / max(0.01, float(self.sx)))
             if gap_px > 0:
-                cx, cy = width // 2, height // 2
+                cx = width // 2
                 gap_txt = f"Center gap · {gap_px} px"
                 gw, gh = max(116, len(gap_txt) * 6 + 20), 22
-                gy = max(62, cy - 48)
+                gy = 70
                 gap_r = ui_radius(7)
                 if gap_r > 0:
                     c.create_polygon(
