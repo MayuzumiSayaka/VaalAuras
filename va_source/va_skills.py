@@ -213,8 +213,8 @@ def _glory_faint_ridge(pix_bgr, out_bgr, in_bgr):
     )
 
 
-def _glory_track_lit(pix_bgr, out_bgr, in_bgr, *, small=False):
-    """Classify pixels on the locked 1px Glory border track as lit yellow or unlit."""
+def _glory_track_lit(pix_bgr, out_bgr, in_bgr, *, small=False, warm_bleed=False):
+    """Classify pixels on the locked 1px Glory/Fuel border track as lit yellow or unlit."""
     b = pix_bgr[:, 0].astype(np.int16)
     g = pix_bgr[:, 1].astype(np.int16)
     r = pix_bgr[:, 2].astype(np.int16)
@@ -274,7 +274,16 @@ def _glory_track_lit(pix_bgr, out_bgr, in_bgr, *, small=False):
         (g >= 82) & (g - b >= 18) & (r - g <= 28) & (g - r <= 32)
         & (og >= 52) & (og - out_bgr[:, 0] >= 16) & (g - og >= -12)
     )
-    return bright | bleed | dim | split | _glory_faint_ridge(pix_bgr, out_bgr, in_bgr)
+    lit = bright | bleed | dim | split | _glory_faint_ridge(pix_bgr, out_bgr, in_bgr)
+    if warm_bleed:
+        # Bright orange/fire skill artwork (e.g. Incinerate) bleeds into the 1px yellow Fuel border.
+        warm = (
+            (r >= 135) & (g >= 105) & (b <= 140)
+            & (g - b >= 24) & (r - b >= 55)
+            & (g - og >= 20) & (r - or_ >= 40)
+        )
+        lit = lit | warm
+    return lit
 
 
 def _build_glory_perimeter(x0, y0, x1, y1):
@@ -450,7 +459,7 @@ def _detect_glory_yellow_edges(crop, nom_box, *, expected_side=None):
     return tops, rgts, bots, lfts
 
 
-def _verify_glory_rect(crop, rect):
+def _verify_glory_rect(crop, rect, *, warm_bleed=False):
     """Evaluate a candidate border rect directly on its perimeter and return (quality, score)."""
     h, w = crop.shape[:2]
     x0, y0, x1, y1 = rect
@@ -470,7 +479,10 @@ def _verify_glory_rect(crop, rect):
     small = side < 34
     pix = crop[ys, xs, :3]
     out_pix, in_pix = _glory_groove_samples(crop, xs, ys, oxs, oys, ixs, iys, side)
-    lit = _glory_track_lit(pix, out_pix, in_pix, small=small) | _glory_track_lit(crop[mys, mxs, :3], out_pix, in_pix, small=small)
+    lit = (
+        _glory_track_lit(pix, out_pix, in_pix, small=small, warm_bleed=warm_bleed)
+        | _glory_track_lit(crop[mys, mxs, :3], out_pix, in_pix, small=small, warm_bleed=warm_bleed)
+    )
     if not lit.any():
         return 0, 0.0
 
@@ -514,7 +526,7 @@ def _verify_glory_rect(crop, rect):
     return 1, r_tr + contrast_bonus
 
 
-def _localize_glory_border(crop, nom_box, *, expected_side=None):
+def _localize_glory_border(crop, nom_box, *, expected_side=None, warm_bleed=False):
     """Locate the 1px Glory border square (x0, y0, x1, y1) inside a padded slot crop.
 
     Returns (rect, quality, score) where quality is:
@@ -595,7 +607,7 @@ def _localize_glory_border(crop, nom_box, *, expected_side=None):
                     if abs(sw - sh) > sq_tol:
                         continue
                     rect = (l, t, r, b)
-                    vq, vsc = _verify_glory_rect(crop, rect)
+                    vq, vsc = _verify_glory_rect(crop, rect, warm_bleed=warm_bleed)
                     if vq == 4:
                         total_sc = vsc - 0.005 * (abs((l + r) - ncx) + abs((t + b) - ncy))
                         if total_sc > best_q4_sc:
@@ -608,27 +620,39 @@ def _localize_glory_border(crop, nom_box, *, expected_side=None):
     best_q3 = None
     best_q3_sc = -1e9
     q3_cands = []
+    q3_rgts = list(rgts)
+    if warm_bleed and not q3_rgts and tops:
+        r_lo = max(d1 + lo_s, nx1 - 4)
+        r_hi = min(w - d1 - 1, nx1 + 2)
+        q3_rgts = list(range(r_lo, r_hi + 1))
     for t in tops:
-        for r in rgts:
+        for r in q3_rgts:
             for b in bots:
                 side = b - t
-                if lo_s <= side <= hi_s and r - side >= d1:
-                    q3_cands.append((r - side, t, r, b))
+                if lo_s <= side <= hi_s:
+                    for delta in ((0, -1, 1) if warm_bleed else (0,)):
+                        x0_c = r - side + delta
+                        if x0_c >= d1:
+                            q3_cands.append((x0_c, t, r, b))
         for l in lfts:
-            for r in rgts:
+            for r in q3_rgts:
                 side = r - l
                 if lo_s <= side <= hi_s and t + side <= h - d1 - 1:
                     q3_cands.append((l, t, r, t + side))
     for rect in dict.fromkeys(q3_cands):
-        vq, vsc = _verify_glory_rect(crop, rect)
+        vq, vsc = _verify_glory_rect(crop, rect, warm_bleed=warm_bleed)
         if vq >= 3:
             gs = groove_score(rect) * 0.001
             total_sc = vsc + gs - 0.005 * (abs((rect[0] + rect[2]) - ncx) + abs((rect[1] + rect[3]) - ncy))
             if vq == 4:
-                return rect, 4, total_sc
-            if total_sc > best_q3_sc:
+                if total_sc > best_q4_sc:
+                    best_q4_sc = total_sc
+                    best_q4 = rect
+            elif total_sc > best_q3_sc:
                 best_q3_sc = total_sc
                 best_q3 = rect
+    if best_q4 is not None:
+        return best_q4, 4, best_q4_sc
     if best_q3 is not None:
         return best_q3, 3, best_q3_sc
 
@@ -720,17 +744,18 @@ def _localize_glory_border(crop, nom_box, *, expected_side=None):
                         best_score = score
                         best_rect = (x0, y0, x1, y1)
 
-    vq, vsc = _verify_glory_rect(crop, best_rect)
+    vq, vsc = _verify_glory_rect(crop, best_rect, warm_bleed=warm_bleed)
     quality = min(vq, 2) if (tops and rgts and vq >= 2) else 1
     return best_rect, quality, (vsc if quality >= 2 else best_score)
 
 
 class _SkillGloryTracker:
-    """Tracks clockwise bright-yellow Glory border progress (0..100%) around a Glory skill slot."""
+    """Tracks clockwise bright-yellow Glory/Fuel border progress (0..100%) around a skill slot."""
 
-    def __init__(self, nom_box, *, expected_side=None):
+    def __init__(self, nom_box, *, expected_side=None, warm_bleed=False):
         self.nom_box = tuple(nom_box)
         self.expected_side = expected_side
+        self.warm_bleed = bool(warm_bleed)
         self.reset()
 
     def reset(self):
@@ -778,9 +803,9 @@ class _SkillGloryTracker:
         side = min(rect[2] - rect[0], rect[3] - rect[1])
         small = side < 34
         out_pix, in_pix = _glory_groove_samples(crop, xs, ys, oxs, oys, ixs, iys, side)
-        lit = _glory_track_lit(crop[ys, xs, :3], out_pix, in_pix, small=small)
+        lit = _glory_track_lit(crop[ys, xs, :3], out_pix, in_pix, small=small, warm_bleed=self.warm_bleed)
         if mxs is not None:
-            lit = lit | _glory_track_lit(crop[mys, mxs, :3], out_pix, in_pix, small=small)
+            lit = lit | _glory_track_lit(crop[mys, mxs, :3], out_pix, in_pix, small=small, warm_bleed=self.warm_bleed)
         n = len(lit)
         if n == 0:
             return 0
@@ -814,10 +839,10 @@ class _SkillGloryTracker:
                 j += 1
             gap_len = j - i
             # Bridge the bottom keybind badge even for wide bindings (e.g. RMB, SPACE, CTRL+R).
-            in_keycap = (36.5 <= angs[i] <= 63.5) and (j < n) and (angs[j] <= 65.5)
+            in_keycap = (36.5 <= angs[i] <= 63.5) and (j < n) and (angs[j] <= (68.0 if self.warm_bleed else 65.5))
             resume_ok = j < n and int(lit[j:min(n, j + 5)].sum()) >= 2
             # A faded stretch can disappear entirely. Only cross it if a solid yellow run resumes.
-            bridge = gap_len <= max_gap or in_keycap
+            bridge = gap_len <= (max(max_gap, round(n * 0.08)) if self.warm_bleed else max_gap) or in_keycap
             if resume_ok and not bridge and gap_len <= round(n * 0.10):
                 run = max(4, round(n * 0.04))
                 tail = crop[ys[j:j + run], xs[j:j + run]]
@@ -908,7 +933,9 @@ class _SkillGloryTracker:
                         need_localize = int(dm.sum()) >= min_px
             if need_localize:
                 prev_rect = self.rect
-                cand_rect, cand_q, cand_sc = _localize_glory_border(crop, self.nom_box, expected_side=self.expected_side)
+                cand_rect, cand_q, cand_sc = _localize_glory_border(
+                    crop, self.nom_box, expected_side=self.expected_side, warm_bleed=self.warm_bleed,
+                )
                 if (self.rect is None
                         or cand_q > self.quality
                         or (cand_q == self.quality and self.quality <= 2)

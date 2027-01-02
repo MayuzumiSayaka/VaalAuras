@@ -114,7 +114,7 @@ from va_resources import (
 )
 from va_sound_alerts import BUFF_SOUND_GROUPS, RESOURCE_SOUND_STATS, cooldown_swipe_finished
 from va_skill_profiles import (
-    AMMO_MIRROR_ICONS, skill_profile, slot_has_any_cooldown, slot_stage_cooldowns, slot_tracks_glory,
+    AMMO_MIRROR_ICONS, skill_profile, slot_has_any_cooldown, slot_stage_cooldowns, slot_tracks_fuel, slot_tracks_glory,
 )
 from va_skills import (
     _GLORY_SKILLS, _SkillGloryTracker, _SkillStageMatcher, _SkillSwipeTracker, _auto_skill_regions,
@@ -485,6 +485,7 @@ class CaptureWorker:
         skill_tracking = []
         glory_references = {}
         glory_boxes = {}
+        fuel_slots = set()
         dim_references = {}
         stage_specs = {}
         stage_cooldown_maps = {}
@@ -520,12 +521,14 @@ class CaptureWorker:
                         skill_scan_regions[detect_id] = regions[detect_id]
                     skill_tracking.append((slot_id, detect_id, _skill_name_key(slot_name), configured_cd, dynamic_cd))
                     slot_icon = slot.get("icon", "")
-                    if slot_tracks_glory(slot):
+                    if slot_tracks_glory(slot) or slot_tracks_fuel(slot):
                         reference = _skill_ready_brightness(
                             catalog.icon_path(slot_name, slot_icon) if catalog is not None else None
                         )
                         glory_references[slot_id] = reference
                         glory_boxes[slot_id] = _skill_glory_box(sbox, mw, mh)
+                        if slot_tracks_fuel(slot):
+                            fuel_slots.add(slot_id)
                     elif catalog is not None and (slot_name or slot_icon):
                         reference = _skill_ready_brightness(catalog.icon_path(slot_name, slot_icon))
                         if reference:
@@ -622,6 +625,7 @@ class CaptureWorker:
             "dynamic_cooldown_slots": frozenset(sid for sid, _, _, _, dynamic in skill_tracking if dynamic),
             "glory_references": glory_references,
             "glory_boxes": glory_boxes,
+            "fuel_slots": frozenset(fuel_slots),
             "gray_skill_boxes": gray_skill_boxes,
             "dim_references": dim_references,
             "stage_specs": stage_specs,
@@ -3551,15 +3555,17 @@ class CaptureWorker:
                                     gtracker = _SkillGloryTracker(
                                         (x0 - gx0, y0 - gy0, x1 - gx0, y1 - gy0),
                                         expected_side=expected_side,
+                                        warm_bleed=sid in layout.get("fuel_slots", ()),
                                     )
                                     glory_trackers[sid] = gtracker
                                 percent = gtracker.observe(glory_crop)
-                                if dimmed is None and percent is not None:
+                                is_fuel = sid in layout.get("fuel_slots", ())
+                                if dimmed is None and percent is not None and not is_fuel:
                                     dimmed = percent < 100
                                 if dimmed is not None or percent is not None:
                                     glory[sid] = (dimmed, percent)
                                     _, previous_percent = previous_glory.get(sid, (None, None))
-                                    if glory_alerts and _glory_became_full(percent, previous_percent):
+                                    if glory_alerts and not is_fuel and _glory_became_full(percent, previous_percent):
                                         full_glory_slots.add(sid)
                                     if perf_mon is not None:
                                         signal = (dimmed, None if percent is None else percent == 100)

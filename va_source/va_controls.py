@@ -72,12 +72,16 @@ from va_config import (
     effect_capture_enabled,
     new_effect_bar,
     EFFECT_SLOT_KEYS,
+    DEFAULT_FUEL_COLOR,
     EXERTED_DISPLAY_MODES,
     EXERTED_HEIGHT_RANGE,
     EXERTED_SEGMENTS_RANGE,
     EXERTED_WIDTH_RANGE,
     FLASK_LAYOUT_RANGES,
     FLASK_ORIENTATIONS,
+    FUEL_DISPLAY_MODES,
+    FUEL_HEIGHT_RANGE,
+    FUEL_WIDTH_RANGE,
     ICON_SLOT_KEYS,
     KEY_TEXT_ANCHORS,
     KEY_TEXT_RANGES,
@@ -92,12 +96,16 @@ from va_config import (
     SLOT_COUNTER_POSITIONS,
     TIMER_TEXT_RANGES,
     _read_buff_categories,
+    active_fuel_skills,
     active_warcry_skills,
     app_theme_name,
     ui_corners_mode,
     clean_exerted_counter,
+    clean_fuel_counter,
     exerted_bar_configs,
     exerted_counter_config,
+    fuel_bar_configs,
+    fuel_counter_config,
     overlay_theme,
 )
 from va_boss_tracking import (
@@ -2081,6 +2089,7 @@ class SettingsControls:
                     getattr(self, "_skill_key_labels", None),
                     getattr(self, "_skill_key_vars", None),
                     getattr(self, "_exerted_counter_widgets", None),
+                    getattr(self, "_fuel_counter_widgets", None),
                 ):
                     if controls is not None:
                         controls.clear()
@@ -4330,6 +4339,13 @@ class SettingsControls:
         self._rendered_warcry_keys = ()
         self._render_exerted_counter_controls()
 
+        fuel_card, _ = make_surface_card(parent, theme, "Fuel gauge", pady=(0, 8), inner_pady=8)
+        self._fuel_counters_frame = tk.Frame(fuel_card, bg=theme.panel_2)
+        self._fuel_counters_frame.pack(fill="x", pady=(2, 2))
+        self._fuel_counter_widgets = {}
+        self._rendered_fuel_keys = ()
+        self._render_fuel_counter_controls()
+
     def _render_skill_assignment_rows(self):
         frame = getattr(self, "_skill_assignments_frame", None)
         if frame is None or not frame.winfo_exists():
@@ -4478,7 +4494,7 @@ class SettingsControls:
 
             show_counter_picker = (
                 profile.is_ammo or profile.max_uses > 1
-                or profile.group in ("gauge", "stored_pool", "invocation")
+                or (profile.group in ("gauge", "stored_pool", "invocation") and not profile.is_fuel)
                 or bool(slot.get("counter_pos"))
             )
             if show_counter_picker:
@@ -4623,10 +4639,140 @@ class SettingsControls:
                 })
             self._exerted_counter_widgets[skill_key] = widgets
 
+    def _render_fuel_counter_controls(self):
+        frame = getattr(self, "_fuel_counters_frame", None)
+        if frame is None or not frame.winfo_exists():
+            return
+        theme = self._app_theme()
+        for child in frame.winfo_children():
+            child.destroy()
+        self._fuel_counter_widgets = {}
+        fuel_skills = active_fuel_skills(self.settings)
+        self._rendered_fuel_keys = tuple(fuel_skills)
+        if not fuel_skills:
+            self._label(
+                frame, "Assign Incinerate or another Fuel skill to configure its Fuel bar.",
+                theme.muted, 8, bg=theme.panel_2,
+            ).pack(anchor="w", pady=(0, 2))
+            return
+
+        def update_fuel(skill_key, **changes):
+            counters = self.settings["skills"].setdefault("fuel_counters", {})
+            merged = {**fuel_counter_config(self.settings, skill_key), **changes}
+            counters[skill_key] = clean_fuel_counter(merged)
+            self._appearance_changed()
+            if hasattr(self, "preview"):
+                self._refresh_preview()
+
+        bar_configs = fuel_bar_configs(self.settings)
+        for skill_key, display_name in fuel_skills:
+            cfg = fuel_counter_config(self.settings, skill_key)
+            card = RoundedFrame(
+                frame, bg=theme.panel_2, border=theme.line, outer_bg=frame.cget("bg"),
+                radius=7, padx=8, pady=7,
+            )
+            card.pack(fill="x", pady=(0, 6))
+
+            header = tk.Frame(card, bg=theme.panel_2)
+            header.pack(fill="x", pady=(0, 4))
+            self._label(header, display_name, theme.accent_hi, 9, True, bg=theme.panel_2).pack(side="left")
+            self._label(header, cfg["mode"], theme.accent, 8, True, bg=theme.panel_2).pack(side="right")
+
+            def card_field(title, parent_card=card):
+                row = tk.Frame(parent_card, bg=theme.panel_2)
+                row.pack(fill="x", pady=2)
+                self._label(row, title, theme.text, 8, bg=theme.panel_2).pack(side="left", padx=(0, 6))
+                return row
+
+            mode_var = tk.StringVar(value=cfg["mode"])
+
+            def on_mode_change(_event=None, sk=skill_key, var=mode_var):
+                chosen = var.get()
+                if chosen in FUEL_DISPLAY_MODES:
+                    update_fuel(sk, mode=chosen)
+                    self._render_fuel_counter_controls()
+
+            mode_row = card_field("Display")
+            mode_combo = RoundedDropdown(
+                mode_row, mode_var, FUEL_DISPLAY_MODES, theme,
+                command=on_mode_change, bg=theme.panel, outer_bg=mode_row.cget("bg"),
+                font_size=8, min_width=102, height=26,
+            )
+            mode_combo.pack(side="right")
+            mode_combo.bind("<<ComboboxSelected>>", on_mode_change)
+
+            widgets = {"card": card, "mode_var": mode_var, "mode_combo": mode_combo}
+            if cfg["mode"] in ("Bar", "Both"):
+                h_var = tk.StringVar(value=str(cfg["height"]))
+                w_var = tk.StringVar(value=str(cfg["width"]))
+                text_var = tk.BooleanVar(value=bool(cfg.get("show_text", True)))
+
+                def commit_int(field, var, bounds, sk=skill_key):
+                    low, high = bounds
+                    try:
+                        value = max(low, min(high, int(var.get().strip())))
+                    except ValueError:
+                        value = fuel_counter_config(self.settings, sk)[field]
+                    else:
+                        if value != fuel_counter_config(self.settings, sk)[field]:
+                            update_fuel(sk, **{field: value})
+                    var.set(str(value))
+
+                h_spin = self._spinbox(
+                    card_field("Height (px)"), h_var, *FUEL_HEIGHT_RANGE, 1,
+                    command=lambda s=skill_key, v=h_var: commit_int("height", v, FUEL_HEIGHT_RANGE, s),
+                )
+                h_spin.bind("<Return>", lambda _e, s=skill_key, v=h_var: commit_int("height", v, FUEL_HEIGHT_RANGE, s))
+                h_spin.bind("<FocusOut>", lambda _e, s=skill_key, v=h_var: commit_int("height", v, FUEL_HEIGHT_RANGE, s))
+
+                w_spin = self._spinbox(
+                    card_field("Width (px, 0 = auto)"), w_var, *FUEL_WIDTH_RANGE, 5,
+                    command=lambda s=skill_key, v=w_var: commit_int("width", v, FUEL_WIDTH_RANGE, s),
+                )
+                w_spin.bind("<Return>", lambda _e, s=skill_key, v=w_var: commit_int("width", v, FUEL_WIDTH_RANGE, s))
+                w_spin.bind("<FocusOut>", lambda _e, s=skill_key, v=w_var: commit_int("width", v, FUEL_WIDTH_RANGE, s))
+
+                text_row = card_field("Show percentage")
+                TogglePill(
+                    text_row, text_var, theme,
+                    command=lambda s=skill_key, v=text_var: update_fuel(s, show_text=bool(v.get())),
+                    bg=theme.panel_2, width=28, height=16,
+                ).pack(side="right")
+
+                color_row = card_field("Fill color")
+                color = bar_configs.get(skill_key, cfg).get("color", DEFAULT_FUEL_COLOR)
+                r, g, b = self.root.winfo_rgb(color)
+                ink = "#160e0e" if (299 * r + 587 * g + 114 * b) > 36000000 else "#ffffff"
+
+                def pick_fuel_color(sk=skill_key, title_name=display_name, current=color):
+                    picked = ask_themed_color(
+                        self.root,
+                        initial_color=current,
+                        title=f"Choose {title_name} fuel bar color",
+                        theme=self._app_theme(),
+                        style_window=self._style_windows_title_bar,
+                    )
+                    if picked:
+                        update_fuel(sk, color=picked)
+                        self._render_fuel_counter_controls()
+
+                color_btn = RoundedColorSwatch(
+                    color_row, color, theme, command=pick_fuel_color,
+                    text=color.upper(), fg=ink, width=68, height=22,
+                    outer_bg=color_row.cget("bg"),
+                )
+                color_btn.pack(side="right")
+                widgets.update({
+                    "height_var": h_var, "height_spin": h_spin,
+                    "width_var": w_var, "width_spin": w_spin,
+                    "show_text_var": text_var, "color_btn": color_btn,
+                })
+            self._fuel_counter_widgets[skill_key] = widgets
+
     def _reset_skill_positions(self):
         anchors = self.settings["layout_anchors"]
         for key in tuple(anchors):
-            if key.startswith(("row:", "skill:", "exerted:")):
+            if key.startswith(("row:", "skill:", "exerted:", "fuel:")):
                 anchors.pop(key, None)
         self._selected_skill_elements = ()
         self._appearance_changed()
@@ -4640,6 +4786,7 @@ class SettingsControls:
         if not enabled:
             self._selected_skill_elements = tuple(key for key in self._selected_skill_elements if key != f"skill:{slot_id}")
         self._render_exerted_counter_controls()
+        self._render_fuel_counter_controls()
         self._settings_changed()
         self._refresh_preview()
 
@@ -4648,6 +4795,7 @@ class SettingsControls:
             slot["enabled"] = True
         self._render_skill_assignment_rows()
         self._render_exerted_counter_controls()
+        self._render_fuel_counter_controls()
         self._settings_changed()
         self._refresh_preview()
 
@@ -4747,6 +4895,8 @@ class SettingsControls:
             self._render_skill_assignment_rows()
         if tuple(active_warcry_skills(self.settings)) != getattr(self, "_rendered_warcry_keys", ()):
             self._render_exerted_counter_controls()
+        if tuple(active_fuel_skills(self.settings)) != getattr(self, "_rendered_fuel_keys", ()):
+            self._render_fuel_counter_controls()
         self._ui_dirty_counter += 1
         self._layout_version += 1
         self._schedule_save()

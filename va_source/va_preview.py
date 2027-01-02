@@ -28,6 +28,8 @@ from va_config import (
     FLASK_LABELS,
     FLASK_LAYOUT_RANGES,
     FLASK_SLOT_KEYS,
+    FUEL_HEIGHT_RANGE,
+    FUEL_WIDTH_RANGE,
     ICON_SLOT_GROUPS,
     ICON_SLOT_KEYS,
     LAYOUT_GRID,
@@ -40,11 +42,13 @@ from va_config import (
     STACK_BAR_HEIGHT_RANGE,
     STACK_BAR_WIDTH_RANGE,
     STAT_NAMES,
+    active_fuel_skills,
     active_stack_bars,
     active_warcry_skills,
     app_theme_name,
     effect_bar_label,
     exerted_counter_config,
+    fuel_counter_config,
     is_warcry_skill,
     parse_stack_bar_key,
     resource_globe_members,
@@ -486,6 +490,10 @@ class LayoutPreview:
             skey = key[8:]
             name = next((n for k, n in active_warcry_skills(self.settings) if k == skey), skey.title())
             return f"{name} exerted bar"
+        if key.startswith("fuel:"):
+            skey = key[5:]
+            name = next((n for k, n in active_fuel_skills(self.settings) if k == skey), skey.title())
+            return f"{name} fuel bar"
         if key == "boss_cull":
             return "Boss Cull alert"
         if key == "boss_debuffs":
@@ -582,6 +590,18 @@ class LayoutPreview:
                     refresh()
 
             return (("W", entry["width"], *EXERTED_WIDTH_RANGE), ("H", entry["height"], *EXERTED_HEIGHT_RANGE)), None, apply_exerted
+        if key.startswith("fuel:"):
+            skey = key[5:]
+            counters = self.settings["skills"].setdefault("fuel_counters", {})
+            entry = counters.setdefault(skey, fuel_counter_config(self.settings, skey))
+
+            def apply_fuel(vals, e=entry):
+                e["width"], e["height"] = vals
+                refresh = getattr(self, "_render_fuel_counter_controls", None)
+                if callable(refresh):
+                    refresh()
+
+            return (("W", entry["width"], *FUEL_WIDTH_RANGE), ("H", entry["height"], *FUEL_HEIGHT_RANGE)), None, apply_fuel
         if parse_stack_bar_key(key) is not None:
             for sb_key, _kind, _name, sb in active_stack_bars(self.settings):
                 if sb_key == key:
@@ -857,7 +877,7 @@ class LayoutPreview:
             return 14, 14
         if slot in ("boss_cull", "boss_debuffs"):
             return (42, 14) if slot == "boss_cull" else (54, 14)
-        if slot.startswith(("exerted:", "stack:")):
+        if slot.startswith(("exerted:", "fuel:", "stack:")):
             return 16, 6
         if slot in EFFECT_SLOT_GROUPS:
             group, _ = EFFECT_SLOT_GROUPS[slot]
@@ -1177,6 +1197,7 @@ class LayoutPreview:
             x, y, w, h = scale_rect(slot_rect, icon_minimums[slot])
             self._effect_slot_rects[slot] = x + ox, y + oy, w, h
         self._preview_exerted = {}
+        self._preview_fuel = {}
         if skill_canvas is not None:
             for key, rect in self._effect_slot_rects.items():
                 if key.startswith("exerted:"):
@@ -1184,6 +1205,12 @@ class LayoutPreview:
                     border = theme.accent_hi if selected else "#000000"
                     self._preview_exerted[key] = self._create_exerted_bar(
                         skill_canvas, key[8:], rect, self.settings, scale, scale, preview=True, border_color=border
+                    )
+                elif key.startswith("fuel:"):
+                    selected = key in self._selected_effect_slots or key in self._selected_skill_elements
+                    border = theme.accent_hi if selected else "#000000"
+                    self._preview_fuel[key] = self._create_fuel_bar(
+                        skill_canvas, key[5:], rect, self.settings, scale, scale, preview=True, border_color=border
                     )
         self._preview_effects = {}
         self._preview_stack_bars = {}
@@ -1230,7 +1257,7 @@ class LayoutPreview:
         for slot in (*self._selected_effect_slots, *self._selected_skill_elements):
             if slot not in self._effect_slot_rects:
                 continue
-            if slot.startswith("exerted:"):
+            if slot.startswith(("exerted:", "fuel:")):
                 module = "skills"
             elif (parsed_stack := parse_stack_bar_key(slot)) is not None:
                 module = parsed_stack[0]
@@ -1310,6 +1337,10 @@ class LayoutPreview:
         if skill_canvas is not None:
             for key, info in getattr(self, "_preview_exerted", {}).items():
                 self._update_exerted_bar(skill_canvas, info, exerted_by_skill.get(key[8:], 0))
+            if getattr(self, "_preview_fuel", None):
+                fuel_by_skill = self._sample_fuel_percents() if sample else self._live_fuel_percents()
+                for key, info in self._preview_fuel.items():
+                    self._update_fuel_bar(skill_canvas, info, fuel_by_skill.get(key[5:], 0))
         if getattr(self, "_preview_stack_bars", None):
             stack_counts = self._sample_stack_bar_counts() if sample else self._live_stack_bar_counts()
             for key, (sb_canvas, info) in self._preview_stack_bars.items():
@@ -1633,3 +1664,6 @@ class LayoutPreview:
         refresh_exerted = getattr(self, "_render_exerted_counter_controls", None)
         if refresh_exerted is not None:
             refresh_exerted()
+        refresh_fuel = getattr(self, "_render_fuel_counter_controls", None)
+        if refresh_fuel is not None:
+            refresh_fuel()

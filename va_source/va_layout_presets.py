@@ -11,8 +11,8 @@ from va_config import (
     DEFAULT_EFFECT_ICONS_PER_ROW, DEFAULT_LAYOUT_SPECIFIC_CONFIG, DEFAULT_SETTINGS, DEFAULT_TIMER_TEXT, EFFECT_GROUPS,
     EFFECT_SLOT_KEYS, FLASK_LAYOUT_RANGES, LAYOUT_CONFIG_MODULES, OVERLAY_ALPHA_MODULES, RESOURCE_BORDER_GLOW_KEYS,
     RESOURCE_CONDITIONAL_COLOR_KEYS, STAT_NAMES,
-    TIMER_TEXT_RANGES, CUSTOM_EFFECT_BARS, CUSTOM_EFFECT_SLOT_KEYS, clean_exerted_counters, clean_resource_textures,
-    new_effect_bar,
+    TIMER_TEXT_RANGES, CUSTOM_EFFECT_BARS, CUSTOM_EFFECT_SLOT_KEYS, clean_exerted_counters, clean_fuel_counters,
+    clean_resource_textures, new_effect_bar,
 )
 from va_debuff_rules import normalize_debuff_rules
 from va_effect_glow import GLOW_STYLES
@@ -346,6 +346,8 @@ def clean_module_configs(raw, *, migrate_fill_defaults=False) -> dict:
                     entry["slots"].append(slot_item)
             if "exerted_counters" in src:
                 entry["exerted_counters"] = clean_exerted_counters(src.get("exerted_counters"))
+            if "fuel_counters" in src:
+                entry["fuel_counters"] = clean_fuel_counters(src.get("fuel_counters"))
             cleaned[module] = entry
         elif module == "bars":
             try:
@@ -551,6 +553,7 @@ def layout_snapshot(settings, *, include_custom=True, previous=None, name=None):
     skill_defaults = DEFAULT_SETTINGS["skills"]
     layout["skills"] = {field: skills.get(field, skill_defaults[field]) for field in SKILL_LAYOUT_FIELDS}
     layout["skills"]["exerted_counters"] = clean_exerted_counters(skills.get("exerted_counters"))
+    layout["skills"]["fuel_counters"] = clean_fuel_counters(skills.get("fuel_counters"))
     layout["skills"]["slots"] = [
         {"id": slot["id"], "row": slot["row"], "detect_id": slot["detect_id"], "enabled": bool(slot.get("enabled", True))}
         for slot in skills["slots"]
@@ -703,6 +706,8 @@ def apply_layout(settings, layout, *, include_custom=True):
         skills[field] = layout["skills"].get(field, deepcopy(skill_defaults[field]))
     if "exerted_counters" in layout["skills"]:
         skills["exerted_counters"] = clean_exerted_counters(layout["skills"].get("exerted_counters"))
+    if "fuel_counters" in layout["skills"]:
+        skills["fuel_counters"] = clean_fuel_counters(layout["skills"].get("fuel_counters"))
     slots = skills["slots"]
     saved_slots = {slot["id"]: slot for slot in layout["skills"]["slots"]}
     bindings = {slot["detect_id"]: {field: slot[field] for field in SKILL_BINDING_FIELDS if field in slot}

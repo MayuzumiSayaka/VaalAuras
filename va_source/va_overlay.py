@@ -62,10 +62,15 @@ from va_config import (
     RESOURCE_GLOW_KEYS,
     RESOURCE_ORNAMENT_BARS,
     SAMPLE_VALUES,
+    DEFAULT_FUEL_COLOR,
     TIMER_TEXT_RANGES,
+    active_fuel_skills,
     active_warcry_skills,
     exerted_bar_configs,
     exerted_counter_config,
+    fuel_bar_configs,
+    fuel_counter_config,
+    is_fuel_skill,
     is_warcry_skill,
     overlay_theme,
     resource_globe_members,
@@ -95,7 +100,7 @@ from va_overflow import (
 from va_linux import configure_linux_overlay, set_linux_overlay_shape
 from va_overlay_style import overlay_frame, resource_globe_art, resource_globe_liquid, resource_ornament_width, slot_recess
 from va_preview_layer import _picture_font
-from va_skill_profiles import skill_profile, slot_counter_position, slot_tracks_glory
+from va_skill_profiles import skill_profile, slot_counter_position, slot_tracks_fuel, slot_tracks_glory
 from va_skills import _GLORY_SKILLS, _skill_name_key
 from va_theme import GOLD_HI, KEY, build_ornament_rail, get_app_theme
 from va_ui_kit import RoundedEntry, RoundedFrame
@@ -967,16 +972,31 @@ class OverlayRenderer:
             return False
         return _glory_state_parts(glory.get(slot_id))[0] is True
 
-    def _glory_percent(self, slot):
-        if not slot_tracks_glory(slot):
+    def _fuel_icon_enabled(self, slot):
+        if not slot_tracks_fuel(slot):
+            return False
+        return fuel_counter_config(self.settings, slot.get("name", ""))["mode"] in ("Icon", "Both")
+
+    def _fuel_percent(self, slot):
+        if not slot_tracks_fuel(slot):
             return None
         glory = getattr(self, "_skill_glory", None)
         if not glory:
             return None
         return _glory_state_parts(glory.get(slot["id"]))[1]
 
+    def _glory_percent(self, slot):
+        if slot_tracks_glory(slot):
+            glory = getattr(self, "_skill_glory", None)
+            if not glory:
+                return None
+            return _glory_state_parts(glory.get(slot["id"]))[1]
+        if self._fuel_icon_enabled(slot):
+            return self._fuel_percent(slot)
+        return None
+
     def _sample_glory_percent(self, slot):
-        if not slot_tracks_glory(slot):
+        if not (slot_tracks_glory(slot) or self._fuel_icon_enabled(slot)):
             return None
         if self._early_glow_enabled(slot) and slot["id"] == self._sample_glow_slot():
             return 100
@@ -1029,12 +1049,12 @@ class OverlayRenderer:
 
     def _slot_cd_view(self, slot, now):
         total = float(slot.get("cooldown", 0.0) or 0.0) * getattr(self, "_skill_cooldown_multiplier", 1.0)
-        glory_skill = slot_tracks_glory(slot)
-        if total <= 0 and not (glory_skill or slot.get("dynamic_cd", False)):
+        gauge_skill = slot_tracks_glory(slot) or self._fuel_icon_enabled(slot)
+        if total <= 0 and not (gauge_skill or slot.get("dynamic_cd", False)):
             stage_cds = slot.get("stage_cooldowns")
             if not (isinstance(stage_cds, dict) and any(float(v or 0) > 0 for v in stage_cds.values())):
                 return None
-        if glory_skill:
+        if gauge_skill:
             percent = self._glory_percent(slot)
             text = (f"{percent}%" if percent is not None and self.settings["skills"].get("show_cd_text", True)
                     else "")
@@ -1088,19 +1108,19 @@ class OverlayRenderer:
             return selected
         eligible = [slot["id"] for slot in slots
                     if slot.get("enabled", True) and self._early_glow_enabled(slot)
-                    and (slot.get("cooldown", 0) > 0 or slot_tracks_glory(slot))]
+                    and (slot.get("cooldown", 0) > 0 or slot_tracks_glory(slot) or self._fuel_icon_enabled(slot))]
         return "slot_f" if "slot_f" in eligible else next(iter(eligible), None)
 
     def _sample_cooldown(self, slot, now):
-        glory_skill = slot_tracks_glory(slot)
+        gauge_skill = slot_tracks_glory(slot) or self._fuel_icon_enabled(slot)
         show_text = self.settings["skills"].get("show_cd_text", True)
         if self._early_glow_enabled(slot) and slot["id"] == self._sample_glow_slot():
-            if glory_skill:
+            if gauge_skill:
                 text = "100%" if show_text else ""
                 return 0, text, sustained_ready_frame(now)
             frame = self._sample_glow_frame(now)
             return (0, "", frame) if frame else None
-        if glory_skill:
+        if gauge_skill:
             return (0, "65%", 0) if show_text else None
         if not slot.get("cooldown", 0.0):
             return None
@@ -1700,6 +1720,82 @@ class OverlayRenderer:
         )
         info["skill_key"] = skill_key
         return info
+
+    @classmethod
+    def _create_fuel_bar(cls, canvas, skill_key, rect, settings, sx, sy, *, preview=False, border_color="#000000"):
+        cfg = fuel_bar_configs(settings).get(skill_key)
+        if cfg is None:
+            cfg = fuel_counter_config(settings, skill_key)
+        x, y, w, h = rect
+        color = cfg.get("color", DEFAULT_FUEL_COLOR)
+        theme = _overlay_skin_theme(rect, overlay_theme(settings, "skills"))
+        if theme is None:
+            canvas.create_polygon(*_bar_points(x, y, w, h, 0), fill="#000000", outline="")
+        fx, fy = x + 1, y + 1
+        fw, fh = max(1, w - 2), max(1, h - 2)
+        canvas.create_polygon(*_bar_points(fx, fy, fw, fh, 0), fill=settings["colors"]["bg"], outline="")
+        fill_id = canvas.create_polygon(*_bar_points(fx, fy, 1, fh, 0), fill=color, outline="", state="hidden")
+        skin = None
+        selection = border_color if preview and border_color != "#000000" else None
+        if theme is not None:
+            skin = _overlay_skin(canvas, rect, theme, "resource_border", selection=selection)
+        elif selection:
+            canvas.create_rectangle(x - 1, y - 1, x + w, y + h, outline=border_color, dash=(2, 2))
+        text_shadow = text_id = None
+        if cfg.get("show_text", True) and h >= 10:
+            px = max(7, min(14, round(h * 0.66)))
+            font = ("Segoe UI", -px, "bold")
+            cx, cy = x + w / 2, y + h / 2
+            text_shadow = canvas.create_text(cx + 1, cy + 1, text="", fill="#08070a", font=font)
+            text_id = canvas.create_text(cx, cy, text="", fill="#ffffff", font=font)
+        return {
+            "skill_key": skill_key,
+            "rect": rect,
+            "fill_rect": (fx, fy, fw, fh),
+            "color": color,
+            "fill_id": fill_id,
+            "skin": skin,
+            "text_shadow": text_shadow,
+            "text_id": text_id,
+            "last_state": None,
+        }
+
+    @staticmethod
+    def _update_fuel_bar(canvas, info, percent):
+        pct = max(0, min(100, int(percent))) if percent is not None else 0
+        has_value = percent is not None
+        color = info["color"]
+        state = (pct, has_value, color)
+        if state == info["last_state"]:
+            return
+        info["last_state"] = state
+        fx, fy, fw, fh = info["fill_rect"]
+        if pct > 0:
+            fill_w = max(1, round(fw * pct / 100.0))
+            canvas.coords(info["fill_id"], *_bar_points(fx, fy, fill_w, fh, 0))
+            canvas.itemconfigure(info["fill_id"], fill=color, state="normal")
+        else:
+            canvas.itemconfigure(info["fill_id"], state="hidden")
+        if info.get("text_id") is not None:
+            txt = f"{pct}%" if has_value else ""
+            canvas.itemconfigure(info["text_shadow"], text=txt)
+            canvas.itemconfigure(info["text_id"], text=txt)
+
+    def _sample_fuel_percents(self):
+        return {skill_key: 65 for skill_key, _ in active_fuel_skills(self.settings)}
+
+    def _live_fuel_percents(self):
+        percents = {}
+        for slot in self.settings["skills"]["slots"]:
+            if not slot.get("enabled", True) or not slot_tracks_fuel(slot):
+                continue
+            key = skill_name_key(slot.get("name", ""))
+            pct = self._fuel_percent(slot)
+            if pct is not None:
+                percents[key] = max(percents.get(key, 0), pct)
+            elif key not in percents:
+                percents[key] = 0
+        return percents
 
     @classmethod
     def _create_stack_bar(cls, canvas, key, kind, name, cfg, rect, settings, *, preview=False, border_color="#000000"):
@@ -2721,14 +2817,16 @@ class OverlayRenderer:
                    if key in EFFECT_SLOT_GROUPS and alpha[self._effect_module(key)]}
         exerted_bars = {key: rect for key, rect in icons.items()
                         if key.startswith("exerted:") and alpha["skills"]}
+        fuel_bars = {key: rect for key, rect in icons.items()
+                     if key.startswith("fuel:") and alpha["skills"]}
         stack_bars = {key: rect for key, rect in icons.items()
                       if (parsed := parse_stack_bar_key(key)) is not None and alpha[parsed[0]]}
         boss_widgets = {key: icons[key] for key in ("boss_cull", "boss_debuffs") if key in icons and alpha["utility"]}
         left, top, right, bottom = 0, 0, 1, 1
         wings = divinity_wing_layout(self.settings, bars, sx, sy)
         globe_members = resource_globe_members(self.settings)
-        for x, y, w, h in (*charms.values(), *flasks.values(), *exerted_bars.values(), *stack_bars.values(),
-                           *boss_widgets.values(), *(rect for _, rect in wings)):
+        for x, y, w, h in (*charms.values(), *flasks.values(), *exerted_bars.values(), *fuel_bars.values(),
+                           *stack_bars.values(), *boss_widgets.values(), *(rect for _, rect in wings)):
             left, top = min(left, x), min(top, y)
             right, bottom = max(right, x + w), max(bottom, y + h)
         for name, (x, y, w, h) in bars.items():
@@ -2787,7 +2885,8 @@ class OverlayRenderer:
                         _, sy0, _, sh0 = slots[sid]
                         top = min(top, sy0 - max(12, round(sh0 * 0.44)))
 
-        return sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, (left - 2, top - 2, right - left + 4, bottom - top + 4)
+        return (sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, fuel_bars,
+                (left - 2, top - 2, right - left + 4, bottom - top + 4))
 
     def _apply_overlay_geometry(self):
         if self.overlay is None:
@@ -2860,7 +2959,7 @@ class OverlayRenderer:
         appearance_changed = cache["ui_key"] != ui_key
         if appearance_changed:
             cache["ui_key"] = ui_key
-            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, bounds = self._overlay_scene(
+            sx, sy, bars, slots, effects, charms, flasks, exerted_bars, stack_bars, boss_widgets, fuel_bars, bounds = self._overlay_scene(
                 monitor, hidden_bars, hidden_skills
             )
             left, top, width, height = bounds
@@ -2874,10 +2973,15 @@ class OverlayRenderer:
                 (k, tuple(sorted(exerted_counter_config(self.settings, k).items())))
                 for k, _ in active_warcry_skills(self.settings)
             )
+            fuel_sig = tuple(
+                (k, tuple(sorted(fuel_counter_config(self.settings, k).items())))
+                for k, _ in active_fuel_skills(self.settings)
+            )
             layout_sig = (
                 plan,
                 sx, sy, left, top, width, height, tuple(bars.items()), tuple(slots.items()), tuple(effects.items()),
                 tuple(charms.items()), tuple(flasks.items()), tuple(exerted_bars.items()), exerted_sig,
+                tuple(fuel_bars.items()), fuel_sig,
                 tuple(stack_bars.items()), tuple(boss_widgets.items()),
                 self.settings.get("boss_tracking", {}).get("cull_glow_color"),
                 self.settings.get("boss_tracking", {}).get("cull_threshold"),
@@ -2910,7 +3014,7 @@ class OverlayRenderer:
                 for canvas in static_shapes:
                     canvas.delete("all")
                 cache["layout_sig"] = layout_sig
-                cache["bars"], cache["skills"], cache["exerted"], cache["stack_bars"], cache["effects"] = {}, {}, {}, {}, {}
+                cache["bars"], cache["skills"], cache["exerted"], cache["fuel"], cache["stack_bars"], cache["effects"] = {}, {}, {}, {}, {}, {}
                 cache["linux_shapes"] = {}
                 bar_canvas = canvases.get("bars")
                 if bar_canvas is not None:
@@ -2940,6 +3044,10 @@ class OverlayRenderer:
                     for key, (x, y, w, h) in exerted_bars.items():
                         rect = x - left, y - top, w, h
                         cache["exerted"][key] = self._create_exerted_bar(skill_canvas, key[8:], rect, self.settings, sx, sy)
+                        static_shapes[skill_canvas].append(rect)
+                    for key, (x, y, w, h) in fuel_bars.items():
+                        rect = x - left, y - top, w, h
+                        cache["fuel"][key] = self._create_fuel_bar(skill_canvas, key[5:], rect, self.settings, sx, sy)
                         static_shapes[skill_canvas].append(rect)
                 stack_meta = {key: (kind, name, cfg) for key, kind, name, cfg in active_stack_bars(self.settings)}
                 for key, (x, y, w, h) in stack_bars.items():
@@ -3022,6 +3130,10 @@ class OverlayRenderer:
         if skill_canvas is not None:
             for key, info in cache.get("exerted", {}).items():
                 self._update_exerted_bar(skill_canvas, info, exerted_by_skill.get(key[8:], 0))
+            if cache.get("fuel"):
+                fuel_by_skill = self._sample_fuel_percents() if self.overlay_test_mode else self._live_fuel_percents()
+                for key, info in cache["fuel"].items():
+                    self._update_fuel_bar(skill_canvas, info, fuel_by_skill.get(key[5:], 0))
         if cache.get("stack_bars"):
             stack_counts = self._sample_stack_bar_counts() if self.overlay_test_mode else self._live_stack_bar_counts()
             for key, (sb_canvas, info) in cache["stack_bars"].items():

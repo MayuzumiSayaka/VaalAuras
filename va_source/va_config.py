@@ -20,7 +20,7 @@ from va_debuff_rules import (
     weapon_set_hold_names,
 )
 from va_hotkeys import DEFAULT_HOTKEYS
-from va_skill_profiles import COUNTER_POSITIONS, SLOT_COUNTER_POSITIONS
+from va_skill_profiles import COUNTER_POSITIONS, FUEL_SKILLS, SLOT_COUNTER_POSITIONS
 
 
 REFERENCE_SIZE = (1920, 1080)
@@ -295,6 +295,93 @@ def exerted_bar_configs(settings) -> dict:
         if config["mode"] == "Bar":
             config.setdefault("color", EXERTED_BAR_COLORS[len(bars) % len(EXERTED_BAR_COLORS)])
             bars[key] = config
+    return bars
+
+
+FUEL_DISPLAY_MODES = ("Both", "Bar", "Icon")
+FUEL_WIDTH_RANGE = (0, 1920)
+FUEL_HEIGHT_RANGE = (4, 64)
+DEFAULT_FUEL_COLOR = "#f07b28"
+DEFAULT_FUEL_COUNTER = {
+    "mode": "Both",
+    "width": 0,
+    "height": 12,
+    "color": DEFAULT_FUEL_COLOR,
+    "show_text": True,
+}
+
+
+def is_fuel_skill(name) -> bool:
+    return skill_name_key(name) in FUEL_SKILLS
+
+
+def fuel_bar_key(name) -> str:
+    return f"fuel:{skill_name_key(name)}"
+
+
+def clean_fuel_counter(raw) -> dict:
+    """Validate and normalize a Fuel bar gauge configuration."""
+    cfg = dict(DEFAULT_FUEL_COUNTER)
+    if not isinstance(raw, dict):
+        return cfg
+    if raw.get("mode") in FUEL_DISPLAY_MODES:
+        cfg["mode"] = raw["mode"]
+    for field, (low, high) in (("width", FUEL_WIDTH_RANGE), ("height", FUEL_HEIGHT_RANGE)):
+        if field in raw:
+            try:
+                cfg[field] = max(low, min(high, int(raw[field])))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    color = raw.get("color")
+    if isinstance(color, str) and _EXERTED_HEX_RE.match(color):
+        cfg["color"] = color
+    if isinstance(raw.get("show_text"), bool):
+        cfg["show_text"] = raw["show_text"]
+    return cfg
+
+
+def clean_fuel_counters(raw) -> dict:
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for key, value in raw.items():
+        norm = skill_name_key(key)
+        if norm in FUEL_SKILLS:
+            cleaned[norm] = clean_fuel_counter(value)
+    return cleaned
+
+
+def fuel_counter_config(settings, name) -> dict:
+    key = skill_name_key(name)
+    counters = settings.get("skills", {}).get("fuel_counters", {})
+    if isinstance(counters, dict):
+        raw = counters.get(key)
+        if isinstance(raw, dict):
+            return clean_fuel_counter(raw)
+    return dict(DEFAULT_FUEL_COUNTER)
+
+
+def active_fuel_skills(settings) -> list[tuple[str, str]]:
+    """Return ordered deduplicated (skill_key, display_name) pairs for enabled Fuel slots."""
+    seen = set()
+    result = []
+    for slot in settings.get("skills", {}).get("slots", ()):
+        if not slot.get("enabled", True):
+            continue
+        name = str(slot.get("name", "")).strip()
+        key = skill_name_key(name)
+        if key in FUEL_SKILLS and key not in seen:
+            seen.add(key)
+            result.append((key, name))
+    return result
+
+
+def fuel_bar_configs(settings) -> dict:
+    bars = {}
+    for key, _ in active_fuel_skills(settings):
+        cfg = fuel_counter_config(settings, key)
+        if cfg["mode"] in ("Bar", "Both"):
+            bars[key] = cfg
     return bars
 
 
@@ -621,6 +708,7 @@ DEFAULT_SETTINGS = {
         "detect_regions": {k: list(v) for k, v in DEFAULT_SKILL_REGIONS.items()},
         "slots": [dict(s, dynamic_cd=False, show_early_glow=False) for s in DEFAULT_SKILL_SLOTS],
         "exerted_counters": {},
+        "fuel_counters": {},
     },
     "debuffs": {
         "enabled": True, "show_swipe": True, "positions": {}, "slot_sizes": {}, "bar_widths": {},

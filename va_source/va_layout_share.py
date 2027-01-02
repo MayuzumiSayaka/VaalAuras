@@ -223,6 +223,7 @@ def select_layout_settings(current, incoming, sections):
         settings["colors"]["early_glow"] = incoming["colors"]["early_glow"]
         skills = incoming["skills"]
         skills.setdefault("exerted_counters", {})
+        skills.setdefault("fuel_counters", {})
         settings["skills"] = _section_settings(
             settings["skills"], skills,
             ("separate_slots", "slot_size", "slot_sizes", "gap",

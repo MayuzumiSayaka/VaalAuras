@@ -33,6 +33,7 @@ class SkillProfile(NamedTuple):
     max_uses: int = 1
     is_ammo: bool = False
     is_glory: bool = False
+    is_fuel: bool = False
     is_warcry: bool = False
     cd_bypass: bool = False
     cd_paused_active: bool = False
@@ -59,6 +60,10 @@ AMMO_SKILLS = frozenset({
     "incendiary shot", "permafrost bolts", "plasma blast",
     "rapid shot", "requiem", "shockburst shards",
     "siege cascade", "stormblast bolts",
+})
+
+FUEL_SKILLS = frozenset({
+    "incinerate",
 })
 
 AMMO_MIRROR_ICONS = tuple(sorted(AMMO_SKILLS))
@@ -325,6 +330,7 @@ def _build_profiles() -> dict[str, SkillProfile]:
             max_uses=max_uses,
             is_ammo=is_ammo,
             is_glory=is_glory,
+            is_fuel=(key in FUEL_SKILLS),
             is_warcry=is_warcry,
             cd_bypass=cd_bypass,
             cd_paused_active=cd_paused,
@@ -347,6 +353,15 @@ def skill_profile(name: str) -> SkillProfile:
 
 def is_native_glory_skill(name: str) -> bool:
     return normalize_skill_key(name) in GLORY_SKILLS
+
+
+def is_fuel_skill(name: str) -> bool:
+    return normalize_skill_key(name) in FUEL_SKILLS
+
+
+def slot_tracks_fuel(slot: dict) -> bool:
+    """Return whether a skill slot tracks a PoE2 Fuel border/bar gauge."""
+    return is_fuel_skill(slot.get("name", "")) and not slot_tracks_glory(slot)
 
 
 def slot_tracks_glory(slot: dict) -> bool:

@@ -103,15 +103,21 @@ from va_config import (
     STAT_NAMES,
     RESOURCE_BORDER_GLOW_KEYS,
     RESOURCE_CONDITIONAL_COLOR_KEYS,
+    FUEL_HEIGHT_RANGE,
+    FUEL_WIDTH_RANGE,
     TIMER_TEXT_RANGES,
+    active_fuel_skills,
     active_stack_bars,
     active_warcry_skills,
     available_detection_systems,
     clean_combat_fade,
     clean_exerted_counters,
+    clean_fuel_counters,
     clean_resource_textures,
     exerted_bar_key,
     exerted_counter_config,
+    fuel_bar_key,
+    fuel_counter_config,
     normalize_detection_system,
     parse_stack_bar_key,
 )
@@ -395,7 +401,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._last_ui_status = None
         self._last_preview_sig = None
         self._last_overlay_ver = None
-        self._overlay_cache = {"layout_sig": None, "bars": {}, "skills": {}, "exerted": {}, "stack_bars": {}, "effects": {}}
+        self._overlay_cache = {"layout_sig": None, "bars": {}, "skills": {}, "exerted": {}, "fuel": {}, "stack_bars": {}, "effects": {}}
         self.settings["combat_fade"] = clean_combat_fade(self.settings.get("combat_fade"))
         self.settings["boss_tracking"] = normalize_boss_tracking(self.settings.get("boss_tracking"))
         self._last_combat_at = 0.0
@@ -680,6 +686,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if "exerted_counters" in value:
                             settings["skills"]["exerted_counters"] = clean_exerted_counters(
                                 value.get("exerted_counters")
+                            )
+                        if "fuel_counters" in value:
+                            settings["skills"]["fuel_counters"] = clean_fuel_counters(
+                                value.get("fuel_counters")
                             )
                         if "slot_sizes" in value:
                             valid_sids = tuple(s["id"] for s in settings["skills"]["slots"])
@@ -1815,7 +1825,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                          self._effect_add_buttons, self._skill_name_vars,
                          self._skill_cd_vars, getattr(self, "_skill_dynamic_cd_vars", None),
                          self._skill_key_labels, self._skill_key_vars,
-                         getattr(self, "_exerted_counter_widgets", None)):
+                         getattr(self, "_exerted_counter_widgets", None),
+                         getattr(self, "_fuel_counter_widgets", None)):
             if controls is not None:
                 controls.clear()
         self._settings_page = None
@@ -2312,6 +2323,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 return [("Bar height", entry, "height", *EXERTED_HEIGHT_RANGE),
                         ("Bar width (0 = automatic)", entry, "width", *EXERTED_WIDTH_RANGE),
                         ("Divisions", entry, "segments", *EXERTED_SEGMENTS_RANGE)]
+            if name.startswith("fuel:"):
+                skill_key = name[5:]
+                counters = draft_settings["skills"].setdefault("fuel_counters", {})
+                entry = counters.setdefault(skill_key, fuel_counter_config(draft_settings, skill_key))
+                return [("Bar height", entry, "height", *FUEL_HEIGHT_RANGE),
+                        ("Bar width (0 = automatic)", entry, "width", *FUEL_WIDTH_RANGE)]
             if parse_stack_bar_key(name) is not None:
                 for key, _kind, _eff_name, sb in active_stack_bars(draft_settings):
                     if key == name:
@@ -2507,6 +2524,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 result[f"skill:{slot['id']}"] = f"Skill {tag}"
             for skill_key, display_name in active_warcry_skills(draft_settings):
                 result[exerted_bar_key(skill_key)] = f"{display_name} exerted bar"
+            for skill_key, display_name in active_fuel_skills(draft_settings):
+                result[fuel_bar_key(skill_key)] = f"{display_name} fuel bar"
             for key, _kind, effect_name, _sb in active_stack_bars(draft_settings):
                 result[key] = f"{effect_name} stack bar"
             result["boss_cull"] = "Boss Cull alert"
@@ -2616,6 +2635,10 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 if "exerted_counters" in draft_settings["skills"]:
                     draft_settings["skills"]["exerted_counters"] = clean_exerted_counters(
                         draft_settings["skills"]["exerted_counters"]
+                    )
+                if "fuel_counters" in draft_settings["skills"]:
+                    draft_settings["skills"]["fuel_counters"] = clean_fuel_counters(
+                        draft_settings["skills"]["fuel_counters"]
                     )
                 self._apply_saved_layout(layout_snapshot(draft_settings))
             if game_window:

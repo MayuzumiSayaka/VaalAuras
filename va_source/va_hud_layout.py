@@ -27,6 +27,8 @@ from va_config import (
     exerted_bar_configs,
     exerted_bar_key,
     exerted_counter_config,
+    fuel_bar_configs,
+    fuel_bar_key,
     is_warcry_skill,
     overlay_theme,
     parse_stack_bar_key,
@@ -42,7 +44,7 @@ from va_layout_anchors import (
 def _layout_selection_group(key):
     if key in BAR_LABELS:
         return "bars"
-    if key.startswith(("row:", "skill:", "exerted:")):
+    if key.startswith(("row:", "skill:", "exerted:", "fuel:")):
         return "skills"
     if key in ("boss_cull", "boss_debuffs"):
         return "utility"
@@ -569,6 +571,49 @@ def _exerted_bar_slots(settings, rows, slots, sx=1.0, sy=1.0):
     return result
 
 
+def _fuel_bar_slots(settings, rows, slots, exerted_bars, sx=1.0, sy=1.0):
+    """Place one Fuel gauge bar per active Fuel skill using Bar or Both mode above the CDM."""
+    cfg = settings.get("skills", {})
+    if not cfg.get("enabled", True) or not slots:
+        return {}
+    bar_skills = fuel_bar_configs(settings)
+    if not bar_skills:
+        return {}
+    cdm_left = min(rect[0] for rect in slots.values())
+    cdm_right = max(rect[0] + rect[2] for rect in slots.values())
+    cdm_top = min(rect[1] for rect in slots.values())
+    cdm_width = max(8, cdm_right - cdm_left)
+    cdm_cx = (cdm_left + cdm_right) / 2.0
+    dock_gap = max(2, round(8 * sy))
+    bar_gap = max(2, round(6 * sy))
+    if exerted_bars:
+        cursor_y = min(rect[1] for rect in exerted_bars.values()) - bar_gap
+    else:
+        top_row = min(rows) if rows else min(
+            (slot["row"] for slot in cfg.get("slots", ()) if slot["id"] in slots),
+            default=0,
+        )
+        has_top_number = any(
+            slot["id"] in slots
+            and slot["row"] == top_row
+            and is_warcry_skill(slot.get("name", ""))
+            and exerted_counter_config(settings, slot.get("name", ""))["mode"] == "Number"
+            for slot in cfg.get("slots", ())
+        )
+        headroom = round(16 * sy) if has_top_number else 0
+        cursor_y = cdm_top - dock_gap - headroom
+
+    result = {}
+    for skill_key, fuel_cfg in bar_skills.items():
+        bar_w = max(8, round(fuel_cfg["width"] * sx)) if fuel_cfg["width"] > 0 else cdm_width
+        bar_h = max(4, round(fuel_cfg["height"] * sy))
+        bar_x = round(cdm_cx - bar_w / 2.0)
+        bar_y = cursor_y - bar_h
+        result[fuel_bar_key(skill_key)] = (bar_x, bar_y, bar_w, bar_h)
+        cursor_y = bar_y - bar_gap
+    return result
+
+
 def _boss_widget_slots(settings, sx=1.0, sy=1.0):
     """Return default positions for the optional Boss Culling Strike badge and Boss Debuffs strip."""
     cfg = settings.get("boss_tracking")
@@ -590,7 +635,7 @@ def _boss_widget_slots(settings, sx=1.0, sy=1.0):
 def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=None, *, hidden_bars=(),
                      hidden_skills=(), include_custom=True):
     icon_drag = (moving in ICON_SLOT_GROUPS or moving in ("boss_cull", "boss_debuffs")
-                 or (isinstance(moving, str) and moving.startswith(("exerted:", "stack:"))))
+                 or (isinstance(moving, str) and moving.startswith(("exerted:", "fuel:", "stack:"))))
     bars, rows, slots = _hud_layout(settings, sx, sy, None if icon_drag else moving,
                                     None if icon_drag else draft, hidden_bars, hidden_skills)
     groups = [(group, "left" if kind == "buffs" else "right")
@@ -602,6 +647,8 @@ def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=
     icons.update(_flask_slots(settings, bars, sx, sy, moving, draft))
     exerted_bars = _exerted_bar_slots(settings, rows, slots, sx, sy)
     icons.update(exerted_bars)
+    fuel_bars = _fuel_bar_slots(settings, rows, slots, exerted_bars, sx, sy)
+    icons.update(fuel_bars)
     stack_bars = _stack_bar_slots(settings, bars, sx, sy)
     icons.update(stack_bars)
     icons.update(_boss_widget_slots(settings, sx, sy))
@@ -618,7 +665,7 @@ def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=
         row = positions.get(name, {}).get("row")
         if row in row_keys:
             inherited[name] = row_keys[row]
-    if exerted_bars:
+    if exerted_bars or fuel_bars:
         exerted_parent = None
         if row_keys:
             exerted_parent = row_keys[min(row_keys)]
@@ -626,7 +673,7 @@ def _editable_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, anchors=
             top_sid = min(skill_keys, key=lambda sid: (slots[sid][1], slots[sid][0]))
             exerted_parent = skill_keys[top_sid]
         if exerted_parent:
-            for key in exerted_bars:
+            for key in (*exerted_bars, *fuel_bars):
                 if key != moving:
                     inherited[key] = exerted_parent
     if anchors is None:
@@ -729,7 +776,7 @@ def _move_layout_origin(settings, field, value, *, anchors=None):
 def _center_gap_directions(elements):
     directions = {}
     for name, (x, _, w, _) in elements.items():
-        if name.startswith(("row:", "skill:", "exerted:")):
+        if name.startswith(("row:", "skill:", "exerted:", "fuel:")):
             continue
         if name.startswith("stack:buffs:"):
             directions[name] = -1
