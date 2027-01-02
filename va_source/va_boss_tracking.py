@@ -453,51 +453,113 @@ class BossFrameDetector:
         gy = np.abs(cv2.Sobel(gray, cv2.CV_16S, 0, 1, ksize=3))
         edge_map = gx + gy
 
-        # Cover both near-bar rows (smaller/synthetic bars) and the PoE2 boss debuff row (~60..68px below by0).
-        poe2_row_base = max(0, by0 + int(round(62.0 * scale)) - strip_y0)
-        y_candidates = tuple(dict.fromkeys(
-            max(0, y_val) for y_val in (
-                int(round(6.0 * scale)),
-                poe2_row_base - int(round(4.0 * scale)),
-                poe2_row_base,
-                poe2_row_base + int(round(4.0 * scale)),
-            )
-        ))
+        # Cover both near-bar synthetic rows (by1 + 8) and PoE2's fixed boss debuff row (~82px into
+        # boss_frame_capture_box at 1080p, immune to by0/by1 jitter from boss name text or filigree).
+        poe2_fixed_y = max(0, int(round(82.0 * scale)) - strip_y0)
 
         watched_set = set(watched) if watched is not None else None
         if watched_set is not None and not watched_set:
             return ()
-        raw_hits = []
+        n_icons = len(self._icons)
+        watched_cols = (
+            np.array([i for i, (name, _) in enumerate(self._icons) if name in watched_set], dtype=np.intp)
+            if watched_set is not None else None
+        )
+        if watched_cols is not None and watched_cols.size == 0:
+            return ()
+
+        # Stage 1: single mid-size coarse scan (~4px stride) with color check + X-NMS to find candidate slots.
+        coarse_size = icon_sizes[len(icon_sizes) // 2]
+        coarse_y_candidates = tuple(dict.fromkeys(
+            max(0, y_val) for y_val in (
+                int(round(6.0 * scale)),
+                poe2_fixed_y - int(round(4.0 * scale)),
+                poe2_fixed_y,
+            )
+        ))
+        coarse_samples = []
+        coarse_boxes = []
+        max_cy = sh - coarse_size
+        c_stride = max(3, coarse_size // 8)
+        c_ys = tuple(dict.fromkeys(min(max_cy, y) for y in coarse_y_candidates if y <= max_cy))
+        for y in c_ys:
+            row_edges = edge_map[y:y + coarse_size].mean(axis=0)
+            active_cols = row_edges >= 18.0
+            if not active_cols.any():
+                continue
+            x = 0
+            while x + coarse_size <= sw:
+                if active_cols[x:x + coarse_size].mean() >= 0.35:
+                    coarse_samples.append(_art_signature(strip_rgb, (x, y, x + coarse_size, y + coarse_size)))
+                    coarse_boxes.append((x, y, coarse_size))
+                x += c_stride
+
+        if not coarse_samples:
+            return ()
+
+        c_features, c_colors = _normalize_artwork(coarse_samples)
+        c_scores = c_features @ (
+            self._features_t[:, watched_cols] if watched_cols is not None else self._features_t[:, :n_icons]
+        )
+        c_best_local = np.argmax(c_scores, axis=1)
+        c_best = c_scores[np.arange(len(coarse_samples)), c_best_local]
+        raw_seeds = []
+        for idx in np.flatnonzero(c_best >= 0.56):
+            i = int(idx)
+            icon_idx = int(watched_cols[c_best_local[i]]) if watched_cols is not None else int(c_best_local[i])
+            if float(np.linalg.norm(c_colors[i] - self._colors[icon_idx])) > 0.36:
+                continue
+            sx, sy, ssz = coarse_boxes[i]
+            raw_seeds.append((float(c_best[i]), sx + ssz * 0.5, sy + ssz * 0.5))
+        if not raw_seeds:
+            return ()
+
+        # Collapse adjacent coarse hits into one refinement seed per icon slot.
+        raw_seeds.sort(key=lambda item: item[0], reverse=True)
+        seeds = []
+        nms_x = max(10.0, coarse_size * 0.45)
+        for score, cx_seed, cy_seed in raw_seeds:
+            if any(abs(cx_seed - ocx) < nms_x and abs(cy_seed - ocy) < 12.0 for _, ocx, ocy in seeds):
+                continue
+            seeds.append((score, cx_seed, cy_seed))
+
+        # Stage 2: refine only surviving slot seeds across all icon sizes at 2px step.
         samples = []
         meta = []
-        for size in icon_sizes:
-            max_y = sh - size
-            stride = max(2, size // 10)
-            ys = tuple(dict.fromkeys(min(max_y, y) for y in y_candidates if y <= max_y))
-            for y in ys:
-                row_edges = edge_map[y:y + size].mean(axis=0)
-                active_cols = row_edges >= 18.0
-                if not active_cols.any():
+        seen_boxes = set()
+        refine_r = max(4, int(round(4.0 * scale)))
+        for _, cx_seed, cy_seed in seeds:
+            for size in icon_sizes:
+                max_x = sw - size
+                max_y = sh - size
+                if max_x < 0 or max_y < 0:
                     continue
-                x = 0
-                while x + size <= sw:
-                    if active_cols[x:x + size].mean() >= 0.35:
-                        sig = _art_signature(strip_rgb, (x, y, x + size, y + size))
-                        samples.append(sig)
+                x_center = int(round(cx_seed - size * 0.5))
+                y_center = int(round(cy_seed - size * 0.5))
+                x0 = max(0, x_center - refine_r)
+                x1 = min(max_x, x_center + refine_r)
+                y0 = max(0, y_center - 2)
+                y1 = min(max_y, y_center + 2)
+                for y in range(y0, y1 + 1, 2):
+                    for x in range(x0, x1 + 1, 2):
+                        key = (x, y, size)
+                        if key in seen_boxes:
+                            continue
+                        seen_boxes.add(key)
+                        samples.append(_art_signature(strip_rgb, (x, y, x + size, y + size)))
                         meta.append((x + size * 0.5, size))
-                    x += stride
 
         if not samples:
             return ()
 
         features, colors = _normalize_artwork(samples)
         scores = features @ self._features_t
-        n_icons = len(self._icons)
         if scores.shape[1] > n_icons:
             scores = scores[:, :n_icons]
         best_idx = np.argmax(scores, axis=1)
         best_scores = scores[np.arange(len(samples)), best_idx]
 
+        raw_hits = []
         for i, score in enumerate(best_scores):
             if score < 0.78:
                 continue

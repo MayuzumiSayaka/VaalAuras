@@ -370,6 +370,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._boss_tracker = BossTracker()
         self._boss_cull_view = None
         self._boss_debuff_views = ()
+        self._boss_log_present = False
         self._skill_calibration = (None, {})
         self._skill_slot_rects = {}
         self._drag_source = None
@@ -3384,10 +3385,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_stages = {}
         self._charm_views = ()
         self._flask_views = ()
-        if getattr(self, "_boss_tracker", None) is not None:
-            self._boss_tracker.clear()
-        self._boss_cull_view = None
-        self._boss_debuff_views = ()
+        self._clear_boss_state()
         for tracker in self._effect_trackers.values():
             tracker.clear()
         self._reset_resource_readings()
@@ -3470,10 +3468,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_stages = {}
         self._charm_views = ()
         self._flask_views = ()
-        if getattr(self, "_boss_tracker", None) is not None:
-            self._boss_tracker.clear()
-        self._boss_cull_view = None
-        self._boss_debuff_views = ()
+        self._clear_boss_state()
         for tracker in self._effect_trackers.values():
             tracker.clear()
         self.overlay_test_mode = False
@@ -3511,12 +3506,35 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             tracker.clear()
         self._boss_cull_view = None
         self._boss_debuff_views = ()
+        self._boss_log_present = False
 
     def _handle_boss_frame(self, captured_at, obs):
         cfg = self.settings.get("boss_tracking", {})
         event = self._boss_tracker.update(obs, cfg, captured_at)
         self._boss_cull_view = event.hp_pct if event.in_cull_range else None
         self._boss_debuff_views = event.active_debuffs
+        prev_present = bool(getattr(self, "_boss_log_present", False))
+        self._boss_log_present = bool(event.boss_present)
+        perf_mon = getattr(self, "perf_monitor", None)
+        if perf_mon is not None:
+            hp_val = round(event.hp_pct, 1) if event.hp_pct is not None else None
+            if event.boss_present and not prev_present:
+                perf_mon.record_event("boss_tracking", "Boss detected", hp_pct=hp_val)
+            elif not event.boss_present and prev_present:
+                perf_mon.record_event("boss_tracking", "Boss lost")
+            if event.cull_triggered:
+                perf_mon.record_event(
+                    "boss_tracking", "Boss entered cull range",
+                    hp_pct=hp_val, threshold=cfg.get("cull_threshold", 10),
+                )
+            if event.gained_debuffs or event.dropped_debuffs:
+                perf_mon.record_event(
+                    "boss_tracking", "Boss debuffs updated",
+                    hp_pct=hp_val,
+                    gained=list(event.gained_debuffs),
+                    dropped=list(event.dropped_debuffs),
+                    active=[name for name, _ in event.active_debuffs],
+                )
         can_play_sound = (
             self.status in ("running", "warning")
             and not self._calibration_only

@@ -2127,8 +2127,8 @@ def _calibrate_side_strips(ocr, rgb_np, side, rel_zone, union_size, anchor_memor
         glyph_boxes[name] = (zx0 + bx0, zy0 + by0, zx0 + bx1, zy0 + by1)
         bh = max(8.0, by1 - by0)
         pad_x_left = max(12, int(round(bh * 1.35)))
-        pad_x_right = max(6, int(round(bh * 0.55)))
-        pad_y = max(2, int(round(bh * 0.25)))
+        pad_x_right = max(12, int(round(bh * 0.90)))
+        pad_y = max(3, int(round(bh * 0.30)))
         # Leave room for wider readings when a zero-capacity resource becomes available.
         sx0 = zx0 if block["pair"] == (0, 0) else max(zx0, min(zx1 - 4, zx0 + int(round(bx0)) - pad_x_left))
         sy0 = max(zy0, min(zy1 - 4, zy0 + int(round(by0)) - pad_y))

@@ -1376,8 +1376,8 @@ class _GpuCrnnReader:
             glyph_boxes[name] = (zx0 + bx0, zy0 + by0, zx0 + bx1, zy0 + by1)
             bh = max(8.0, by1 - by0)
             pad_x_left = max(12, int(round(bh * 1.35)))
-            pad_x_right = max(6, int(round(bh * 0.55)))
-            pad_y = max(2, int(round(bh * 0.25)))
+            pad_x_right = max(12, int(round(bh * 0.90)))
+            pad_y = max(3, int(round(bh * 0.30)))
             sx0 = zx0 if pair == (0, 0) else max(zx0, min(zx1 - 4, zx0 + int(round(bx0)) - pad_x_left))
             if blk.get("lx1_guard") is not None:
                 sx0 = max(sx0, zx0 + int(round(blk["lx1_guard"])) + 3)
