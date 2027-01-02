@@ -4,7 +4,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from va_layout_share import IMPORT_SECTIONS
-from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options, text_field_options
+from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
+from va_ui_kit import RoundedEntry
 
 
 class LayoutMenu:
@@ -130,7 +131,7 @@ class LayoutMenu:
         theme = self.theme
         self._start(x, y)
         tk.Label(self.frame, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5).pack(anchor="w")
-        field = tk.Entry(self.frame, width=22, **text_field_options(theme, bg=theme.panel_3))
+        field = RoundedEntry(self.frame, theme, width=22, bg=theme.panel_3, outer_bg=theme.panel, padx=6, pady=3)
         field.insert(0, str(value))
         field.selection_range(0, "end")
         field.pack(fill="x", padx=7)
@@ -160,10 +161,10 @@ class LayoutMenu:
         tk.Frame(self.frame, bg=theme.panel_glow, height=2).pack(fill="x", pady=(0, 3))
         tk.Label(self.frame, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        field = tk.Entry(self.frame, width=26, **text_field_options(theme, bg=theme.panel_3))
+        field = RoundedEntry(self.frame, theme, width=26, bg=theme.panel_3, outer_bg=theme.panel, padx=6, pady=3)
         field.insert(0, str(value or ""))
         field.selection_range(0, "end")
-        field.pack(fill="x", padx=7, ipady=3)
+        field.pack(fill="x", padx=7)
 
         def submit(_event=None):
             cleaned = " ".join(field.get().split())[:max_length]

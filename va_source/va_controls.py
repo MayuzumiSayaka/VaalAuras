@@ -159,10 +159,14 @@ from va_theme import (
 from va_ui_kit import (
     NavRailRow,
     RoundedButton,
+    RoundedColorSwatch,
+    RoundedCombobox,
     RoundedDropdown,
+    RoundedEntry,
     RoundedFrame,
     RoundedPillLabel,
     RoundedSlider,
+    RoundedSpinbox,
     SegmentedControl,
     ThemeSwatchStrip,
     TogglePill,
@@ -1893,8 +1897,12 @@ class SettingsControls:
         theme = self._app_theme()
         row = self._field(parent, title)
         if editable:
-            combo = ttk.Combobox(row, state="normal", values=choices, textvariable=variable,
-                                 width=width, style="Vaal.TCombobox")
+            combo = RoundedCombobox(
+                row, variable, choices, theme,
+                command=callback, width=width,
+                bg=theme.panel, outer_bg=row.cget("bg"),
+                font_size=8, height=26,
+            )
             combo.pack(side="right")
             combo.bind("<<ComboboxSelected>>", lambda _event: callback())
             return combo
@@ -2812,10 +2820,10 @@ class SettingsControls:
             ("Max saved recaps", self._dr_max_var, 5, 100, 5, ""),
         ):
             row = self._field(dr_card, label)
-            spin = tk.Spinbox(
-                row, from_=low, to=high, increment=inc, textvariable=var, width=6,
+            spin = RoundedSpinbox(
+                row, theme, from_=low, to=high, increment=inc, textvariable=var, width=6,
                 command=self._on_death_recap_settings_changed,
-                **self._text_field_options(spin=True, bg=theme.panel),
+                bg=theme.panel, outer_bg=row.cget("bg"),
             )
             spin.bind("<FocusOut>", lambda _e: self._on_death_recap_settings_changed())
             spin.bind("<Return>", lambda _e: self._on_death_recap_settings_changed())
@@ -3077,10 +3085,9 @@ class SettingsControls:
                 self._refresh_preview()
 
         cur_cull_col = cfg.get("cull_glow_color", "#ff3b3b")
-        cull_color_btn = tk.Button(
-            cull_color_row, bg=cur_cull_col, activebackground=cur_cull_col, width=4, height=1,
-            relief="flat", bd=0, cursor="hand2", command=pick_cull_color,
-            highlightthickness=1, highlightbackground=theme.line,
+        cull_color_btn = RoundedColorSwatch(
+            cull_color_row, cur_cull_col, theme, command=pick_cull_color,
+            width=36, height=22, outer_bg=cull_color_row.cget("bg"),
         )
         cull_color_btn.pack(side="right")
 
@@ -3168,9 +3175,10 @@ class SettingsControls:
 
         filter_row = tk.Frame(uptime_card, bg=u_bg)
         filter_row.pack(fill="x", pady=(2, 2))
-        tk.Entry(
-            filter_row, textvariable=search_var, width=9, **self._text_field_options(bg=theme.panel),
-        ).pack(side="left", padx=(0, 4), ipady=3)
+        RoundedEntry(
+            filter_row, theme, textvariable=search_var, width=9,
+            bg=theme.panel, outer_bg=u_bg, pady=3,
+        ).pack(side="left", padx=(0, 4))
         self._button(filter_row, "Add", add_watched, compact=True).pack(side="right")
         add_combo = RoundedDropdown(
             filter_row, add_var, all_debuffs, theme,
@@ -3425,8 +3433,9 @@ class SettingsControls:
             show_saved_alerts()
 
         self._choice(panel, "Event", event, tuple(SOUND_EVENTS), choose_event, width=18)
-        search_entry = tk.Entry(self._field(panel, "Search"), textvariable=search, **self._text_field_options(bg=theme.panel))
-        search_entry.pack(side="right", fill="x", expand=True, ipady=3)
+        search_row = self._field(panel, "Search")
+        search_entry = RoundedEntry(search_row, theme, textvariable=search, bg=theme.panel, outer_bg=search_row.cget("bg"), pady=3)
+        search_entry.pack(side="right", fill="x", expand=True)
         target_picker = self._choice(panel, "Target", target, (), show_sound, width=18)
         sound_picker = self._choice(panel, "Sound", sound, (), choose_sound, width=18)
         vol_block = tk.Frame(panel, bg=card_bg)
@@ -3447,9 +3456,9 @@ class SettingsControls:
         volume_slider.pack(fill="x", pady=(3, 1))
         cd_row = self._field(panel, "Cooldown (s)")
         self._label(cd_row, "s", theme.muted, 8, bg=card_bg).pack(side="right", padx=(4, 0))
-        cooldown_spin = tk.Spinbox(
-            cd_row, from_=0.0, to=60.0, increment=0.5, textvariable=cooldown_var, width=6,
-            command=change_cooldown, **self._text_field_options(spin=True, bg=theme.panel),
+        cooldown_spin = RoundedSpinbox(
+            cd_row, theme, from_=0.0, to=60.0, increment=0.5, textvariable=cooldown_var, width=6,
+            command=change_cooldown, bg=theme.panel, outer_bg=cd_row.cget("bg"),
         )
         cooldown_spin.bind("<FocusOut>", change_cooldown)
         cooldown_spin.bind("<Return>", change_cooldown)
@@ -3715,10 +3724,9 @@ class SettingsControls:
                     self._refresh_preview()
 
             cur_pcol = self.settings[group].get("bar_color") or DEFAULT_PROGRESS_BAR_COLORS[kind]
-            progress_color_btn = tk.Button(
-                bar_color_row, bg=cur_pcol, activebackground=cur_pcol, width=4, height=1,
-                relief="flat", bd=0, cursor="hand2", command=pick_progress_color,
-                highlightthickness=1, highlightbackground=theme.line,
+            progress_color_btn = RoundedColorSwatch(
+                bar_color_row, cur_pcol, theme, command=pick_progress_color,
+                width=36, height=22, outer_bg=bar_color_row.cget("bg"),
             )
             progress_color_btn.pack(side="right")
         for label, key, suffix in (("Maximum displayed", "slot_count", ""), ("Icons per row", "icons_per_row", ""),
@@ -3811,8 +3819,8 @@ class SettingsControls:
             self._choice(rules_card, "Damage type", ui.damage, ("Any type", *DAMAGE_TYPES, "Unspecified"),
                          lambda: self._filter_effect_catalog(group), width=15)
         row = self._field(rules_card, "Search")
-        tk.Entry(row, textvariable=ui.search, **self._text_field_options(bg=theme.panel)).pack(
-            side="right", fill="x", expand=True, ipady=3)
+        RoundedEntry(row, theme, textvariable=ui.search, bg=theme.panel, outer_bg=row.cget("bg"), pady=3).pack(
+            side="right", fill="x", expand=True)
         ui.picker = self._choice(rules_card, singular.title(), ui.choice, (),
                                  lambda: self._select_catalog_effect(group), width=18)
         ui.display_picker = self._choice(rules_card, "Overlay position", ui.display,
@@ -3861,9 +3869,9 @@ class SettingsControls:
             ui.expire_var.set(f"{sec:g}" if sec else "0")
             self._save_effect_rule(group, expire_seconds=sec)
 
-        ui.expire_spin = tk.Spinbox(
-            exp_row, from_=0.0, to=EXPIRE_SECONDS_RANGE[1], increment=0.5, textvariable=ui.expire_var, width=5,
-            command=commit_expire, **self._text_field_options(spin=True, bg=theme.panel),
+        ui.expire_spin = RoundedSpinbox(
+            exp_row, theme, from_=0.0, to=EXPIRE_SECONDS_RANGE[1], increment=0.5, textvariable=ui.expire_var, width=5,
+            command=commit_expire, bg=theme.panel, outer_bg=exp_row.cget("bg"),
         )
         ui.expire_spin.bind("<FocusOut>", commit_expire)
         ui.expire_spin.bind("<Return>", commit_expire)
@@ -3890,10 +3898,11 @@ class SettingsControls:
             command=commit_threshold, bg=theme.panel, outer_bg=r_bg, font_size=8, min_width=56, height=26,
         )
         ui.thr_unit_picker.pack(side="right", padx=(3, 0))
-        ui.thr_val_entry = tk.Entry(
-            thr_row, textvariable=ui.thr_val, width=5, justify="center", **self._text_field_options(bg=theme.panel),
+        ui.thr_val_entry = RoundedEntry(
+            thr_row, theme, textvariable=ui.thr_val, width=5, justify="center",
+            bg=theme.panel, outer_bg=r_bg, padx=5, pady=3,
         )
-        ui.thr_val_entry.pack(side="right", padx=(3, 0), ipady=3)
+        ui.thr_val_entry.pack(side="right", padx=(3, 0))
         ui.thr_val_entry.bind("<FocusOut>", commit_threshold)
         ui.thr_val_entry.bind("<Return>", commit_threshold)
         ui.thr_op_picker = RoundedDropdown(
@@ -3946,23 +3955,23 @@ class SettingsControls:
         sb_row.pack(fill="x", pady=(0, 4))
         self._label(sb_row, "Seg", theme.muted, 8, bg=r_bg).pack(side="left")
         field_font = ("Segoe UI", 8)
-        ui.sb_seg_entry = tk.Entry(
-            sb_row, textvariable=ui.sb_segments, width=3, justify="center",
-            **self._text_field_options(font=field_font, bg=theme.panel),
+        ui.sb_seg_entry = RoundedEntry(
+            sb_row, theme, textvariable=ui.sb_segments, width=3, justify="center",
+            font=field_font, bg=theme.panel, outer_bg=r_bg, padx=4, pady=2,
         )
-        ui.sb_seg_entry.pack(side="left", padx=(2, 6), ipady=2)
+        ui.sb_seg_entry.pack(side="left", padx=(2, 6))
         self._label(sb_row, "W", theme.muted, 8, bg=r_bg).pack(side="left")
-        ui.sb_w_entry = tk.Entry(
-            sb_row, textvariable=ui.sb_width, width=4, justify="center",
-            **self._text_field_options(font=field_font, bg=theme.panel),
+        ui.sb_w_entry = RoundedEntry(
+            sb_row, theme, textvariable=ui.sb_width, width=4, justify="center",
+            font=field_font, bg=theme.panel, outer_bg=r_bg, padx=4, pady=2,
         )
-        ui.sb_w_entry.pack(side="left", padx=(2, 6), ipady=2)
+        ui.sb_w_entry.pack(side="left", padx=(2, 6))
         self._label(sb_row, "H", theme.muted, 8, bg=r_bg).pack(side="left")
-        ui.sb_h_entry = tk.Entry(
-            sb_row, textvariable=ui.sb_height, width=3, justify="center",
-            **self._text_field_options(font=field_font, bg=theme.panel),
+        ui.sb_h_entry = RoundedEntry(
+            sb_row, theme, textvariable=ui.sb_height, width=3, justify="center",
+            font=field_font, bg=theme.panel, outer_bg=r_bg, padx=4, pady=2,
         )
-        ui.sb_h_entry.pack(side="left", padx=(2, 6), ipady=2)
+        ui.sb_h_entry.pack(side="left", padx=(2, 6))
         for ent in (ui.sb_seg_entry, ui.sb_w_entry, ui.sb_h_entry):
             ent.bind("<FocusOut>", commit_stack_bar)
             ent.bind("<Return>", commit_stack_bar)
@@ -4271,51 +4280,55 @@ class SettingsControls:
             )
             card.pack(fill="x", pady=(0, 5))
             card.columnconfigure(1, weight=1)
-            key_entry = tk.Entry(
-                card, textvariable=self._skill_key_vars[sid], width=4, justify="center",
-                **self._text_field_options(
-                    fg=theme.accent_hi, insertbackground=theme.accent_hi, font=("Segoe UI", 8, "bold"),
-                ),
+            key_entry = RoundedEntry(
+                card, theme, textvariable=self._skill_key_vars[sid], width=4, justify="center",
+                fg=theme.accent_hi, insertbackground=theme.accent_hi,
+                bg=theme.panel_2, outer_bg=theme.panel,
+                font=("Segoe UI", 8, "bold"), radius=6, padx=4, pady=3,
             )
             key_entry.grid(row=0, column=0, sticky="ns")
             self._skill_key_labels[sid] = key_entry
 
             name_var = self._skill_name_vars[sid]
-            picker = ttk.Combobox(card, textvariable=name_var, width=12, style="Vaal.TCombobox")
+            picker = RoundedCombobox(
+                card, name_var, self.skill_catalog.suggestions(name_var.get()), theme,
+                width=12, bg=theme.panel_2, outer_bg=theme.panel, font_size=8, height=26,
+            )
             picker.configure(postcommand=lambda combo=picker, var=name_var: combo.configure(
                 values=self.skill_catalog.suggestions(var.get())
             ))
-            picker.grid(row=0, column=1, sticky="ew", padx=4)
+            picker.grid(row=0, column=1, sticky="ew", padx=5)
 
             options = tk.Frame(card, bg=theme.panel)
-            options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+            options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
             options.columnconfigure(1, weight=1)
             cooldown = tk.Frame(options, bg=theme.panel)
             cooldown.grid(row=0, column=0, sticky="w")
-            self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 2))
-            tk.Entry(
-                cooldown, textvariable=self._skill_cd_vars[sid], width=4, justify="center",
-                **self._text_field_options(font=("Segoe UI", 8)),
+            self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 3))
+            RoundedEntry(
+                cooldown, theme, textvariable=self._skill_cd_vars[sid], width=4, justify="center",
+                bg=theme.panel_2, outer_bg=theme.panel, font=("Segoe UI", 8), radius=6, padx=4, pady=2,
             ).pack(side="left")
             dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
             self._skill_dynamic_cd_vars[sid] = dynamic
             dyn_wrap = tk.Frame(options, bg=theme.panel)
-            dyn_wrap.grid(row=0, column=1, padx=2)
+            dyn_wrap.grid(row=0, column=1, padx=4)
             TogglePill(
                 dyn_wrap, dynamic, theme,
                 command=lambda skill=slot, var=dynamic: self._set_skill_dynamic_cd(skill, var.get()),
                 bg=theme.panel, width=26, height=15,
-            ).pack(side="left", padx=(0, 3))
+            ).pack(side="left", padx=(0, 4))
             tk.Label(dyn_wrap, text="Dynamic CD", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
             glow = tk.Frame(options, bg=theme.panel)
             glow.grid(row=0, column=2, sticky="e")
-            self._label(glow, "Glow", theme.muted, 8).pack(side="left", padx=(0, 2))
-            glow_picker = ttk.Combobox(glow, width=5, values=GLOW_STYLES,
-                                        state="readonly", style="Vaal.TCombobox")
-            glow_picker.set(self._skill_glow_style(slot))
+            self._label(glow, "Glow", theme.muted, 8).pack(side="left", padx=(0, 3))
+            glow_var = tk.StringVar(card, value=self._skill_glow_style(slot))
+            glow_picker = RoundedDropdown(
+                glow, glow_var, GLOW_STYLES, theme,
+                command=lambda skill=slot, var=glow_var: self._set_skill_glow_style(skill, var.get()),
+                bg=theme.panel_2, outer_bg=theme.panel, font_size=8, min_width=64, height=24,
+            )
             glow_picker.pack(side="left")
-            glow_picker.bind("<<ComboboxSelected>>", lambda _, skill=slot, combo=glow_picker:
-                             self._set_skill_glow_style(skill, combo.get()))
             visible = tk.BooleanVar(card, value=slot.get("enabled", True))
             vis_wrap = tk.Frame(card, bg=theme.panel)
             vis_wrap.grid(row=0, column=2, sticky="e")
@@ -4378,9 +4391,11 @@ class SettingsControls:
                     update_counter(sk, mode=chosen)
                     self._render_exerted_counter_controls()
 
-            mode_combo = ttk.Combobox(
-                card_field("Display"), state="readonly", values=EXERTED_DISPLAY_MODES,
-                textvariable=mode_var, width=11, style="Vaal.TCombobox",
+            mode_row = card_field("Display")
+            mode_combo = RoundedDropdown(
+                mode_row, mode_var, EXERTED_DISPLAY_MODES, theme,
+                command=on_mode_change, bg=theme.panel, outer_bg=mode_row.cget("bg"),
+                font_size=8, min_width=102, height=26,
             )
             mode_combo.pack(side="right")
             mode_combo.bind("<<ComboboxSelected>>", on_mode_change)
@@ -4440,11 +4455,10 @@ class SettingsControls:
                         update_counter(sk, color=picked)
                         self._render_exerted_counter_controls()
 
-                color_btn = tk.Button(
-                    color_row, text=color.upper(), command=pick_exerted_color,
-                    bg=color, activebackground=color, fg=ink, activeforeground=ink,
-                    relief="flat", bd=0, padx=8, pady=2, font=("Segoe UI", 8, "bold"),
-                    cursor="hand2", highlightthickness=1, highlightbackground=theme.line,
+                color_btn = RoundedColorSwatch(
+                    color_row, color, theme, command=pick_exerted_color,
+                    text=color.upper(), fg=ink, width=68, height=22,
+                    outer_bg=color_row.cget("bg"),
                 )
                 color_btn.pack(side="right")
                 widgets.update({
@@ -4690,8 +4704,10 @@ class SettingsControls:
             theme.text, 9, wraplength=330, justify="left",
         ).pack(anchor="w")
 
-        list_box = tk.Frame(body, bg=theme.panel_2, padx=10, pady=8,
-                            highlightthickness=1, highlightbackground=theme.line)
+        list_box = RoundedFrame(
+            body, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
+            radius=7, padx=10, pady=8,
+        )
         list_box.pack(fill="x", pady=(10, 12))
         for _sid, tag, old_name, new_name, old_cd, *rest in changed:
             old_dynamic = bool(rest[0]) if rest else False
@@ -5528,9 +5544,12 @@ class SettingsControls:
         return text_field_options(self._app_theme(), spin=spin, **overrides)
 
     def _spinbox(self, parent, variable, low, high, step, **options):
-        spinbox = tk.Spinbox(
-            parent, from_=low, to=high, increment=step, textvariable=variable, width=8,
-            **self._text_field_options(spin=True), **options,
+        theme = self._app_theme()
+        row_bg = parent.cget("bg")
+        fill = options.pop("bg", None) or (theme.panel if row_bg == theme.panel_2 else theme.panel_2)
+        spinbox = RoundedSpinbox(
+            parent, theme, from_=low, to=high, increment=step, textvariable=variable,
+            width=options.pop("width", 8), bg=fill, outer_bg=row_bg, **options,
         )
         spinbox.pack(side="right")
         return spinbox
@@ -5542,10 +5561,11 @@ class SettingsControls:
         row.grid(row=index // 2, column=index % 2, sticky="ew", padx=(0, 10), pady=4)
         parent.columnconfigure(index % 2, weight=1)
         self._label(row, label, theme.text, 8, bg=row_bg).pack(side="left")
-        swatch = tk.Button(row, bg=self.settings["colors"][key], width=3, height=1,
-                           relief="flat", bd=0, cursor="hand2",
-                           command=lambda: self._pick_color(key, label),
-                           highlightthickness=1, highlightbackground=theme.line)
+        swatch = RoundedColorSwatch(
+            row, self.settings["colors"][key], theme,
+            command=lambda: self._pick_color(key, label),
+            width=30, height=20, outer_bg=row_bg,
+        )
         swatch.pack(side="right")
         if toggle is not None:
             self._check(row, "", toggle, inline=True)

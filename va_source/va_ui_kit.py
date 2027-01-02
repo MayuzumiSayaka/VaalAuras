@@ -619,6 +619,8 @@ def _draw_vector_glyph(draw: ImageDraw.ImageDraw, name: str, s: int, ink: tuple[
         draw.line([(ox + r * 0.72, oy + r * 0.72), (s * 0.84, s * 0.84)], fill=ink, width=w)
     elif name == "chevron_down":
         draw.line([(s * 0.24, s * 0.38), (cx, s * 0.64), (s * 0.76, s * 0.38)], fill=ink, width=w, joint="curve")
+    elif name == "chevron_up":
+        draw.line([(s * 0.24, s * 0.62), (cx, s * 0.36), (s * 0.76, s * 0.62)], fill=ink, width=w, joint="curve")
 
 
 @lru_cache(maxsize=256)
@@ -2637,12 +2639,28 @@ class RoundedDropdown(tk.Canvas):
         )
         shell.pack(fill="both", expand=True)
         cur = self.get()
+        scroll_canvas = None
+        if len(self._values) > 10:
+            scroll_canvas = tk.Canvas(shell, bg=t.panel_2, bd=0, highlightthickness=0, width=pop_w - 8, height=280)
+            scroll_canvas.pack(fill="both", expand=True)
+            item_host = tk.Frame(scroll_canvas, bg=t.panel_2)
+            win_id = scroll_canvas.create_window((0, 0), window=item_host, anchor="nw")
+            item_host.bind("<Configure>", lambda _e: scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all")))
+            scroll_canvas.bind("<Configure>", lambda e: scroll_canvas.itemconfigure(win_id, width=e.width))
+        else:
+            item_host = shell
+
+        def _scroll_pop(ev):
+            if scroll_canvas is not None and scroll_canvas.winfo_exists():
+                delta = -1 if getattr(ev, "delta", 0) > 0 else 1
+                scroll_canvas.yview_scroll(delta * 2, "units")
+
         for val in self._values:
             is_cur = (val == cur)
             r_bg = mix_hex(t.panel_2, t.primary, 0.28) if is_cur else t.panel_2
             r_fg = t.accent_hi if (is_cur and t.name != "Modern") else t.text
             lbl = tk.Label(
-                shell, text=val, bg=r_bg, fg=r_fg,
+                item_host, text=val, bg=r_bg, fg=r_fg,
                 font=("Segoe UI", self._font_size + 1, "bold" if is_cur else "normal"),
                 anchor="w", padx=9, pady=4, cursor="hand2",
             )
@@ -2650,9 +2668,15 @@ class RoundedDropdown(tk.Canvas):
             lbl.bind("<Enter>", lambda _e, w=lbl, c=is_cur: w.configure(bg=t.primary if c else t.panel_3))
             lbl.bind("<Leave>", lambda _e, w=lbl, b=r_bg: w.configure(bg=b))
             lbl.bind("<ButtonRelease-1>", lambda _e, v=val: self._choose(v))
+            if scroll_canvas is not None:
+                lbl.bind("<MouseWheel>", _scroll_pop)
+
+        if scroll_canvas is not None:
+            scroll_canvas.bind("<MouseWheel>", _scroll_pop)
+            top.bind("<MouseWheel>", _scroll_pop)
 
         top.update_idletasks()
-        pop_h = min(320, top.winfo_reqheight())
+        pop_h = min(300, top.winfo_reqheight())
         rx = self.winfo_rootx()
         ry = self.winfo_rooty() + self.winfo_height() + 2
         scr_h = self.winfo_screenheight()
@@ -2737,6 +2761,791 @@ class RoundedDropdown(tk.Canvas):
         while len(txt) > 3 and f.measure(txt) > avail:
             txt = txt[:-2].rstrip() + "…"
         self.create_text(10, h / 2.0, text=txt, fill=(t.muted if self._disabled else self._fg), font=("Segoe UI", self._font_size, "bold"), anchor="w")
+
+
+class RoundedEntry(RoundedFrame):
+    """Themed text input obeying global rounded/square corners with subtle focus and hover rings."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        theme: AppTheme,
+        *,
+        textvariable: tk.Variable | None = None,
+        width: int = 12,
+        justify: str = "left",
+        fg: str | None = None,
+        bg: str | None = None,
+        outer_bg: str | None = None,
+        insertbackground: str | None = None,
+        font: tuple = ("Segoe UI", 9),
+        radius: int = 6,
+        padx: int = 7,
+        pady: int = 3,
+        state: str = "normal",
+    ):
+        self._theme = theme
+        self._fill = bg or theme.panel_2
+        self._fg = fg or theme.text
+        self._focused = False
+        self._hovered = False
+        self._disabled = (str(state) == "disabled")
+        super().__init__(
+            parent, bg=self._fill, border=theme.line,
+            outer_bg=outer_bg or parent.cget("bg"),
+            radius=radius, padx=padx, pady=pady,
+        )
+        self.entry = tk.Entry(
+            self,
+            textvariable=textvariable,
+            width=width,
+            justify=justify,
+            bg=self._fill,
+            fg=self._fg,
+            disabledbackground=self._fill,
+            disabledforeground=theme.muted,
+            insertbackground=insertbackground or theme.accent_hi,
+            selectbackground=theme.primary,
+            selectforeground=theme.primary_fg,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            font=font,
+            state=state,
+        )
+        self.entry.pack(fill="both", expand=True)
+        self.entry.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.entry.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.entry.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.entry.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+
+    def _sync_border(self):
+        t = self._theme
+        if self._disabled:
+            col = t.line
+        elif self._focused:
+            col = t.accent
+        elif self._hovered:
+            col = t.panel_border
+        else:
+            col = t.line
+        self.set_style(border=col)
+
+    def _set_focus(self, focused: bool):
+        if self._focused != focused:
+            self._focused = focused
+            self._sync_border()
+
+    def _set_hover(self, hovered: bool):
+        nh = bool(hovered and not self._disabled)
+        if self._hovered != nh:
+            self._hovered = nh
+            self._sync_border()
+
+    def get(self) -> str:
+        return self.entry.get()
+
+    def insert(self, index, string):
+        return self.entry.insert(index, string)
+
+    def delete(self, first, last=None):
+        return self.entry.delete(first, last)
+
+    def selection_range(self, start, end):
+        return self.entry.selection_range(start, end)
+
+    def icursor(self, index):
+        return self.entry.icursor(index)
+
+    def focus_set(self):
+        return self.entry.focus_set()
+
+    def bind(self, sequence=None, func=None, add=None):
+        if sequence in ("<Configure>", "<Map>", "<Destroy>", "<Enter>", "<Leave>"):
+            return super().bind(sequence, func, add)
+        return self.entry.bind(sequence, func, add)
+
+    def configure(self, cnf=None, **kw):
+        entry_keys = {"state", "fg", "foreground", "font", "justify", "width", "textvariable", "show", "insertbackground"}
+        entry_kw = {k: kw.pop(k) for k in list(kw) if k in entry_keys}
+        if "state" in entry_kw:
+            self._disabled = (str(entry_kw["state"]) == "disabled")
+            self._sync_border()
+        if entry_kw:
+            self.entry.configure(**entry_kw)
+        if cnf or kw:
+            return super().configure(cnf, **kw)
+        return None
+
+    config = configure
+
+
+class RoundedSpinbox(RoundedFrame):
+    """Crisp rounded/square numeric stepper with 4x-supersampled PIL vector chevrons (tk.Spinbox drop-in)."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        theme: AppTheme,
+        *,
+        from_: float = 0,
+        to: float = 100,
+        increment: float = 1,
+        textvariable: tk.Variable | None = None,
+        width: int = 6,
+        command=None,
+        bg: str | None = None,
+        outer_bg: str | None = None,
+        font: tuple = ("Segoe UI", 9),
+        radius: int = 6,
+        height: int = 26,
+        state: str = "normal",
+    ):
+        self._theme = theme
+        self._low = float(from_)
+        self._high = float(to)
+        self._step = float(increment or 1)
+        self._is_float = any(isinstance(v, float) and not v.is_integer() for v in (from_, to, increment)) or isinstance(increment, float)
+        self._var = textvariable if textvariable is not None else tk.StringVar(master=parent, value=self._fmt(self._low))
+        self._command = command
+        self._fill = bg or theme.panel_2
+        self._disabled = (str(state) == "disabled")
+        self._focused = False
+        self._hovered = False
+        self._step_hover = 0  # 1 = up, -1 = down, 0 = none
+        self._repeat_job = None
+        self._up_photo = None
+        self._dn_photo = None
+        self._stepper_h = max(18, int(height) - 6)
+        super().__init__(
+            parent, bg=self._fill, border=theme.line,
+            outer_bg=outer_bg or parent.cget("bg"),
+            radius=radius, padx=5, pady=2,
+        )
+        inner = tk.Frame(self, bg=self._fill, bd=0, highlightthickness=0)
+        inner.pack(fill="both", expand=True)
+        self.entry = tk.Entry(
+            inner,
+            textvariable=self._var,
+            width=max(3, int(width)),
+            justify="left",
+            bg=self._fill,
+            fg=theme.text,
+            disabledbackground=self._fill,
+            disabledforeground=theme.muted,
+            insertbackground=theme.accent_hi,
+            selectbackground=theme.primary,
+            selectforeground=theme.primary_fg,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            font=font,
+            state=state,
+        )
+        self.entry.pack(side="left", fill="both", expand=True, padx=(2, 3))
+
+        self._sep = tk.Frame(inner, bg=theme.line, width=1)
+        self._sep.pack(side="left", fill="y", pady=1)
+
+        self._stepper = tk.Canvas(
+            inner, width=16, height=self._stepper_h, bg=self._fill,
+            bd=0, highlightthickness=0, cursor="" if self._disabled else "hand2",
+        )
+        self._stepper.pack(side="right", fill="y", padx=(2, 0))
+        self._render_stepper()
+
+        self.entry.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.entry.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.entry.bind("<Up>", lambda _e: (self._step_by(1), "break")[1])
+        self.entry.bind("<Down>", lambda _e: (self._step_by(-1), "break")[1])
+        self.entry.bind("<MouseWheel>", self._on_wheel)
+        self._stepper.bind("<Motion>", self._on_stepper_motion)
+        self._stepper.bind("<Leave>", lambda _e: self._set_step_hover(0))
+        self._stepper.bind("<ButtonPress-1>", self._on_stepper_press)
+        self._stepper.bind("<ButtonRelease-1>", self._on_stepper_release)
+        self._stepper.bind("<MouseWheel>", self._on_wheel)
+        self._stepper.bind("<Configure>", lambda _e: self._render_stepper())
+        self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.entry.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.entry.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.bind("<Destroy>", lambda _e: self._cancel_repeat(), add="+")
+
+    def _fmt(self, val: float) -> str:
+        if not self._is_float:
+            return str(int(round(val)))
+        decimals = 2 if abs(self._step * 10 - round(self._step * 10)) > 1e-6 else 1
+        rounded = round(val, decimals)
+        return f"{rounded:g}" if rounded != 0 else "0"
+
+    def _sync_border(self):
+        t = self._theme
+        if self._disabled:
+            col = t.line
+        elif self._focused:
+            col = t.accent
+        elif self._hovered or self._step_hover:
+            col = t.panel_border
+        else:
+            col = t.line
+        self.set_style(border=col)
+
+    def _set_focus(self, focused: bool):
+        if self._focused != focused:
+            self._focused = focused
+            self._sync_border()
+
+    def _set_hover(self, hovered: bool):
+        nh = bool(hovered and not self._disabled)
+        if self._hovered != nh:
+            self._hovered = nh
+            self._sync_border()
+
+    def _set_step_hover(self, zone: int):
+        nz = 0 if self._disabled else zone
+        if self._step_hover != nz:
+            self._step_hover = nz
+            self._render_stepper()
+            self._sync_border()
+
+    def _on_stepper_motion(self, event):
+        if self._disabled:
+            return
+        mid = max(1, self._stepper.winfo_height()) / 2.0
+        self._set_step_hover(1 if event.y < mid else -1)
+
+    def _on_stepper_press(self, event):
+        if self._disabled:
+            return
+        mid = max(1, self._stepper.winfo_height()) / 2.0
+        direction = 1 if event.y < mid else -1
+        self._set_step_hover(direction)
+        self._step_by(direction)
+        self._cancel_repeat()
+        self._repeat_job = self.after(340, lambda d=direction: self._repeat_step(d))
+
+    def _repeat_step(self, direction: int):
+        self._repeat_job = None
+        if self._disabled or not self.winfo_exists():
+            return
+        self._step_by(direction)
+        self._repeat_job = self.after(70, lambda d=direction: self._repeat_step(d))
+
+    def _on_stepper_release(self, _event=None):
+        self._cancel_repeat()
+
+    def _cancel_repeat(self):
+        job = self._repeat_job
+        self._repeat_job = None
+        if job is not None:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+
+    def _on_wheel(self, event):
+        if self._disabled:
+            return None
+        delta = getattr(event, "delta", 0)
+        if delta:
+            self._step_by(1 if delta > 0 else -1)
+            return "break"
+        return None
+
+    def _step_by(self, direction: int):
+        if self._disabled:
+            return
+        try:
+            cur = float(str(self._var.get()).strip() or self._low)
+        except (ValueError, tk.TclError):
+            cur = self._low
+        nxt = max(self._low, min(self._high, cur + direction * self._step))
+        if isinstance(self._var, tk.IntVar):
+            self._var.set(int(round(nxt)))
+        elif isinstance(self._var, tk.DoubleVar):
+            self._var.set(round(nxt, 3))
+        else:
+            self._var.set(self._fmt(nxt))
+        if callable(self._command):
+            try:
+                self._command()
+            except Exception:
+                pass
+
+    def _render_stepper(self):
+        c = self._stepper
+        if not c.winfo_exists():
+            return
+        w = max(18, c.winfo_width() if c.winfo_width() > 4 else 18)
+        h = max(20, c.winfo_height() if c.winfo_height() > 4 else self._stepper_h)
+        mid = h // 2
+        t = self._theme
+        c.delete("all")
+        if self._step_hover == 1:
+            c.create_rectangle(0, 0, w, mid, fill=t.panel_3, outline="")
+        elif self._step_hover == -1:
+            c.create_rectangle(0, mid, w, h, fill=t.panel_3, outline="")
+        c.create_line(2, mid, w - 2, mid, fill=t.line)
+        up_col = t.line if self._disabled else (t.accent_hi if self._step_hover == 1 else t.muted)
+        dn_col = t.line if self._disabled else (t.accent_hi if self._step_hover == -1 else t.muted)
+        if ImageTk is not None:
+            self._up_photo = ImageTk.PhotoImage(render_vector_icon("chevron_up", 9, up_col), master=c)
+            self._dn_photo = ImageTk.PhotoImage(render_vector_icon("chevron_down", 9, dn_col), master=c)
+            c.create_image(w / 2.0, mid / 2.0 + 0.5, image=self._up_photo, anchor="center")
+            c.create_image(w / 2.0, mid + (h - mid) / 2.0 - 0.5, image=self._dn_photo, anchor="center")
+        else:
+            c.create_text(w / 2.0, mid / 2.0, text="^", fill=up_col, font=("Segoe UI", 7))
+            c.create_text(w / 2.0, mid + (h - mid) / 2.0, text="v", fill=dn_col, font=("Segoe UI", 7))
+
+    def get(self) -> str:
+        return str(self.entry.get())
+
+    def bind(self, sequence=None, func=None, add=None):
+        if sequence in ("<Configure>", "<Map>", "<Destroy>", "<Enter>", "<Leave>"):
+            return super().bind(sequence, func, add)
+        return self.entry.bind(sequence, func, add)
+
+    def configure(self, cnf=None, **kw):
+        if "state" in kw:
+            st = str(kw.pop("state"))
+            self._disabled = (st == "disabled")
+            self.entry.configure(state=st)
+            self._stepper.configure(cursor="" if self._disabled else "hand2")
+            if self._disabled:
+                self._cancel_repeat()
+                self._step_hover = 0
+            self._render_stepper()
+            self._sync_border()
+        entry_keys = {"width", "font", "textvariable", "justify"}
+        entry_kw = {k: kw.pop(k) for k in list(kw) if k in entry_keys}
+        if entry_kw:
+            self.entry.configure(**entry_kw)
+        if cnf or kw:
+            return super().configure(cnf, **kw)
+        return None
+
+    config = configure
+
+
+class RoundedCombobox(RoundedFrame):
+    """Editable rounded/square combobox with instant scrollable borderless dark popup & ttk.Combobox compatibility."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        variable: tk.StringVar | None,
+        values: tuple[str, ...] | list[str],
+        theme: AppTheme,
+        *,
+        command=None,
+        postcommand=None,
+        width: int = 14,
+        bg: str | None = None,
+        outer_bg: str | None = None,
+        font_size: int = 8,
+        height: int = 26,
+        radius: int = 6,
+    ):
+        self._theme = theme
+        self._var = variable if variable is not None else tk.StringVar(master=parent)
+        self._values = tuple(str(v) for v in values)
+        self._command = command
+        self._postcommand = postcommand
+        self._fill = bg or theme.panel_2
+        self._font_size = int(font_size)
+        self._height = int(height)
+        self._focused = False
+        self._hovered = False
+        self._chev_hovered = False
+        self._disabled = False
+        self._popup: tk.Toplevel | None = None
+        self._chev_photo = None
+        self._select_callbacks: list = []
+        super().__init__(
+            parent, bg=self._fill, border=theme.line,
+            outer_bg=outer_bg or parent.cget("bg"),
+            radius=radius, padx=5, pady=2,
+        )
+        inner = tk.Frame(self, bg=self._fill, bd=0, highlightthickness=0)
+        inner.pack(fill="both", expand=True)
+        self.entry = tk.Entry(
+            inner,
+            textvariable=self._var,
+            width=width,
+            bg=self._fill,
+            fg=theme.text,
+            disabledbackground=self._fill,
+            disabledforeground=theme.muted,
+            insertbackground=theme.accent_hi,
+            selectbackground=theme.primary,
+            selectforeground=theme.primary_fg,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+            font=("Segoe UI", self._font_size),
+        )
+        self.entry.pack(side="left", fill="both", expand=True, padx=(2, 2))
+
+        self._chev = tk.Canvas(
+            inner, width=18, height=max(16, self._height - 6), bg=self._fill,
+            bd=0, highlightthickness=0, cursor="hand2",
+        )
+        self._chev.pack(side="right", fill="y")
+        self._render_chev()
+
+        self.entry.bind("<FocusIn>", lambda _e: self._set_focus(True), add="+")
+        self.entry.bind("<FocusOut>", lambda _e: self._set_focus(False), add="+")
+        self.entry.bind("<Down>", lambda _e: (self._open_menu(), "break")[1])
+        self._chev.bind("<Enter>", lambda _e: self._set_chev_hover(True))
+        self._chev.bind("<Leave>", lambda _e: self._set_chev_hover(False))
+        self._chev.bind("<ButtonRelease-1>", self._open_menu)
+        self._chev.bind("<Configure>", lambda _e: self._render_chev())
+        self.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.entry.bind("<Enter>", lambda _e: self._set_hover(True), add="+")
+        self.entry.bind("<Leave>", lambda _e: self._set_hover(False), add="+")
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _sync_border(self):
+        t = self._theme
+        if self._disabled:
+            col = t.line
+        elif self._focused or (self._popup is not None and self._popup.winfo_exists()):
+            col = t.accent
+        elif self._hovered or self._chev_hovered:
+            col = t.panel_border
+        else:
+            col = t.line
+        self.set_style(border=col)
+
+    def _set_focus(self, focused: bool):
+        if self._focused != focused:
+            self._focused = focused
+            self._sync_border()
+
+    def _set_hover(self, hovered: bool):
+        nh = bool(hovered and not self._disabled)
+        if self._hovered != nh:
+            self._hovered = nh
+            self._sync_border()
+
+    def _set_chev_hover(self, hovered: bool):
+        nh = bool(hovered and not self._disabled)
+        if self._chev_hovered != nh:
+            self._chev_hovered = nh
+            self._render_chev()
+            self._sync_border()
+
+    def _render_chev(self):
+        c = self._chev
+        if not c.winfo_exists():
+            return
+        w = max(20, c.winfo_width() if c.winfo_width() > 4 else 20)
+        h = max(18, c.winfo_height() if c.winfo_height() > 4 else max(18, self._height - 4))
+        t = self._theme
+        c.delete("all")
+        if self._chev_hovered:
+            c.create_rectangle(1, 1, w - 1, h - 1, fill=t.panel_3, outline="")
+        col = t.line if self._disabled else (t.accent_hi if self._chev_hovered else t.muted)
+        if ImageTk is not None:
+            self._chev_photo = ImageTk.PhotoImage(render_vector_icon("chevron_down", 10, col), master=c)
+            c.create_image(w / 2.0, h / 2.0, image=self._chev_photo, anchor="center")
+        else:
+            c.create_text(w / 2.0, h / 2.0, text="v", fill=col, font=("Segoe UI", 8))
+
+    def _on_destroy(self, event):
+        if event.widget is self:
+            self._close_popup()
+
+    def _close_popup(self):
+        pop = self._popup
+        self._popup = None
+        if pop is not None and pop.winfo_exists():
+            try:
+                pop.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                pop.destroy()
+            except tk.TclError:
+                pass
+        self._sync_border()
+
+    def _choose(self, value: str):
+        self._close_popup()
+        self._var.set(value)
+        try:
+            self.event_generate("<<ComboboxSelected>>")
+        except tk.TclError:
+            if callable(self._command):
+                self._command()
+
+    def _open_menu(self, _event=None):
+        if self._disabled:
+            return
+        if self._popup is not None and self._popup.winfo_exists():
+            self._close_popup()
+            return
+        if callable(self._postcommand):
+            try:
+                self._postcommand()
+            except Exception:
+                pass
+        if not self._values:
+            return
+        t = self._theme
+        top = tk.Toplevel(self)
+        top.withdraw()
+        top.overrideredirect(True)
+        try:
+            top.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        top.configure(bg=t.panel_border)
+        self._popup = top
+        self._sync_border()
+
+        f = _get_font(self._font_size + 1, False, self)
+        trig_w = max(self.winfo_width(), 120)
+        sample_vals = self._values[:80]
+        max_item_w = max((f.measure(v) for v in sample_vals), default=60) + 28
+        pop_w = max(trig_w, min(320, max_item_w))
+
+        shell = RoundedFrame(
+            top, bg=t.panel_2, border=t.panel_border, outer_bg=t.panel_border,
+            radius=7, padx=4, pady=4,
+        )
+        shell.pack(fill="both", expand=True)
+
+        visible_vals = self._values[:160]
+        cur = self.get()
+        scroll_canvas = None
+        if len(visible_vals) > 9:
+            scroll_canvas = tk.Canvas(shell, bg=t.panel_2, bd=0, highlightthickness=0, width=pop_w - 8, height=240)
+            scroll_canvas.pack(fill="both", expand=True)
+            item_host = tk.Frame(scroll_canvas, bg=t.panel_2)
+            win_id = scroll_canvas.create_window((0, 0), window=item_host, anchor="nw")
+            item_host.bind("<Configure>", lambda _e: scroll_canvas.configure(scrollregion=scroll_canvas.bbox("all")))
+            scroll_canvas.bind("<Configure>", lambda e: scroll_canvas.itemconfigure(win_id, width=e.width))
+        else:
+            item_host = shell
+
+        def _scroll_pop(ev):
+            if scroll_canvas is not None and scroll_canvas.winfo_exists():
+                delta = -1 if getattr(ev, "delta", 0) > 0 else 1
+                scroll_canvas.yview_scroll(delta * 2, "units")
+
+        for val in visible_vals:
+            is_cur = (val == cur)
+            r_bg = mix_hex(t.panel_2, t.primary, 0.28) if is_cur else t.panel_2
+            r_fg = t.accent_hi if (is_cur and t.name != "Modern") else t.text
+            lbl = tk.Label(
+                item_host, text=val, bg=r_bg, fg=r_fg,
+                font=("Segoe UI", self._font_size + 1, "bold" if is_cur else "normal"),
+                anchor="w", padx=9, pady=4, cursor="hand2",
+            )
+            lbl.pack(fill="x")
+            lbl.bind("<Enter>", lambda _e, w=lbl, c=is_cur: w.configure(bg=t.primary if c else t.panel_3))
+            lbl.bind("<Leave>", lambda _e, w=lbl, b=r_bg: w.configure(bg=b))
+            lbl.bind("<ButtonRelease-1>", lambda _e, v=val: self._choose(v))
+            if scroll_canvas is not None:
+                lbl.bind("<MouseWheel>", _scroll_pop)
+
+        if scroll_canvas is not None:
+            scroll_canvas.bind("<MouseWheel>", _scroll_pop)
+            top.bind("<MouseWheel>", _scroll_pop)
+
+        top.update_idletasks()
+        pop_h = min(260, top.winfo_reqheight())
+        rx = self.winfo_rootx()
+        ry = self.winfo_rooty() + self.winfo_height() + 2
+        scr_h = self.winfo_screenheight()
+        if ry + pop_h > scr_h - 16:
+            ry = max(8, self.winfo_rooty() - pop_h - 2)
+
+        top.geometry(f"{pop_w}x{pop_h}+{rx}+{ry}")
+        top.deiconify()
+        top.lift()
+        top.focus_set()
+
+        def _outside_click(ev):
+            if top.winfo_exists():
+                px, py = top.winfo_rootx(), top.winfo_rooty()
+                if not (px <= ev.x_root <= px + top.winfo_width() and py <= ev.y_root <= py + top.winfo_height()):
+                    self._close_popup()
+
+        top.bind("<Escape>", lambda _e: self._close_popup())
+        top.bind("<FocusOut>", lambda _e: self.after(10, lambda: self._close_popup() if (self._popup is top and not top.focus_get()) else None))
+        top.bind("<Button-1>", _outside_click)
+        try:
+            top.grab_set()
+        except tk.TclError:
+            pass
+
+    def get(self) -> str:
+        return str(self._var.get())
+
+    def set(self, value: str):
+        self._var.set(str(value))
+
+    def cget(self, key: str):
+        if key == "values":
+            return self._values
+        return super().cget(key)
+
+    def __getitem__(self, key: str):
+        if key == "values":
+            return self._values
+        return super().__getitem__(key)
+
+    def __setitem__(self, key: str, value):
+        if key == "values":
+            self.configure(values=value)
+            return
+        super().__setitem__(key, value)
+
+    def bind(self, sequence=None, func=None, add=None):
+        if sequence == "<<ComboboxSelected>>" and callable(func):
+            if not add:
+                self._select_callbacks.clear()
+            self._select_callbacks.append(func)
+            return super().bind(sequence, func, add)
+        if sequence in ("<Configure>", "<Map>", "<Destroy>", "<Enter>", "<Leave>"):
+            return super().bind(sequence, func, add)
+        return self.entry.bind(sequence, func, add)
+
+    def event_generate(self, sequence, **kw):
+        if sequence == "<<ComboboxSelected>>":
+            if self._select_callbacks:
+                for fn in tuple(self._select_callbacks):
+                    fn(None)
+            elif callable(self._command):
+                self._command()
+            return None
+        return super().event_generate(sequence, **kw)
+
+    def configure(self, cnf=None, **kw):
+        if "values" in kw:
+            self._values = tuple(str(v) for v in kw.pop("values"))
+        if "postcommand" in kw:
+            self._postcommand = kw.pop("postcommand")
+        if "state" in kw:
+            st = str(kw.pop("state"))
+            self._disabled = (st == "disabled")
+            self.entry.configure(state=st)
+            self._chev.configure(cursor="" if self._disabled else "hand2")
+            self._render_chev()
+            self._sync_border()
+        if cnf or kw:
+            return super().configure(cnf, **kw)
+        return None
+
+    config = configure
+
+
+class RoundedColorSwatch(tk.Canvas):
+    """Crisp rounded/square color swatch button obeying global corner mode with tk.Button bg/config compatibility."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        color: str,
+        theme: AppTheme,
+        *,
+        command=None,
+        text: str = "",
+        fg: str | None = None,
+        width: int = 34,
+        height: int = 22,
+        radius: int = 5,
+        outer_bg: str | None = None,
+    ):
+        self._color = str(color)
+        self._theme = theme
+        self._command = command
+        self._text = str(text)
+        self._fg = fg
+        self._swatch_w = max(24, int(width))
+        self._swatch_h = max(18, int(height))
+        self._radius = int(radius)
+        self._outer_bg = outer_bg or parent.cget("bg")
+        self._hovered = False
+        self._photo = None
+        self._painted_corners: str | None = None
+        super().__init__(
+            parent, width=self._swatch_w, height=self._swatch_h, bg=self._outer_bg,
+            bd=0, highlightthickness=0, cursor="hand2",
+        )
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self.bind("<ButtonRelease-1>", self._on_click)
+        self.bind("<Map>", self._on_map, add="+")
+        self._render()
+
+    def _on_map(self, _event=None):
+        if self._painted_corners != _UI_CORNERS:
+            self._render()
+
+    def refresh_corners(self):
+        self._painted_corners = None
+        if self.winfo_exists() and self.winfo_ismapped():
+            self._render()
+
+    def _set_hover(self, hovered: bool):
+        if self._hovered != hovered:
+            self._hovered = hovered
+            self._render()
+
+    def _on_click(self, _event=None):
+        if callable(self._command):
+            self._command()
+
+    def _render(self):
+        if not self.winfo_exists():
+            return
+        self._painted_corners = _UI_CORNERS
+        t = self._theme
+        rim = t.accent_hi if self._hovered else t.line
+        self.delete("all")
+        if ImageTk is not None:
+            ph = ImageTk.PhotoImage(
+                _render_rounded_box_img(self._swatch_w, self._swatch_h, self._outer_bg, self._color, rim, self._radius, 1),
+                master=self,
+            )
+            self._photo = ph
+            self.create_image(0, 0, image=ph, anchor="nw")
+        else:
+            self.create_rectangle(1, 1, self._swatch_w - 2, self._swatch_h - 2, fill=self._color, outline=rim)
+        if self._text:
+            ink = self._fg or "#ffffff"
+            self.create_text(self._swatch_w / 2.0, self._swatch_h / 2.0, text=self._text, fill=ink, font=("Segoe UI", 8, "bold"))
+
+    def cget(self, key: str):
+        if key in ("bg", "background"):
+            return self._color
+        return super().cget(key)
+
+    def configure(self, cnf=None, **kw):
+        changed = False
+        for k in ("bg", "background", "activebackground"):
+            if k in kw:
+                self._color = str(kw.pop(k))
+                changed = True
+        if "text" in kw:
+            self._text = str(kw.pop("text"))
+            changed = True
+        if "fg" in kw:
+            self._fg = str(kw.pop("fg"))
+            changed = True
+        if changed:
+            self._render()
+        if cnf or kw:
+            return super().configure(cnf, **kw)
+        return None
+
+    config = configure
 
 
 class RoundedSlider(tk.Canvas):
