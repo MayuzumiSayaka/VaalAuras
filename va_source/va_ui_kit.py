@@ -3840,15 +3840,11 @@ class NavRailRow(tk.Canvas):
             self.delete("all")
             if ImageTk is not None:
                 self._bg_id = self.create_image(0, 0, anchor="nw", state="hidden")
-                self._icon_id = self.create_image(21, h // 2, anchor="center")
+                self._icon_id = self.create_image(18, h // 2, anchor="center")
             else:
                 self._bg_id = self.create_rectangle(1, 1, w - 2, h - 2, fill=fill, outline=rim, state="hidden")
                 self._icon_id = None
-            self._bar_id = self.create_polygon(
-                rounded_rect_points(3, 8, 6, h - 8, ui_radius(2)),
-                smooth=False, fill=t.accent, outline="", state="hidden",
-            )
-            self._txt_id = self.create_text(39, h / 2.0, text=self._title, fill=t.muted, font=("Segoe UI", 9, "bold"), anchor="w")
+            self._txt_id = self.create_text(36, h / 2.0, text=self._title, fill=t.muted, font=("Segoe UI", 9, "bold"), anchor="w")
             self._cnt_id = (
                 self.create_text(w - 10, h / 2.0, text=self._count_text, fill=t.muted, font=("Segoe UI", 8, "bold"), anchor="e")
                 if self._count_text else None
@@ -3871,12 +3867,6 @@ class NavRailRow(tk.Canvas):
         else:
             self.itemconfigure(self._bg_id, state="hidden")
 
-        if self._active:
-            self.coords(self._bar_id, *rounded_rect_points(3, 8, 6, h - 8, ui_radius(2)))
-            self.itemconfigure(self._bar_id, state="normal")
-        else:
-            self.itemconfigure(self._bar_id, state="hidden")
-
         if ImageTk is not None and self._icon_id is not None:
             ikey = (self._active, fill, _UI_CORNERS)
             iph = self._icon_photos.get(ikey)
@@ -3886,7 +3876,7 @@ class NavRailRow(tk.Canvas):
                 if len(self._icon_photos) > 12:
                     self._icon_photos.clear()
                 self._icon_photos[ikey] = iph
-            ix = (w // 2) if w <= 50 else 21
+            ix = (w // 2) if w <= 50 else 18
             self.itemconfigure(self._icon_id, image=iph)
             self.coords(self._icon_id, ix, h // 2)
 
