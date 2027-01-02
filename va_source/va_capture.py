@@ -3156,16 +3156,6 @@ class CaptureWorker:
                                 mss_mode = "lower"
                                 mss_lower_streak += 1
                         extra_rois = None
-                        if (recap_recorder is not None and in_safe_area is not True
-                                and not gray_skill_bar and not (active_death_id and started <= active_death_watch_until)):
-                            wants_rep = recap_recorder.wants_replay_frame(started)
-                            wants_np = recap_recorder.wants_nameplate(started)
-                            if wants_rep or wants_np:
-                                extra_rois = {}
-                                if wants_rep:
-                                    extra_rois["replay"] = replay_box
-                                if wants_np:
-                                    extra_rois["nameplate"] = nameplate_box
                         boss_cfg = self.settings.get("boss_tracking", {})
                         scan_boss = (
                             bool(boss_cfg.get("enabled", False))
@@ -3173,11 +3163,22 @@ class CaptureWorker:
                             and in_safe_area is not True and not gray_skill_bar
                             and (started - last_boss_scan) >= BOSS_SCAN_INTERVAL
                         )
+                        # Insert small top-center ROIs (boss & nameplate) before the tall replay ROI
+                        # so DXGI's single-surface height budget never starves nameplate or boss capture.
                         if scan_boss:
                             last_boss_scan = started
-                            if extra_rois is None:
-                                extra_rois = {}
-                            extra_rois["boss"] = boss_box
+                            extra_rois = {"boss": boss_box}
+                        if (recap_recorder is not None and in_safe_area is not True
+                                and not gray_skill_bar and not (active_death_id and started <= active_death_watch_until)):
+                            wants_np = recap_recorder.wants_nameplate(started)
+                            wants_rep = recap_recorder.wants_replay_frame(started)
+                            if wants_np or wants_rep:
+                                if extra_rois is None:
+                                    extra_rois = {}
+                                if wants_np:
+                                    extra_rois["nameplate"] = nameplate_box
+                                if wants_rep:
+                                    extra_rois["replay"] = replay_box
                         cpu_frame, upper_frame, upper_source, full_frame, present_info, screen_crops = grab_hud_cpu(
                             grab_box, upper_box, probe_capture, fresh=fresh_hud,
                             want_screen_probe=want_screen_probe, upper_prefer_mss=upper_prefer_mss,
@@ -3203,11 +3204,13 @@ class CaptureWorker:
                                     self.messages.put(("boss_frame", (stop_event, started, obs)))
                         if extra_rois and recap_recorder is not None:
                             rep_crop = screen_crops.get("replay") if isinstance(screen_crops, dict) else None
-                            if rep_crop is None and cpu_frame is not None and "replay" in extra_rois and not want_screen_probe:
+                            if rep_crop is None and cpu_frame is not None and "replay" in extra_rois:
                                 rep_crop = grab_screen_region(replay_box)
                             if rep_crop is not None:
                                 recap_recorder.submit_replay_frame(started, rep_crop)
                             np_crop = screen_crops.get("nameplate") if isinstance(screen_crops, dict) else None
+                            if np_crop is None and cpu_frame is not None and "nameplate" in extra_rois:
+                                np_crop = grab_screen_region(nameplate_box)
                             if np_crop is not None:
                                 recap_recorder.submit_nameplate(started, np_crop)
                         if (active_death_id is not None and recap_store is not None

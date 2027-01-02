@@ -481,8 +481,8 @@ _NEAR_DEATH_MAX_STALE_S = 1.50
 
 
 def _ehp_frac(sample: tuple) -> float | None:
-    """Normalized EHP ratio in [0, 1]; ignores max_ehp shifts and overflow-to-100% drops."""
-    if sample[1] is None:
+    """Normalized EHP ratio in [0, 1]; supports CI builds where life is hidden (None) and ES/Ward are tracked."""
+    if sample[1] is None and sample[3] is None and sample[5] is None:
         return None
     max_ehp = _max_ehp_of(sample)
     if max_ehp <= 0:
@@ -1250,7 +1250,8 @@ class DeathRecapRecorder:
                     return None
                 latest = self._resources[-1]
                 life_c = latest[1]
-                if life_c is None or life_c <= 0 or (now - latest[0]) > 0.25:
+                alive = (life_c > 0) if life_c is not None else (_ehp_of(latest) > 0)
+                if not alive or (now - latest[0]) > 0.25:
                     return None
                 curr_frac = _ehp_frac(latest)
                 if curr_frac is None:

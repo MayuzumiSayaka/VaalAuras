@@ -1283,6 +1283,8 @@ class SettingsControls:
                 self.root.after_cancel(prev_job)
             except tk.TclError:
                 pass
+        if getattr(self, "_nav_slide_hires", False):
+            self._nav_slide_hires = False
             release_hires_timer()
         stage = getattr(self, "_nav_slide_stage", None)
         self._nav_slide_stage = None
@@ -1382,7 +1384,12 @@ class SettingsControls:
             btn_w = toggle_btn.winfo_width() if (toggle_btn is not None and toggle_btn.winfo_exists()) else 24
             btn_h = toggle_btn.winfo_height() if (toggle_btn is not None and toggle_btn.winfo_exists()) else 24
 
-            nav_key = (theme.name, getattr(self, "_active_nav_key", ""), get_ui_corners(), H)
+            hw_sub = getattr(self, "_hw_sub_lbl", None)
+            hw_txt = hw_sub.cget("text") if (hw_sub is not None and hw_sub.winfo_exists()) else ""
+            nav_key = (
+                theme.name, getattr(self, "_active_nav_key", ""), get_ui_corners(), H,
+                tuple(self._nav_tab_counts().items()), hw_txt,
+            )
             exp_dc = None
             exp_w = 184
             if start_w >= 140:
@@ -1403,7 +1410,7 @@ class SettingsControls:
 
             self._nav_slide_stage = stage
             self._nav_sliding = True
-            acquire_hires_timer()
+            self._nav_slide_hires = acquire_hires_timer()
             t0 = time.perf_counter()
             dur = 0.205
             ew = 14
@@ -1506,20 +1513,34 @@ class SettingsControls:
             def _step():
                 self._nav_slide_job = None
                 if not content.winfo_exists() or stage._closed:
-                    release_hires_timer()
+                    if getattr(self, "_nav_slide_hires", False):
+                        self._nav_slide_hires = False
+                        release_hires_timer()
                     self._nav_sliding = False
                     if self._nav_slide_stage is stage:
                         self._nav_slide_stage = None
                     stage.close()
                     return
-                u = min(1.0, (time.perf_counter() - t0) / dur)
-                cur_w = round(start_w + (target_w - start_w) * ease_out_quart(u))
-                self._nav_cur_width = cur_w
-                _compose(cur_w)
+                try:
+                    u = min(1.0, (time.perf_counter() - t0) / dur)
+                    cur_w = round(start_w + (target_w - start_w) * ease_out_quart(u))
+                    self._nav_cur_width = cur_w
+                    _compose(cur_w)
+                except Exception:
+                    if getattr(self, "_nav_slide_hires", False):
+                        self._nav_slide_hires = False
+                        release_hires_timer()
+                    self._nav_sliding = False
+                    if self._nav_slide_stage is stage:
+                        self._nav_slide_stage = None
+                    stage.close()
+                    return
                 if u < 1.0:
                     self._nav_slide_job = self.root.after(8, _step)
                 else:
-                    release_hires_timer()
+                    if getattr(self, "_nav_slide_hires", False):
+                        self._nav_slide_hires = False
+                        release_hires_timer()
                     self._nav_sliding = False
                     self._nav_slide_stage = None
                     with freeze_redraw(content):
@@ -2069,6 +2090,9 @@ class SettingsControls:
         set_ui_corners(ui_corners_mode(self.settings))
         self._cancel_hotkey_capture()
         self._cancel_nav_slide()
+        cancel_dock = getattr(self, "_cancel_perf_dock_slide", None)
+        if callable(cancel_dock):
+            cancel_dock()
         self._free_nav_exp_cache()
         old_scroller = getattr(self, "_scroll_controller", None)
         if old_scroller is not None:
@@ -3789,6 +3813,9 @@ class SettingsControls:
                     return
                 if chosen == "Bars" and self.settings[group].get("icons_per_row", 4) > 1:
                     self.settings[group]["icons_per_row"] = 1
+                    sync_ipr = self._layout_controls.get(f"{group}.icons_per_row")
+                    if callable(sync_ipr):
+                        sync_ipr(1)
                 _set_effect_geometry(self.settings, group, "display_mode", chosen)
                 self._appearance_changed()
                 self._refresh_preview()
@@ -5867,7 +5894,7 @@ class SettingsControls:
         group, _, field = key.partition(".")
         if (key in ("skills.enabled", "skills.separate_slots", "skills.show_key_text")
                 or key in (*RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS)
-                or group in EFFECT_SLOT_KEYS and field == "show_cd_text"):
+                or group in EFFECT_SLOT_KEYS and field in ("enabled", "show_cd_text")):
             self._layout_controls[key] = variable.set
         if inline:
             check = self._themed_checkbox(parent, label, variable, lambda: set_(variable.get()))

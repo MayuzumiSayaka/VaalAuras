@@ -1647,18 +1647,21 @@ class TogglePill(tk.Canvas):
         if not self.winfo_exists():
             release_hires_timer()
             return
-        now = time.perf_counter()
-        dt = max(0.004, min(0.04, now - self._last_t))
-        self._last_t = now
-        dp = dt / 0.115
-        if self._pos < self._target_pos:
-            self._pos = min(self._target_pos, self._pos + dp)
-        else:
-            self._pos = max(self._target_pos, self._pos - dp)
-        self._render()
-        if abs(self._pos - self._target_pos) > 0.01:
-            self._anim_job = self.after(8, self._step_anim)
-        else:
+        try:
+            now = time.perf_counter()
+            dt = max(0.004, min(0.04, now - self._last_t))
+            self._last_t = now
+            dp = dt / 0.115
+            if self._pos < self._target_pos:
+                self._pos = min(self._target_pos, self._pos + dp)
+            else:
+                self._pos = max(self._target_pos, self._pos - dp)
+            self._render()
+            if abs(self._pos - self._target_pos) > 0.01:
+                self._anim_job = self.after(8, self._step_anim)
+            else:
+                release_hires_timer()
+        except tk.TclError:
             release_hires_timer()
 
     def _toggle(self, _event=None):
@@ -1889,20 +1892,23 @@ class SegmentedControl(tk.Canvas):
         if not self.winfo_exists():
             release_hires_timer()
             return
-        now = time.perf_counter()
-        dt = max(0.004, min(0.05, now - self._last_t))
-        self._last_t = now
-        diff = self._target_idx - self._cur_idx
-        if abs(diff) <= 0.008:
-            self._cur_idx = self._target_idx
+        try:
+            now = time.perf_counter()
+            dt = max(0.004, min(0.05, now - self._last_t))
+            self._last_t = now
+            diff = self._target_idx - self._cur_idx
+            if abs(diff) <= 0.008:
+                self._cur_idx = self._target_idx
+                self._render()
+                release_hires_timer()
+                return
+            # Smooth 120Hz exponential ease-out glide (~145ms settle)
+            step = diff * min(1.0, 1.0 - math.exp(-dt * 24.0))
+            self._cur_idx += step
             self._render()
+            self._anim_job = self.after(8, self._step_anim)
+        except tk.TclError:
             release_hires_timer()
-            return
-        # Smooth 120Hz exponential ease-out glide (~145ms settle)
-        step = diff * min(1.0, 1.0 - math.exp(-dt * 24.0))
-        self._cur_idx += step
-        self._render()
-        self._anim_job = self.after(8, self._step_anim)
 
     def _index_at_x(self, x: float) -> int:
         for i, (x0, x1) in enumerate(self._seg_bounds):
@@ -2166,6 +2172,8 @@ class ThemeSwatchStrip(tk.Frame):
         rim = spec.accent_hi if active else (mix_hex(t.line, spec.accent, 0.65) if hovered else t.line)
         border_w = 2 if active else 1
         ph = ImageTk.PhotoImage(_render_rounded_box_img(w, h, outer_bg, fill, rim, 8, border_w), master=c)
+        if len(self._tile_photos) > 40:
+            self._tile_photos.clear()
         self._tile_photos[key] = ph
         return ph
 
@@ -4113,11 +4121,30 @@ def slide_pack_widget(
         except tk.TclError:
             pass
         widget._slide_pack_job = None
-        release_hires_timer()
+        if getattr(widget, "_slide_pack_hires", False):
+            widget._slide_pack_hires = False
+            release_hires_timer()
+
+    if not getattr(widget, "_slide_pack_destroy_bound", False):
+        widget._slide_pack_destroy_bound = True
+        def _on_slide_destroy(ev, w=widget):
+            if ev.widget is w and getattr(w, "_slide_pack_hires", False):
+                w._slide_pack_hires = False
+                w._slide_pack_job = None
+                release_hires_timer()
+        try:
+            widget.bind("<Destroy>", _on_slide_destroy, add="+")
+        except tk.TclError:
+            pass
 
     kw = dict(pack_kwargs or {})
     parent = getattr(widget, "master", None)
     viewable = bool(parent is not None and parent.winfo_exists() and parent.winfo_viewable())
+
+    def _release_slide():
+        if getattr(widget, "_slide_pack_hires", False):
+            widget._slide_pack_hires = False
+            release_hires_timer()
 
     if show:
         if not viewable:
@@ -4138,26 +4165,26 @@ def slide_pack_widget(
             return
         widget.pack_propagate(False)
         widget.configure(height=2)
-        acquire_hires_timer()
+        widget._slide_pack_hires = acquire_hires_timer()
         t0 = time.perf_counter()
         dur = max(0.05, duration_ms / 1000.0)
 
         def _tick_open():
             widget._slide_pack_job = None
             if not widget.winfo_exists():
-                release_hires_timer()
+                _release_slide()
                 return
             u = min(1.0, (time.perf_counter() - t0) / dur)
             cur_h = max(2, round(2 + (target_h - 2) * ease_out_quart(u)))
             try:
                 widget.configure(height=cur_h)
             except tk.TclError:
-                release_hires_timer()
+                _release_slide()
                 return
             if u < 1.0:
                 widget._slide_pack_job = widget.after(8, _tick_open)
             else:
-                release_hires_timer()
+                _release_slide()
                 widget.pack_propagate(True)
                 if callable(on_done):
                     on_done()
@@ -4183,14 +4210,14 @@ def slide_pack_widget(
             return
         widget.pack_propagate(False)
         widget.configure(height=start_h)
-        acquire_hires_timer()
+        widget._slide_pack_hires = acquire_hires_timer()
         t0 = time.perf_counter()
         dur = max(0.05, duration_ms / 1000.0)
 
         def _tick_close():
             widget._slide_pack_job = None
             if not widget.winfo_exists():
-                release_hires_timer()
+                _release_slide()
                 return
             u = min(1.0, (time.perf_counter() - t0) / dur)
             cur_h = max(1, round(start_h * (1.0 - ease_out_quart(u))))
@@ -4198,11 +4225,11 @@ def slide_pack_widget(
                 try:
                     widget.configure(height=cur_h)
                 except tk.TclError:
-                    release_hires_timer()
+                    _release_slide()
                     return
                 widget._slide_pack_job = widget.after(8, _tick_close)
             else:
-                release_hires_timer()
+                _release_slide()
                 widget.pack_propagate(True)
                 widget.pack_forget()
                 if callable(on_done):

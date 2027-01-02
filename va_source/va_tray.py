@@ -38,6 +38,7 @@ if sys.platform == "win32":
     _WM_TRAY = _WM_USER + 20
     _WM_ACTIVATE_INSTANCE = _WM_APP + 1
     _WM_UPDATE_ICON = _WM_APP + 2
+    _WM_UPDATE_TIP = _WM_APP + 3
     _WM_LBUTTONUP = 0x0202
     _WM_LBUTTONDBLCLK = 0x0203
     _WM_RBUTTONUP = 0x0205
@@ -550,8 +551,7 @@ class SystemTrayIcon:
         if not tray_supported() or not self._hwnd:
             return
         try:
-            nid = self._make_nid(_NIF_TIP)
-            _SHELL32.Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(nid))
+            _USER32.PostMessageW(self._hwnd, _WM_UPDATE_TIP, 0, 0)
         except Exception:
             pass
 
@@ -681,6 +681,13 @@ class SystemTrayIcon:
                 except Exception:
                     pass
                 return 0
+            elif msg == _WM_UPDATE_TIP:
+                try:
+                    nid = self._make_nid(_NIF_TIP)
+                    _SHELL32.Shell_NotifyIconW(_NIM_MODIFY, ctypes.byref(nid))
+                except Exception:
+                    pass
+                return 0
             elif msg == _WM_UPDATE_ICON:
                 old_hicon, old_owned = self._hicon, self._owns_hicon
                 self._cleanup_ico()
@@ -744,6 +751,10 @@ class SystemTrayIcon:
         self._hwnd = None
         self._running = False
         self._cleanup_ico()
+        try:
+            _USER32.UnregisterClassW(class_name, hinstance)
+        except Exception:
+            pass
 
 
 class SingleInstanceGuard:

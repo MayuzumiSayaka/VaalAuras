@@ -78,10 +78,10 @@ def apply_build_starter(settings, starter_key: str, *, available_debuffs=None, a
     if starter_key == "life":
         vis.update(life=True, mana=True, shield=True, ward=False, spirit=False,
                    rage=False, valour=False, darkness=False, **{"corrupted blood": False})
-        settings["low_life_color"] = True
-        settings["low_life_glow"] = True
-        settings["low_shield_glow"] = False
-        settings["low_shield_color"] = False
+        settings["show_low_life_color"] = True
+        settings["life_low_glow"] = True
+        settings["shield_low_glow"] = False
+        settings["show_low_shield_color"] = False
         settings["flasks"]["low_glow"] = True
         settings["charms"]["empty_glow"] = True
         if globe_mode:
@@ -94,10 +94,10 @@ def apply_build_starter(settings, starter_key: str, *, available_debuffs=None, a
     elif starter_key == "ci_es":
         vis.update(life=False, mana=True, shield=True, ward=False, spirit=False,
                    rage=False, valour=False, darkness=False, **{"corrupted blood": False})
-        settings["low_life_color"] = False
-        settings["low_life_glow"] = False
-        settings["low_shield_color"] = True
-        settings["low_shield_glow"] = True
+        settings["show_low_life_color"] = False
+        settings["life_low_glow"] = False
+        settings["show_low_shield_color"] = True
+        settings["shield_low_glow"] = True
         settings["flasks"]["low_glow"] = True
         settings["charms"]["empty_glow"] = True
         if globe_mode:
@@ -110,9 +110,9 @@ def apply_build_starter(settings, starter_key: str, *, available_debuffs=None, a
     elif starter_key == "minion":
         vis.update(life=True, mana=True, shield=True, spirit=True, ward=False,
                    rage=False, valour=False, darkness=False, **{"corrupted blood": False})
-        settings["low_life_color"] = True
-        settings["low_life_glow"] = True
-        settings["low_shield_glow"] = True
+        settings["show_low_life_color"] = True
+        settings["life_low_glow"] = True
+        settings["shield_low_glow"] = True
         settings["charms"]["empty_glow"] = True
         if globe_mode:
             settings["resource_globe_single"] = {}
@@ -130,11 +130,10 @@ def apply_build_starter(settings, starter_key: str, *, available_debuffs=None, a
     elif starter_key == "warcry":
         vis.update(life=True, mana=True, rage=True, valour=True, shield=False, ward=False,
                    spirit=False, darkness=False, **{"corrupted blood": False})
-        settings["low_life_color"] = True
-        settings["low_life_glow"] = True
-        settings["rage_full_color"] = True
-        settings["rage_full_glow"] = True
-        settings["valour_full_color"] = True
+        settings["show_low_life_color"] = True
+        settings["life_low_glow"] = True
+        settings["show_full_rage_color"] = True
+        settings["show_full_valour_color"] = True
         settings["valour_full_glow"] = True
         settings["flasks"]["low_glow"] = True
         settings["charms"]["empty_glow"] = True

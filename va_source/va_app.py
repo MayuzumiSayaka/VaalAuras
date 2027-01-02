@@ -2646,6 +2646,25 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     draft_settings["skills"]["fuel_counters"] = clean_fuel_counters(
                         draft_settings["skills"]["fuel_counters"]
                     )
+                # Persist Edit Mode size changes for Boss debuff icon size and Stack Bars
+                # even when layout_specific_config[kind] is disabled.
+                draft_boss = draft_settings.get("boss_tracking")
+                if isinstance(draft_boss, dict) and "debuff_icon_size" in draft_boss:
+                    self.settings.setdefault("boss_tracking", {})["debuff_icon_size"] = draft_boss["debuff_icon_size"]
+                    sync_boss = self._layout_controls.get("boss_tracking.debuff_icon_size")
+                    if callable(sync_boss):
+                        sync_boss(draft_boss["debuff_icon_size"])
+                for kind in ("buffs", "debuffs"):
+                    draft_rules = draft_settings.get(kind, {}).get("rules")
+                    live_rules = self.settings.get(kind, {}).get("rules")
+                    if isinstance(draft_rules, dict) and isinstance(live_rules, dict):
+                        for eff_name, d_rule in draft_rules.items():
+                            d_sb = d_rule.get("stack_bar") if isinstance(d_rule, dict) else None
+                            l_rule = live_rules.get(eff_name)
+                            if isinstance(d_sb, dict) and isinstance(l_rule, dict) and isinstance(l_rule.get("stack_bar"), dict):
+                                l_rule["stack_bar"].update({
+                                    k: d_sb[k] for k in ("width", "height", "segments") if k in d_sb
+                                })
                 self._apply_saved_layout(layout_snapshot(draft_settings))
             if game_window:
                 if focus_game:
@@ -2939,7 +2958,6 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
 
         W, H = stage.width, stage.height
         gap = 10
-        ew = 14
         prev_h0 = preview_panel.winfo_height()
         dock_h = dock.winfo_height() if (not show and dock.winfo_height() > 8) else max(48, dock.winfo_reqheight())
         preview_cv = getattr(self, "_preview_host", None) or getattr(self, "preview", None)
@@ -2958,63 +2976,75 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         end_dock_h = (dock_h + gap) if show else 0
 
         self._dock_slide_stage = stage
-        acquire_hires_timer()
+        self._dock_slide_hires = acquire_hires_timer()
         t0 = time.perf_counter()
         dur = 0.19
+
+        def _release_dock_hires():
+            if getattr(self, "_dock_slide_hires", False):
+                self._dock_slide_hires = False
+                release_hires_timer()
 
         def _step():
             self._dock_slide_job = None
             if not right_col.winfo_exists() or stage._closed:
-                release_hires_timer()
+                _release_dock_hires()
                 if self._dock_slide_stage is stage:
                     self._dock_slide_stage = None
                 stage.close()
                 return
-            u = min(1.0, (time.perf_counter() - t0) / dur)
-            cur_slot = round(start_dock_h + (end_dock_h - start_dock_h) * ease_out_quart(u))
-            cur_prev_h = max(tb_h + 40, H - cur_slot)
+            try:
+                u = min(1.0, (time.perf_counter() - t0) / dur)
+                cur_slot = round(start_dock_h + (end_dock_h - start_dock_h) * ease_out_quart(u))
+                cur_prev_h = max(tb_h + 40, H - cur_slot)
 
-            stage.fill_rect(0, 0, W, H, theme.bg)
-            # Preview panel top + interior + rising/falling bottom frame + bottom-left selection pill.
-            keep_h = max(tb_h, cur_prev_h - pad_b)
-            stage.blit_src(0, 0, W, min(keep_h, prev_h0 - pad_b), 0, 0)
-            if cur_prev_h > prev_h0:
-                extra_y0 = prev_h0 - pad_b - 1
-                extra_y1 = cur_prev_h - pad_b
-                stage.fill_rect(0, extra_y0, W, extra_y1, theme.panel)
-                stage.fill_rect(pad_x, extra_y0, W - pad_x, extra_y1, theme.ink)
-                stage.fill_rect(0, extra_y0, 1, extra_y1, theme.line)
-                stage.fill_rect(W - 1, extra_y0, W, extra_y1, theme.line)
-                stage.fill_rect(pad_x, extra_y0, pad_x + 1, extra_y1, theme.line)
-                stage.fill_rect(W - pad_x - 1, extra_y0, W - pad_x, extra_y1, theme.line)
-            if has_pos and pos_w > 0 and pos_h > 0:
-                new_pos_y = cur_prev_h - pos_from_bot
-                if new_pos_y != pos_y0 and pos_y0 < cur_prev_h - pad_b:
-                    stage.fill_rect(pos_x, pos_y0, pos_x + pos_w, min(cur_prev_h - pad_b, pos_y0 + pos_h), theme.ink)
-                if new_pos_y >= tb_h + 2:
-                    stage.blit_src(pos_x, new_pos_y, pos_w, pos_h, pos_x, pos_y0)
-            # Crisp bottom 14px cap (canvas bottom border + rounded BL/BR panel corners).
-            stage.blit_src(0, cur_prev_h - pad_b - 1, W, pad_b + 1, 0, prev_h0 - pad_b - 1)
+                stage.fill_rect(0, 0, W, H, theme.bg)
+                # Preview panel top + interior + rising/falling bottom frame + bottom-left selection pill.
+                keep_h = max(tb_h, cur_prev_h - pad_b)
+                stage.blit_src(0, 0, W, min(keep_h, prev_h0 - pad_b), 0, 0)
+                if cur_prev_h > prev_h0:
+                    extra_y0 = prev_h0 - pad_b - 1
+                    extra_y1 = cur_prev_h - pad_b
+                    stage.fill_rect(0, extra_y0, W, extra_y1, theme.panel)
+                    stage.fill_rect(pad_x, extra_y0, W - pad_x, extra_y1, theme.ink)
+                    stage.fill_rect(0, extra_y0, 1, extra_y1, theme.line)
+                    stage.fill_rect(W - 1, extra_y0, W, extra_y1, theme.line)
+                    stage.fill_rect(pad_x, extra_y0, pad_x + 1, extra_y1, theme.line)
+                    stage.fill_rect(W - pad_x - 1, extra_y0, W - pad_x, extra_y1, theme.line)
+                if has_pos and pos_w > 0 and pos_h > 0:
+                    new_pos_y = cur_prev_h - pos_from_bot
+                    if new_pos_y != pos_y0 and pos_y0 < cur_prev_h - pad_b:
+                        stage.fill_rect(pos_x, pos_y0, pos_x + pos_w, min(cur_prev_h - pad_b, pos_y0 + pos_h), theme.ink)
+                    if new_pos_y >= tb_h + 2:
+                        stage.blit_src(pos_x, new_pos_y, pos_w, pos_h, pos_x, pos_y0)
+                # Crisp bottom 14px cap (canvas bottom border + rounded BL/BR panel corners).
+                stage.blit_src(0, cur_prev_h - pad_b - 1, W, pad_b + 1, 0, prev_h0 - pad_b - 1)
 
-            # Sliding dock strip at bottom of right_col.
-            dock_top = cur_prev_h + gap
-            vis_h = H - dock_top
-            if vis_h > 2:
-                if not show:
-                    stage.blit_src(0, dock_top, W, min(vis_h, dock_h), 0, prev_h0 + gap)
-                else:
-                    stage.fill_rect(0, dock_top, W, H, theme.panel)
-                    stage.fill_rect(0, dock_top, W, dock_top + 1, theme.line)
-                    stage.fill_rect(0, dock_top, 1, H, theme.line)
-                    stage.fill_rect(W - 1, dock_top, W, H, theme.line)
-                    if vis_h >= 6:
-                        stage.fill_rect(0, H - 1, W, H, theme.line)
+                # Sliding dock strip at bottom of right_col.
+                dock_top = cur_prev_h + gap
+                vis_h = H - dock_top
+                if vis_h > 2:
+                    if not show:
+                        stage.blit_src(0, dock_top, W, min(vis_h, dock_h), 0, prev_h0 + gap)
+                    else:
+                        stage.fill_rect(0, dock_top, W, H, theme.panel)
+                        stage.fill_rect(0, dock_top, W, dock_top + 1, theme.line)
+                        stage.fill_rect(0, dock_top, 1, H, theme.line)
+                        stage.fill_rect(W - 1, dock_top, W, H, theme.line)
+                        if vis_h >= 6:
+                            stage.fill_rect(0, H - 1, W, H, theme.line)
 
-            stage.present()
+                stage.present()
+            except Exception:
+                _release_dock_hires()
+                if self._dock_slide_stage is stage:
+                    self._dock_slide_stage = None
+                stage.close()
+                return
             if u < 1.0:
                 self._dock_slide_job = self.root.after(8, _step)
             else:
-                release_hires_timer()
+                _release_dock_hires()
                 self._dock_slide_stage = None
                 with freeze_redraw(right_col):
                     if show and not dock.winfo_manager():
@@ -3026,6 +3056,22 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     stage.close()
 
         _step()
+
+    def _cancel_perf_dock_slide(self):
+        job = getattr(self, "_dock_slide_job", None)
+        self._dock_slide_job = None
+        if job is not None:
+            try:
+                self.root.after_cancel(job)
+            except tk.TclError:
+                pass
+        if getattr(self, "_dock_slide_hires", False):
+            self._dock_slide_hires = False
+            release_hires_timer()
+        stage = getattr(self, "_dock_slide_stage", None)
+        self._dock_slide_stage = None
+        if stage is not None:
+            stage.close()
 
     def _maybe_trim_ram(self, sample):
         if sys.platform != "win32" or self.status not in ("running", "warning"):
@@ -3433,6 +3479,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         except RuntimeError:
             return False
 
+    def _clear_boss_state(self):
+        tracker = getattr(self, "_boss_tracker", None)
+        if tracker is not None:
+            tracker.clear()
+        self._boss_cull_view = None
+        self._boss_debuff_views = ()
+
     def _handle_boss_frame(self, captured_at, obs):
         cfg = self.settings.get("boss_tracking", {})
         event = self._boss_tracker.update(obs, cfg, captured_at)
@@ -3636,6 +3689,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     stop_event, gray = value
                     if stop_event is self.stop_event and not stop_event.is_set():
                         self._skill_bar_gray = gray
+                        if gray:
+                            self._clear_boss_state()
                 elif kind == "safe_area":
                     if isinstance(value, tuple) and len(value) == 3:
                         stop_event, in_safe_area, area_name = value
@@ -3650,6 +3705,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         self._area_name = area_name
                         if in_safe_area is True:
                             self._player_dead = False
+                            self._clear_boss_state()
                             self._sound_alert_state.reset("buffs_missing")
                 elif kind == "player_dead":
                     stop_event, dead = value
@@ -3659,6 +3715,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             self._player_dead_at = time.monotonic()
                             for tracker in getattr(self, "_effect_trackers", {}).values():
                                 tracker.clear()
+                            self._clear_boss_state()
                             self._hide_overlay()
                         else:
                             self._player_dead = False
@@ -3669,6 +3726,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             perf_mon.record_event("screen", "Game screen opened" if screen_open else "Gameplay resumed")
                         self._game_screen_open = screen_open
                         if screen_open:
+                            self._clear_boss_state()
                             self._sound_alert_state.reset()
                         self.detection_note.config(text="Overlay hidden while gameplay is out of view." if screen_open
                                                    else "Gameplay is back in view. Tracking resumed.")
@@ -3848,6 +3906,13 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     "buffs", self._effect_trackers["buffs"].current(now_tick), thresholds=exp_thresholds,
                 )
                 self._emit_sound_alerts("buffs_expiring", expiring)
+            if self._live_sound_alerts("buffs_missing"):
+                watched = tuple(self.settings["sound_alerts"].get("buffs_missing", ()))
+                in_combat = (self._in_safe_area is not True and not self._skill_bar_gray)
+                missing = self._sound_alert_state.missing_effects(
+                    "buffs", self._effect_trackers["buffs"].current(now_tick), watched, active_area=in_combat,
+                )
+                self._emit_sound_alerts("buffs_missing", missing)
             phase = effect_glow_frame(now_tick)
             if not preview_visible:
                 preview_glow = False

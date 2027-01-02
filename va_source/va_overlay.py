@@ -488,6 +488,21 @@ def _position_globe_rims(canvas):
                                           0, 0, 0x0051)  # Show without resizing or activating.
 
 
+def _set_globe_rim_alpha(canvas, alpha_0_to_1: float):
+    if sys.platform != "win32":
+        return
+    rims = getattr(canvas, "_globe_rims", None)
+    if not rims:
+        return
+    user = ctypes.windll.user32
+    blend = (ctypes.c_ubyte * 4)(0, 0, max(1, min(255, round(255 * alpha_0_to_1))), 1)
+    for hwnd, _, _ in rims:
+        try:
+            user.UpdateLayeredWindow(hwnd, None, None, None, None, None, 0, blend, 2)
+        except Exception:
+            pass
+
+
 def _clear_globe_rims(canvas):
     rims = getattr(canvas, "_globe_rims", None)
     if not rims:
@@ -2522,7 +2537,7 @@ class OverlayRenderer:
             return
         if last_alphas is None or len(last_alphas) != len(surfaces):
             last_alphas = self._overlay_last_fade_alphas = [None] * len(surfaces)
-        for idx, ((window, _canvas), base_alpha) in enumerate(zip(surfaces, base_alphas)):
+        for idx, ((window, canvas), base_alpha) in enumerate(zip(surfaces, base_alphas)):
             eff = max(0.05, min(1.0, round(base_alpha * self._overlay_fade_factor) / 100.0))
             if eff != last_alphas[idx]:
                 last_alphas[idx] = eff
@@ -2530,6 +2545,7 @@ class OverlayRenderer:
                     window.attributes("-alpha", eff)
                 except tk.TclError:
                     pass
+                _set_globe_rim_alpha(canvas, eff)
 
     def _show_overlay(self):
         if getattr(self, "_overlay_shown", False):

@@ -116,8 +116,8 @@ def boss_frame_capture_box(monitor_width: int, monitor_height: int) -> tuple[int
     cx = monitor_width / 2.0
     x0 = max(0, round(cx - 420.0 * scale))
     x1 = min(monitor_width, round(cx + 420.0 * scale))
-    y0 = max(0, round(28.0 * scale))
-    y1 = min(monitor_height, round(195.0 * scale))
+    y0 = max(0, round(8.0 * scale))
+    y1 = min(monitor_height, round(175.0 * scale))
     return (x0, y0, max(x0 + 1, x1), max(y0 + 1, y1))
 
 
@@ -170,14 +170,17 @@ class BossFrameDetector:
 
     @staticmethod
     def _crimson_and_track_masks(bgr: np.ndarray):
-        """Classify crimson boss HP fill pixels and dark depleted HP track pixels."""
+        """Classify live crimson boss HP fill pixels and dark/pending-damage HP track pixels."""
         b = bgr[:, :, 0].astype(np.int16)
         g = bgr[:, :, 1].astype(np.int16)
         r = bgr[:, :, 2].astype(np.int16)
         max_gb = np.maximum(g, b)
-        crimson = (r >= 85) & ((r - max_gb) >= 34) & (r * 10 >= max_gb * 14)
+        # Live ruby HP fill has strong red dominance AND non-zero G/B midtone body,
+        # cleanly separating real HP from the dark smoky red recent-damage ghost tail (G<=4, B<=6).
+        crimson = (r >= 55) & ((r - max_gb) >= 24) & (r * 10 >= max_gb * 14) & ((g >= 7) | (b >= 8))
         max_rgb = np.maximum(r, max_gb)
-        dark_track = (max_rgb <= 54) & (np.abs(r - g) <= 22) & (np.abs(g - b) <= 22)
+        ghost_red = (r >= 14) & (max_gb <= 14) & ((r - max_gb) >= 8)
+        dark_track = ((max_rgb <= 54) & (np.abs(r - g) <= 22) & (np.abs(g - b) <= 22)) | ghost_red
         return crimson, dark_track
 
     def detect_bar(self, frame: np.ndarray, scale: float):
@@ -188,14 +191,22 @@ class BossFrameDetector:
         if w < 120 or h < 36:
             return False, None, None
 
-        # Search upper portion of the capture box where the boss HP bar sits.
-        search_y0 = max(2, int(round(h * 0.06)))
-        search_y1 = min(h - 4, int(round(h * 0.58)))
+        # Search upper portion of the capture box where PoE2's boss HP bar sits (~24..48px at 1080p).
+        search_y0 = max(2, int(round(4.0 * scale)))
+        search_y1 = min(h - 4, int(round(h * 0.56)))
         if search_y1 - search_y0 < 8:
             return False, None, None
         band = frame[search_y0:search_y1, :, :3]
         crimson, dark_track = self._crimson_and_track_masks(band)
+        # Warm peach/gold boss name text ("VARLOCH, THE ASHEN LORD") sits centered inside the bar
+        # over the middle rows; allow it to bridge contiguous track/fill spans without splitting the bar.
+        bb, bg, br = band[:, :, 0].astype(np.int16), band[:, :, 1].astype(np.int16), band[:, :, 2].astype(np.int16)
+        name_text = (br >= 55) & (bg >= 30) & (br >= bg) & (bg >= bb) & ((br - bb) >= 15)
         bar_mask = crimson | dark_track
+        row_mask = bar_mask.copy()
+        mid_x0 = int(round(w * 0.22))
+        mid_x1 = int(round(w * 0.78))
+        row_mask[:, mid_x0:mid_x1] |= name_text[:, mid_x0:mid_x1]
 
         min_w = max(120, int(round(200.0 * scale)))
         max_w = min(w - 4, int(round(780.0 * scale)))
@@ -204,12 +215,11 @@ class BossFrameDetector:
 
         # Find contiguous vertical row band whose rows contain a centered bar span.
         row_spans = []
-        for ry in range(bar_mask.shape[0]):
-            row = bar_mask[ry]
+        for ry in range(row_mask.shape[0]):
+            row = row_mask[ry]
             if int(row.sum()) < min_w:
                 row_spans.append(None)
                 continue
-            # Longest contiguous run (bridging <=3px highlight/notch gaps).
             padded = np.concatenate(([0], row.astype(np.uint8), [0]))
             diff = np.diff(padded)
             starts = np.flatnonzero(diff == 1)
@@ -243,7 +253,7 @@ class BossFrameDetector:
             row_spans.append(best)
 
         min_h = max(6, int(round(7.0 * scale)))
-        max_h = max(min_h + 4, int(round(26.0 * scale)))
+        max_h = max(min_h + 4, int(round(28.0 * scale)))
         best_group = None
         ry = 0
         while ry < len(row_spans):
@@ -263,9 +273,11 @@ class BossFrameDetector:
                 if min_w <= span_w <= max_w:
                     sub_c = crimson[start:ry, x0:x1]
                     sub_t = dark_track[start:ry, x0:x1]
-                    coverage = float((sub_c | sub_t).mean())
+                    sub_m = row_mask[start:ry, x0:x1]
+                    coverage = float(sub_m.mean())
+                    base_cov = float((sub_c | sub_t).mean())
                     red_frac = float(sub_c.mean())
-                    if coverage >= 0.72 and (red_frac >= 0.008 or self._last_bar_rect is not None):
+                    if coverage >= 0.72 and base_cov >= 0.62 and (red_frac >= 0.008 or self._last_bar_rect is not None):
                         score = span_w * coverage + red_frac * 200.0
                         if best_group is None or score > best_group[0]:
                             best_group = (score, x0, search_y0 + start, x1, search_y0 + ry)
@@ -274,13 +286,14 @@ class BossFrameDetector:
             return False, None, None
 
         _, bx0, by0, bx1, by1 = best_group
-        # Check horizontal border contrast just above/below the bar so flat dark screens don't match.
         bar_h = by1 - by0
-        inner_top = by0 + max(1, bar_h // 4)  # lower 75% avoids thin cyan ES top overlay
+        inner_top = by0 + max(1, bar_h // 6)  # avoids thin cyan ES top overlay
         inner_bot = max(inner_top + 1, by1 - 1)
         inner_bgr = frame[inner_top:inner_bot, bx0:bx1, :3]
         inner_crimson, inner_dark = self._crimson_and_track_masks(inner_bgr)
-        if float((inner_crimson | inner_dark).mean()) < 0.70:
+        ib, ig, ir = inner_bgr[:, :, 0].astype(np.int16), inner_bgr[:, :, 1].astype(np.int16), inner_bgr[:, :, 2].astype(np.int16)
+        inner_text = (ir >= 55) & (ig >= 30) & (ir >= ig) & (ig >= ib) & ((ir - ib) >= 15)
+        if float((inner_crimson | inner_dark | inner_text).mean()) < 0.70:
             return False, None, None
         # Require either visible crimson fill OR clear frame border brightness above/below dark track.
         has_red = float(inner_crimson.mean()) >= 0.005
@@ -294,8 +307,15 @@ class BossFrameDetector:
             if edge_luma < 38.0:
                 return False, None, None
 
-        # Measure left-to-right crimson fill percentage.
-        col_red = inner_crimson.mean(axis=0) >= 0.35
+        # Measure left-to-right live crimson HP percentage using rows above/below centered boss name text
+        # so letters drawn across the middle of the bar never create false gaps or false fill.
+        ih = inner_crimson.shape[0]
+        if ih >= 6:
+            top_slice = inner_crimson[:max(2, ih // 3)]
+            bot_slice = inner_crimson[ih - max(2, ih // 4):]
+            col_red = (top_slice.mean(axis=0) >= 0.50) | (bot_slice.mean(axis=0) >= 0.50)
+        else:
+            col_red = inner_crimson.mean(axis=0) >= 0.35
         span = max(1, bx1 - bx0)
         # Smooth with a 3-pixel majority window to survive single-pixel sparkles/notches.
         if span >= 5:
@@ -364,7 +384,9 @@ class BossFrameDetector:
             for y_off in (2.0, 6.0, 10.0, 14.0)
         ))
 
-        watched_set = set(watched) if watched else None
+        watched_set = set(watched) if watched is not None else None
+        if watched_set is not None and not watched_set:
+            return ()
         raw_hits = []
         samples = []
         meta = []
@@ -525,10 +547,11 @@ class BossTracker:
         dropped = []
         gained = []
         if cfg.get("debuffs_enabled", True):
-            watched = set(cfg.get("watched_debuffs", ()))
+            raw_watched = cfg.get("watched_debuffs")
+            watched = set(raw_watched) if raw_watched is not None else None
             seen_now = {}
             for item in obs.debuffs:
-                if watched and item.name not in watched:
+                if watched is not None and item.name not in watched:
                     continue
                 seen_now[item.name] = item.icon_path
 

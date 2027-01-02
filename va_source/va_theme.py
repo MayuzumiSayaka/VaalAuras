@@ -834,7 +834,7 @@ class SmoothCanvasScroller:
                 self.canvas.after_cancel(job)
             except tk.TclError:
                 pass
-        if self._flushing or not self.canvas.winfo_exists():
+        if self._flushing or self._orig_yview is None or not self.canvas.winfo_exists():
             return
         moveto = self._pending_moveto
         units = self._pending_units
@@ -871,6 +871,8 @@ class SmoothCanvasScroller:
         self._flush(_from_timer=True)
 
     def yview(self, *args):
+        if self._orig_yview is None:
+            return (0.0, 1.0) if not args else None
         if not args:
             return self._orig_yview()
         if not self._in_glide_step:
@@ -900,16 +902,21 @@ class SmoothCanvasScroller:
 
     def _step_glide(self, *, first_tick: bool = False):
         self._glide_job = None
-        if not self.canvas.winfo_exists() or self._glide_target is None:
+        if self._orig_yview is None or not self.canvas.winfo_exists() or self._glide_target is None:
             self._glide_target = None
+            self._set_glide_hires(False)
             return
         try:
             lo, hi = self._orig_yview()
         except tk.TclError:
             self._glide_target = None
+            self._set_glide_hires(False)
             return
-        bbox = self.canvas.bbox("all")
-        total_h = max(1.0, float(bbox[3] - bbox[1])) if bbox else 1000.0
+        total_h = getattr(self, "_glide_total_h", 0.0)
+        if total_h <= 1.0:
+            bbox = self.canvas.bbox("all")
+            total_h = max(1.0, float(bbox[3] - bbox[1])) if bbox else 1000.0
+            self._glide_total_h = total_h
         max_lo = max(0.0, 1.0 - (hi - lo))
         target = max(0.0, min(max_lo, self._glide_target))
         self._glide_target = target
@@ -957,6 +964,7 @@ class SmoothCanvasScroller:
                 return
             bbox = self.canvas.bbox("all")
             total_h = max(1.0, float(bbox[3] - bbox[1])) if bbox else 1000.0
+            self._glide_total_h = total_h
             try:
                 yinc = float(self.canvas.cget("yscrollincrement") or 0)
             except (tk.TclError, ValueError, TypeError):

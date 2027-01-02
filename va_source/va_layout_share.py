@@ -90,10 +90,13 @@ def _merge_anchors(settings, current, incoming, sections, custom_targets):
             return None
         return key
 
+    effective = set(sections)
+    if not effective.isdisjoint(("charms", "flasks", "positioning")):
+        effective.add("utility")
     anchors = {key: link for key, link in settings["layout_anchors"].items()
-               if _anchor_section(key, current) not in sections and _anchor_section(key, settings) not in sections}
+               if _anchor_section(key, current) not in effective and _anchor_section(key, settings) not in effective}
     for key, links in incoming["layout_anchors"].items():
-        if _anchor_section(key, incoming) not in sections:
+        if _anchor_section(key, incoming) not in effective:
             continue
         moved = {role: {**link, "target": target} for role, link in links.items()
                  if (target := remap(link["target"])) is not None}
