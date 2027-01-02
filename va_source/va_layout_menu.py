@@ -5,7 +5,7 @@ from tkinter import ttk
 
 from va_layout_share import IMPORT_SECTIONS
 from va_theme import SmoothCanvasScroller, get_app_theme, text_area_options
-from va_ui_kit import RoundedEntry
+from va_ui_kit import RoundedButton, RoundedEntry, RoundedFrame
 
 
 class LayoutMenu:
@@ -14,6 +14,7 @@ class LayoutMenu:
         self.canvas = canvas
         self.theme = theme or get_app_theme()
         self.frame = None
+        self.content = None
 
     def dismiss(self, restore_focus=True):
         if self.frame is None:
@@ -21,6 +22,7 @@ class LayoutMenu:
         self.frame.grab_release()
         self.frame.destroy()
         self.frame = None
+        self.content = None
         if restore_focus:
             self.canvas.focus_set()
         return True
@@ -29,8 +31,17 @@ class LayoutMenu:
         theme = self.theme
         self.dismiss(restore_focus=False)
         self.location = (x, y)
-        self.frame = tk.Frame(self.window, bg=theme.panel, padx=5, pady=5,
-                              highlightbackground=theme.panel_glow, highlightthickness=1)
+        try:
+            raw_bg = self.window.cget("bg")
+        except tk.TclError:
+            raw_bg = ""
+        outer_bg = raw_bg if (isinstance(raw_bg, str) and raw_bg.startswith("#") and len(raw_bg) == 7) else theme.bg
+        self.frame = RoundedFrame(
+            self.window, bg=theme.panel, border=theme.panel_glow, outer_bg=outer_bg,
+            radius=8, padx=6, pady=6,
+        )
+        self.content = tk.Frame(self.frame, bg=theme.panel, bd=0, highlightthickness=0)
+        self.content.pack(fill="both", expand=True)
         self.frame.bind("<Button-1>", self._outside)
         self.frame.bind("<Button-3>", self._outside)
 
@@ -56,17 +67,18 @@ class LayoutMenu:
 
     def _page(self, title, entries, back=None):
         theme = self.theme
-        for child in self.frame.winfo_children():
+        host = self.content
+        for child in host.winfo_children():
             child.destroy()
-        tk.Frame(self.frame, bg=theme.panel_glow, height=2).pack(fill="x", pady=(0, 3))
-        header = tk.Label(self.frame, text=title, bg=theme.panel, fg=theme.accent, anchor="w", padx=7, pady=5,
+        tk.Frame(host, bg=theme.panel_glow, height=2).pack(fill="x", pady=(0, 3))
+        header = tk.Label(host, text=title, bg=theme.panel, fg=theme.accent, anchor="w", padx=7, pady=5,
                           font=("Segoe UI", 9, "bold"))
         header.pack(fill="x")
-        tk.Frame(self.frame, bg=theme.line, height=1).pack(fill="x")
+        tk.Frame(host, bg=theme.line, height=1).pack(fill="x")
         if back is not None:
             entries = [("‹  Back", back), *entries]
         height = min(max(1, len(entries)) * 27, max(80, self.window.winfo_height() - 65), 384)
-        body = tk.Frame(self.frame, bg=theme.panel)
+        body = tk.Frame(host, bg=theme.panel)
         body.pack(fill="x")
         listing = tk.Canvas(body, width=224, height=height, bg=theme.panel, highlightthickness=0)
         listing.pack(side="left", fill="x", expand=True)
@@ -130,12 +142,13 @@ class LayoutMenu:
     def edit_number(self, x, y, title, value, low, high, apply):
         theme = self.theme
         self._start(x, y)
-        tk.Label(self.frame, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5).pack(anchor="w")
-        field = RoundedEntry(self.frame, theme, width=22, bg=theme.panel_3, outer_bg=theme.panel, padx=6, pady=3)
+        host = self.content
+        tk.Label(host, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5).pack(anchor="w")
+        field = RoundedEntry(host, theme, width=22, bg=theme.panel_3, outer_bg=theme.panel, padx=6, pady=3)
         field.insert(0, str(value))
         field.selection_range(0, "end")
         field.pack(fill="x", padx=7)
-        hint = tk.Label(self.frame, text="", bg=theme.panel, fg=theme.red, pady=4)
+        hint = tk.Label(host, text="", bg=theme.panel, fg=theme.red, pady=4)
         hint.pack()
 
         def submit(_event=None):
@@ -150,18 +163,21 @@ class LayoutMenu:
             hint.configure(text=f"Enter a whole number from {low} to {high}.")
             return "break"
 
-        tk.Button(self.frame, text="Apply", command=submit, bg=theme.panel_3, fg=theme.text,
-                  activebackground=theme.btn_hover, activeforeground=theme.text, relief="flat").pack(fill="x", padx=7)
+        RoundedButton(
+            host, "Apply", submit, theme, primary=True, compact=True, radius=6,
+            outer_bg=theme.panel, font_size=9, padx=12, pady=4,
+        ).pack(fill="x", padx=7, pady=(0, 2))
         field.bind("<Return>", submit)
         self._place(field)
 
     def edit_text(self, x, y, title, value, apply, *, hint="", max_length=32, action_label="Save"):
         theme = self.theme
         self._start(x, y)
-        tk.Frame(self.frame, bg=theme.panel_glow, height=2).pack(fill="x", pady=(0, 3))
-        tk.Label(self.frame, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5,
+        host = self.content
+        tk.Frame(host, bg=theme.panel_glow, height=2).pack(fill="x", pady=(0, 3))
+        tk.Label(host, text=title, bg=theme.panel, fg=theme.accent, padx=7, pady=5,
                  font=("Segoe UI", 9, "bold")).pack(anchor="w")
-        field = RoundedEntry(self.frame, theme, width=26, bg=theme.panel_3, outer_bg=theme.panel, padx=6, pady=3)
+        field = RoundedEntry(host, theme, width=26, bg=theme.panel_3, outer_bg=theme.panel, padx=6, pady=3)
         field.insert(0, str(value or ""))
         field.selection_range(0, "end")
         field.pack(fill="x", padx=7)
@@ -172,14 +188,16 @@ class LayoutMenu:
             apply(cleaned)
             return "break"
 
-        actions = tk.Frame(self.frame, bg=theme.panel)
-        actions.pack(fill="x", padx=7, pady=(4, 2))
-        tk.Button(actions, text=action_label, command=submit, bg=theme.primary, fg=theme.primary_fg,
-                  activebackground=theme.primary_hover, activeforeground=theme.primary_fg,
-                  relief="flat", padx=8, pady=3, font=("Segoe UI", 9, "bold")).pack(side="left")
-        tk.Button(actions, text="Cancel", command=self.dismiss, bg=theme.panel_3, fg=theme.text,
-                  activebackground=theme.btn_hover, activeforeground=theme.text,
-                  relief="flat", padx=8, pady=3, font=("Segoe UI", 9)).pack(side="left", padx=(6, 0))
+        actions = tk.Frame(host, bg=theme.panel)
+        actions.pack(fill="x", padx=7, pady=(6, 2))
+        RoundedButton(
+            actions, action_label, submit, theme, primary=True, compact=True, radius=6,
+            outer_bg=theme.panel, font_size=9, padx=10, pady=4,
+        ).pack(side="left")
+        RoundedButton(
+            actions, "Cancel", self.dismiss, theme, compact=True, radius=6,
+            outer_bg=theme.panel, font_size=9, padx=10, pady=4,
+        ).pack(side="left", padx=(6, 0))
         field.bind("<Return>", submit)
         field.bind("<Escape>", lambda _event: self.dismiss() and "break")
         self._place(field)
@@ -193,22 +211,31 @@ class LayoutMenu:
             loc = (max(24, (self.window.winfo_width() - 440) // 2),
                    max(24, (self.window.winfo_height() - 320) // 2))
         self._start(*loc)
-        frame = self.frame
+        frame = self.content
         heading = title or ("Export layout" if exporting else "Import layout")
         tk.Label(frame, text=heading, bg=theme.panel, fg=theme.accent, font=("Segoe UI", 10, "bold")).pack(anchor="w", padx=5)
-        field = tk.Text(
-            frame, width=54, height=5, wrap="char", undo=not exporting, padx=5, pady=5,
-            **text_area_options(theme, font=("Consolas", 9)),
+        field_wrap = RoundedFrame(
+            frame, bg=theme.panel_3, border=theme.line, outer_bg=theme.panel,
+            radius=6, padx=6, pady=4,
         )
-        field.pack(fill="x", padx=5, pady=6)
+        field_wrap.pack(fill="x", padx=5, pady=6)
+        text_opts = text_area_options(theme, font=("Consolas", 9))
+        text_opts.update(bg=theme.panel_3, bd=0, highlightthickness=0)
+        field = tk.Text(
+            field_wrap, width=54, height=5, wrap="char", undo=not exporting, padx=2, pady=2,
+            **text_opts,
+        )
+        field.pack(fill="both", expand=True)
         sections = {}
         choices_wrap = None
         detected_type = {"value": None}
 
         preview_frame = preview_title = preview_body = None
         if not exporting and preview_code is not None:
-            preview_frame = tk.Frame(frame, bg=theme.panel_2, padx=8, pady=6,
-                                     highlightbackground=theme.line, highlightthickness=1)
+            preview_frame = RoundedFrame(
+                frame, bg=theme.panel_2, border=theme.line, outer_bg=theme.panel,
+                radius=6, padx=8, pady=6,
+            )
             preview_title = tk.Label(preview_frame, text="", bg=theme.panel_2, fg=theme.accent,
                                      font=("Segoe UI", 9, "bold"), anchor="w", justify="left")
             preview_title.pack(anchor="w", fill="x")
@@ -309,17 +336,19 @@ class LayoutMenu:
                 self.dismiss()
 
         actions = tk.Frame(frame, bg=theme.panel)
-        actions.pack(fill="x", padx=5)
+        actions.pack(fill="x", padx=5, pady=(4, 0))
         submit_text = "Copy code" if exporting else ("Import selected" if show_sections else "Import bar")
-        submit_button = tk.Button(actions, text=submit_text, command=submit,
-                                  bg=theme.primary, fg=theme.primary_fg, activebackground=theme.primary_hover,
-                                  activeforeground=theme.primary_fg,
-                                  state="disabled" if (export_error or (not exporting and not show_sections)) else "normal",
-                                  relief="flat", padx=8, pady=4)
+        submit_button = RoundedButton(
+            actions, submit_text, submit, theme, primary=True, compact=True, radius=6,
+            outer_bg=theme.panel, font_size=9, padx=10, pady=4,
+        )
+        if export_error or (not exporting and not show_sections):
+            submit_button.configure(state="disabled")
         submit_button.pack(side="left")
-        tk.Button(actions, text="Close" if exporting else "Cancel", command=self.dismiss,
-                  bg=theme.panel_3, fg=theme.text, activebackground=theme.btn_hover, activeforeground=theme.text,
-                  relief="flat", padx=8, pady=4).pack(side="left", padx=5)
+        RoundedButton(
+            actions, "Close" if exporting else "Cancel", self.dismiss, theme,
+            compact=True, radius=6, outer_bg=theme.panel, font_size=9, padx=10, pady=4,
+        ).pack(side="left", padx=6)
         note.pack(anchor="w", padx=5)
         field.bind("<Control-a>", select_all)
         field.bind("<Escape>", lambda _event: self.dismiss() and "break")

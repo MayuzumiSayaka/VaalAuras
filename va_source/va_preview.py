@@ -6,6 +6,8 @@ import tkinter as tk
 from collections import defaultdict
 from tkinter import ttk
 
+from PIL import Image, ImageDraw
+
 from va_boss_tracking import BOSS_ICON_SIZE_RANGE
 from va_charms import sample_charms
 from va_config import (
@@ -62,14 +64,16 @@ from va_overlay import (
 )
 from va_perf_monitor import PerfGraphWidget
 from va_preview_layer import PreviewOpacityLayer
-from va_theme import get_app_theme, render_modern_canvas_backdrop, text_field_options
+from va_theme import get_app_theme, hex_to_rgba, render_modern_canvas_backdrop, text_field_options
 from va_ui_kit import (
     RoundedButton,
     RoundedFrame,
     SegmentedControl,
+    is_rounded_ui,
     make_rounded_pill_label,
     mix_hex,
     render_vector_icon,
+    ui_radius,
 )
 
 
@@ -194,13 +198,13 @@ class LayoutPreview:
         # Clipping host frame keeps self.preview pinned at (0,0) during live window drags so
         # Tk's Canvas ConfigureNotify never repaints all 500+ items on every resize pixel.
         self._preview_host = tk.Frame(
-            parent, bg=theme.ink, bd=0,
-            highlightthickness=1, highlightbackground=theme.line, highlightcolor=theme.line,
+            parent, bg=theme.panel, bd=0, highlightthickness=0,
         )
         self.preview = tk.Canvas(
             self._preview_host, bg=theme.ink, bd=0, width=120, height=120, takefocus=True,
             highlightthickness=0,
         )
+        self._preview_corner_cache = {}
         self._preview_alpha_layers = {}
         self._preview_layout_menu = LayoutMenu(self.root, self.preview, theme=theme)
         self.preview.bind("<ButtonPress-1>", self._preview_press)
@@ -349,14 +353,14 @@ class LayoutPreview:
             self._preview_resize_job = None
             if not self._preview_host.winfo_exists() or getattr(self, "_nav_sliding", False):
                 return
-            iw = max(2, self._preview_host.winfo_width() - 2)
-            ih = max(2, self._preview_host.winfo_height() - 2)
+            iw = max(2, self._preview_host.winfo_width())
+            ih = max(2, self._preview_host.winfo_height())
             _apply_preview_viewport(iw, ih)
             self._refresh_preview()
 
         def _on_preview_host_configure(event):
-            new_w = max(2, getattr(event, "width", 0) - 2)
-            new_h = max(2, getattr(event, "height", 0) - 2)
+            new_w = max(2, getattr(event, "width", 0))
+            new_h = max(2, getattr(event, "height", 0))
             old_w, old_h = self._preview_last_w, self._preview_last_h
             if new_w == old_w and new_h == old_h:
                 return
@@ -375,6 +379,11 @@ class LayoutPreview:
                     pass
             self._preview_resize_job = self._preview_host.after(85, _flush_preview_resize)
 
+        def _refresh_preview_corners():
+            self._last_preview_sig = None
+            self._refresh_preview()
+
+        self._preview_host.refresh_corners = _refresh_preview_corners
         self._preview_host.bind("<Configure>", _on_preview_host_configure)
         self._preview_host.after_idle(
             lambda: _flush_preview_resize() if self._preview_host.winfo_exists() else None
@@ -943,18 +952,36 @@ class LayoutPreview:
             canvas.create_line(ox - s, cy, ox + s, cy, fill=theme.reticle_mid)
             canvas.create_line(ox, cy - s, ox, cy + s, fill=theme.reticle_mid)
 
+        def _draw_bracket(x0, y0, dx, dy, arm, radius, color):
+            if radius <= 0:
+                canvas.create_line(x0 + arm * dx, y0, x0, y0, x0, y0 + arm * dy, fill=color, width=1)
+                return
+            r = min(radius, arm - 1)
+            cx0, cy0 = x0 + r * dx, y0 + r * dy
+            pts = [x0 + arm * dx, y0]
+            steps = 6
+            for i in range(steps + 1):
+                theta = (math.pi / 2.0) * (i / steps)
+                # Sweep from (cx0, y0) around the corner to (x0, cy0).
+                px = cx0 - math.sin(theta) * r * dx
+                py = cy0 - math.cos(theta) * r * dy
+                pts.extend((px, py))
+            pts.extend((x0, y0 + arm * dy))
+            canvas.create_line(*pts, fill=color, width=1)
+
+        rounded_ui = is_rounded_ui()
+        outer_r = 6 if rounded_ui else 0
+        inner_r = 3 if rounded_ui else 0
         for x, dx in ((10, 1), (width - 11, -1)):
             for y, dy in ((10, 1), (height - 11, -1)):
-                canvas.create_line(x + 22 * dx, y, x, y, x, y + 22 * dy, fill=theme.corner_accent, width=1)
+                _draw_bracket(x, y, dx, dy, 22, outer_r, theme.corner_accent)
                 if shape == "halo":
-                    canvas.create_line(x + 15 * dx, y + 5 * dy, x + 5 * dx, y + 5 * dy,
-                                       x + 5 * dx, y + 15 * dy, fill=theme.reticle_mid)
+                    _draw_bracket(x + 5 * dx, y + 5 * dy, dx, dy, 10, inner_r, theme.reticle_mid)
                     canvas.create_polygon(x + 9 * dx, y + 7 * dy, x + 11 * dx, y + 9 * dy,
                                           x + 9 * dx, y + 11 * dy, x + 7 * dx, y + 9 * dy,
                                           fill=theme.corner_accent, outline="")
                 elif shape == "compass":
-                    canvas.create_line(x + 16 * dx, y + 6 * dy, x + 6 * dx, y + 6 * dy,
-                                       x + 6 * dx, y + 16 * dy, fill=theme.reticle_mid)
+                    _draw_bracket(x + 6 * dx, y + 6 * dy, dx, dy, 10, inner_r, theme.reticle_mid)
                     canvas.create_oval(x + 4 * dx - 2, y + 4 * dy - 2, x + 4 * dx + 2, y + 4 * dy + 2,
                                        outline=theme.corner_accent, width=1)
                     canvas.create_line(x + 18 * dx, y + 3 * dy, x + 18 * dx, y - 1 * dy, fill=theme.corner_accent)
@@ -965,15 +992,72 @@ class LayoutPreview:
                     canvas.create_line(x + 10 * dx, y + 7 * dy, x + 18 * dx, y + 5 * dy, fill=theme.reticle_mid)
                     canvas.create_line(x + 7 * dx, y + 10 * dy, x + 5 * dx, y + 18 * dy, fill=theme.reticle_mid)
                 elif shape == "crosshair":
-                    canvas.create_line(x + 15 * dx, y + 4 * dy, x + 4 * dx, y + 4 * dy,
-                                       x + 4 * dx, y + 15 * dy, fill=theme.reticle_mid)
-                    canvas.create_rectangle(x + 6 * dx, y + 6 * dy, x + 8 * dx, y + 8 * dy,
-                                            fill=theme.corner_accent, outline="")
+                    _draw_bracket(x + 4 * dx, y + 4 * dy, dx, dy, 11, inner_r, theme.reticle_mid)
+                    if rounded_ui:
+                        canvas.create_oval(x + 6 * dx, y + 6 * dy, x + 8 * dx, y + 8 * dy,
+                                           fill=theme.corner_accent, outline="")
+                    else:
+                        canvas.create_rectangle(x + 6 * dx, y + 6 * dy, x + 8 * dx, y + 8 * dy,
+                                                fill=theme.corner_accent, outline="")
                 else:
                     # Stepped Vaal Mesoamerican corner fret
                     canvas.create_line(x + 14 * dx, y + 4 * dy, x + 14 * dx, y + 8 * dy,
                                        x + 8 * dx, y + 8 * dy, x + 8 * dx, y + 14 * dy,
                                        x + 4 * dx, y + 14 * dy, fill=theme.reticle_mid)
+
+    def _get_preview_corner_masks(self, radius: int, outer_bg: str, border_color: str):
+        key = (radius, outer_bg, border_color)
+        cache = getattr(self, "_preview_corner_cache", None)
+        if cache is None:
+            cache = self._preview_corner_cache = {}
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        aa = 4
+        span = radius + 2
+        full = span * 2
+        sw = full * aa
+        im = Image.new("RGBA", (sw, sw), hex_to_rgba(outer_bg, 255))
+        draw = ImageDraw.Draw(im)
+        inset = aa // 2
+        draw.rounded_rectangle(
+            (inset, inset, sw - 1 - inset, sw - 1 - inset),
+            radius=radius * aa,
+            fill=(0, 0, 0, 0),
+            outline=hex_to_rgba(border_color, 255),
+            width=aa,
+        )
+        small = im.resize((full, full), Image.Resampling.LANCZOS)
+        sprites = tuple(
+            ImageTk.PhotoImage(small.crop(box), master=self.preview)
+            for box in (
+                (0, 0, span, span),
+                (span, 0, full, span),
+                (0, span, span, full),
+                (span, span, full, full),
+            )
+        )
+        if len(cache) > 12:
+            cache.clear()
+        cache[key] = (span, sprites)
+        return span, sprites
+
+    def _draw_preview_border(self, width: int, height: int):
+        theme = self._preview_theme()
+        canvas = self.preview
+        r = ui_radius(10)
+        if r > 0 and ImageTk is not None and min(width, height) > 2 * (r + 2):
+            span, (nw, ne, sw, se) = self._get_preview_corner_masks(r, theme.panel, theme.line)
+            canvas.create_image(0, 0, image=nw, anchor="nw", tags="preview_border")
+            canvas.create_image(width - span, 0, image=ne, anchor="nw", tags="preview_border")
+            canvas.create_image(0, height - span, image=sw, anchor="nw", tags="preview_border")
+            canvas.create_image(width - span, height - span, image=se, anchor="nw", tags="preview_border")
+            canvas.create_line(span, 0, width - span, 0, fill=theme.line, width=1, tags="preview_border")
+            canvas.create_line(span, height - 1, width - span, height - 1, fill=theme.line, width=1, tags="preview_border")
+            canvas.create_line(0, span, 0, height - span, fill=theme.line, width=1, tags="preview_border")
+            canvas.create_line(width - 1, span, width - 1, height - span, fill=theme.line, width=1, tags="preview_border")
+        else:
+            canvas.create_rectangle(0, 0, width - 1, height - 1, outline=theme.line, width=1, tags="preview_border")
 
     def _preview_module_canvas(self, module, opacity):
         if opacity == 0:
@@ -1157,12 +1241,13 @@ class LayoutPreview:
             if canvases[module] is None:
                 x, y, w, h = self._effect_slot_rects[slot]
                 canvas.create_rectangle(x, y, x + w, y + h, outline=theme.accent_hi, dash=(3, 3))
+        self._draw_preview_border(width, height)
         self._sync_preview_position(layout)
 
     def _refresh_preview(self, effect_views=None, glow_phase=None):
         host = getattr(self, "_preview_host", None)
         if host is not None and host.winfo_exists():
-            hw, hh = host.winfo_width() - 2, host.winfo_height() - 2
+            hw, hh = host.winfo_width(), host.winfo_height()
             if hw >= 2 and hh >= 2 and getattr(self, "_preview_resize_job", None) is None and not getattr(self, "_nav_sliding", False):
                 apply_vp = getattr(self, "_apply_preview_viewport", None)
                 if callable(apply_vp):
@@ -1191,7 +1276,7 @@ class LayoutPreview:
         signature = (
             width, height, sample, hidden_bars, hidden_skills,
             self._drag_source, self._drag_target, drag_view, self._selected_bars, self._selected_effect_slots,
-            self._selected_skill_elements, self._ui_dirty_counter,
+            self._selected_skill_elements, self._ui_dirty_counter, is_rounded_ui(),
             tuple(self.settings["overlay_alpha"][module] for module in OVERLAY_ALPHA_MODULES),
         )
         if signature != self._last_preview_sig:

@@ -25,7 +25,10 @@ from va_layout_anchors import (
 from va_layout_menu import LayoutMenu
 from va_linux import toplevel_window_id as _linux_toplevel_window_id
 from va_theme import KEY, build_ornament_rail, build_panel_sheen, get_app_theme, hex_to_rgba, render_header_backdrop, text_field_options
-from va_ui_kit import RoundedButton, RoundedFrame, TogglePill, mix_hex, render_vector_icon, ui_radius
+from va_ui_kit import (
+    RoundedButton, RoundedFrame, TogglePill, make_rounded_pill_label, mix_hex,
+    render_vector_icon, rounded_rect_points, ui_radius,
+)
 
 
 GRID_SIZES = {"Small": (16, LAYOUT_GRID), "Medium": (32, 8), "Large": (64, 16)}
@@ -250,8 +253,11 @@ class LayoutEditor:
         self.query = tk.StringVar(self.window)
         self._build_toolbar_header(panel, logo, wordmark, theme, layouts, position_entries)
         self.panel = panel
-        self.tab = tk.Label(self.window, text="Layout controls", bg=theme.panel, fg=theme.accent,
-                            padx=12, pady=3, highlightthickness=1, highlightbackground=theme.panel_glow)
+        self.tab = make_rounded_pill_label(
+            self.window, "Layout controls", bg=theme.panel, fg=theme.accent,
+            border=theme.panel_glow, outer_bg=canvas_bg, font_size=9, bold=True,
+            padx=12, pady=4, radius=7,
+        )
         self.tab.bind("<Enter>", lambda _: self.expand_toolbar())
         panel.bind("<Leave>", lambda _: self.window.after_idle(self.update_toolbar))
 
@@ -899,12 +905,22 @@ class LayoutEditor:
                 gap_txt = f"Center gap · {gap_px} px"
                 gw, gh = max(116, len(gap_txt) * 6 + 20), 22
                 gy = max(62, cy - 48)
-                c.create_rectangle(
-                    cx - gw // 2, gy - gh // 2, cx + gw // 2, gy + gh // 2,
-                    fill=mix_hex(theme.panel, theme.accent, 0.14),
-                    outline=mix_hex(theme.panel, theme.accent, 0.65),
-                    width=1, tags="handles",
-                )
+                gap_r = ui_radius(7)
+                if gap_r > 0:
+                    c.create_polygon(
+                        rounded_rect_points(cx - gw // 2, gy - gh // 2, cx + gw // 2, gy + gh // 2, gap_r),
+                        smooth=False,
+                        fill=mix_hex(theme.panel, theme.accent, 0.14),
+                        outline=mix_hex(theme.panel, theme.accent, 0.65),
+                        width=1, tags="handles",
+                    )
+                else:
+                    c.create_rectangle(
+                        cx - gw // 2, gy - gh // 2, cx + gw // 2, gy + gh // 2,
+                        fill=mix_hex(theme.panel, theme.accent, 0.14),
+                        outline=mix_hex(theme.panel, theme.accent, 0.65),
+                        width=1, tags="handles",
+                    )
                 c.create_text(cx, gy, text=gap_txt, fill=theme.accent_hi, font=("Segoe UI", 8, "bold"), tags="handles")
         if not self.scene_revealed:
             c.itemconfigure("handles", state="hidden")
