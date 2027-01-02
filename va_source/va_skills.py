@@ -630,7 +630,7 @@ def _localize_glory_border(crop, nom_box, *, expected_side=None, warm_bleed=Fals
             for b in bots:
                 side = b - t
                 if lo_s <= side <= hi_s:
-                    for delta in ((0, -1, 1) if warm_bleed else (0,)):
+                    for delta in ([0, -1, 1] if warm_bleed else [0]):
                         x0_c = r - side + delta
                         if x0_c >= d1:
                             q3_cands.append((x0_c, t, r, b))

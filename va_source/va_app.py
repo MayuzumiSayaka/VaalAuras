@@ -46,6 +46,7 @@ from va_config import (
     clean_globe_assignments,
     clean_int_map,
     resource_globe_members,
+    ui_corners_mode,
     BAR_TEXT_ANCHORS,
     BAR_TEXT_FORMATS,
     BAR_W,
@@ -183,6 +184,7 @@ from va_sound_alerts import (
 from va_onboarding import FirstRunSetupDialog
 from va_theme import build_panel_sheen, render_modern_canvas_backdrop
 from va_tray import SystemTrayIcon, clear_window_taskbar_identity, tray_supported
+from va_ui_kit import Win32SlideStage, release_hires_timer
 from va_watchdog import hideout_button_area
 from va_updater import (
     UPDATE_CHECK_INTERVAL_SECONDS,
