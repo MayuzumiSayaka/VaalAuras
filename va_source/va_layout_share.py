@@ -10,10 +10,10 @@ from copy import deepcopy
 
 from va_config import (
     BADGE_OPACITY_RANGE, CUSTOM_EFFECT_BARS, CUSTOM_EFFECT_BARS_PER_KIND, DEBUFF_LAYOUT_RANGES, DEFAULT_APP_THEME,
-    DEFAULT_SETTINGS, EFFECT_DISPLAY_MODES, EFFECT_GROUPS, EFFECT_SLOT_KEYS, ICON_SLOT_GROUPS,
+    DEFAULT_SETTINGS, EFFECT_BAR_WIDTH_RANGE, EFFECT_DISPLAY_MODES, EFFECT_GROUPS, EFFECT_SLOT_KEYS, ICON_SLOT_GROUPS,
     LAYOUT_CONFIG_MODULES, OVERLAY_ALPHA_MODULES, RESOURCE_BORDER_GLOW_KEYS, RESOURCE_CONDITIONAL_COLOR_KEYS,
-    STAT_NAMES, TIMER_TEXT_RANGES, active_stack_bars, available_custom_effect_bar, effect_bar_label, new_effect_bar,
-    overlay_theme,
+    STAT_NAMES, TIMER_TEXT_RANGES, active_stack_bars, available_custom_effect_bar, clean_int_map, effect_bar_label,
+    new_effect_bar, overlay_theme,
 )
 from va_debuff_rules import normalize_debuff_rules
 from va_layout_presets import BAR_SIZE_FIELDS, CHARM_LAYOUT_FIELDS, FLASK_LAYOUT_FIELDS, LAYOUT_SLOTS, POSITION_FIELDS, layout_slot_label
@@ -24,14 +24,14 @@ BAR_PREFIX = "VaalAurasBar1:"
 MAX_SETTINGS_BYTES = 2 * 1024 * 1024
 MAX_CODE_LENGTH = len(PREFIX) + (MAX_SETTINGS_BYTES * 4 // 3) + 4096
 IMPORT_SECTIONS = ("bars", "skills", "buffs", "debuffs", "charms", "flasks", "positioning")
-EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "icons_per_row", "column_gap", "row_gap",
-                           "cd_text_x", "cd_text_y")
+EFFECT_PLACEMENT_FIELDS = ("positions", "slot_size", "slot_sizes", "bar_widths", "icons_per_row",
+                           "column_gap", "row_gap", "cd_text_x", "cd_text_y")
 _OPTIONAL_KEYS = frozenset((
     "show_flasks", "flasks", "sound_alerts", "detection_system", "gpu_device", "app_theme",
     "layout_specific_config", "perf_monitor", "death_recap", "combat_fade", "boss_tracking",
     "low_mana", "low_shield", "low_ward",
     "overlay_alpha", "hotkeys", "last_manual_update_check",
-    "resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
+    "resource_display", "resource_globe_size", "resource_globe_sizes", "resource_globe_order", "resource_globe_texture",
     "resource_globe_single", "resource_globe_top", "show_skill_change_alerts", "auto_switch_layout",
     "minimize_to_tray", "auto_save_logs", "auto_save_log_dir", "auto_start_on_poe2",
     *RESOURCE_BORDER_GLOW_KEYS, *RESOURCE_CONDITIONAL_COLOR_KEYS,
@@ -139,6 +139,7 @@ def select_layout_settings(current, incoming, sections):
     for key in ("low_mana", "low_shield", "low_ward", "resource_display", "resource_globe_size", "resource_globe_order",
                 "resource_globe_texture", "show_skill_change_alerts", "auto_switch_layout"):
         incoming.setdefault(key, deepcopy(DEFAULT_SETTINGS[key]))
+    incoming.setdefault("resource_globe_sizes", {})
     incoming.setdefault("resource_globe_single", {})
     incoming.setdefault("resource_globe_top", {})
     incoming["overlay_alpha"] = {**DEFAULT_SETTINGS["overlay_alpha"], **incoming.get("overlay_alpha", {})}
@@ -152,13 +153,18 @@ def select_layout_settings(current, incoming, sections):
                 "flask_low_glow", "charm_empty_glow", *RESOURCE_BORDER_GLOW_KEYS):
         incoming["colors"].setdefault(key, DEFAULT_SETTINGS["colors"][key])
     incoming["charms"].setdefault("empty_glow", False)
+    incoming["charms"].setdefault("slot_sizes", {})
     incoming["flasks"].setdefault("low_threshold", DEFAULT_SETTINGS["flasks"]["low_threshold"])
     incoming["flasks"].setdefault("low_glow", False)
+    incoming["flasks"].setdefault("slot_sizes", {})
+    incoming["skills"].setdefault("slot_sizes", {})
     for group in (*EFFECT_GROUPS, *CUSTOM_EFFECT_BARS):
         if isinstance(incoming.get(group), dict):
             incoming[group].setdefault("display_mode", "Icons")
             incoming[group].setdefault("bar_width", DEFAULT_SETTINGS["buffs"]["bar_width"])
             incoming[group].setdefault("bar_color", "")
+            incoming[group].setdefault("slot_sizes", {})
+            incoming[group].setdefault("bar_widths", {})
     if sections == supported:
         for key in ("monitor", "poll_delay", "skipped_update_version"):
             incoming[key] = current.get(key, DEFAULT_SETTINGS[key])
@@ -206,7 +212,8 @@ def select_layout_settings(current, incoming, sections):
             settings["bar_styles"][name] = _section_settings(settings["bar_styles"][name], style,
                                                             BAR_SIZE_FIELDS, positioning)
         if positioning:
-            for field in ("bar_order_left", "bar_order_right", "bar_positions", "resource_globe_size"):
+            for field in ("bar_order_left", "bar_order_right", "bar_positions",
+                          "resource_globe_size", "resource_globe_sizes"):
                 settings[field] = incoming[field]
 
     if "skills" in sections:
@@ -215,7 +222,7 @@ def select_layout_settings(current, incoming, sections):
         skills.setdefault("exerted_counters", {})
         settings["skills"] = _section_settings(
             settings["skills"], skills,
-            ("separate_slots", "slot_size", "gap", "cd_text_x", "cd_text_y", "key_text_x", "key_text_y"),
+            ("separate_slots", "slot_size", "slot_sizes", "gap", "cd_text_x", "cd_text_y", "key_text_x", "key_text_y"),
             positioning,
         )
         if not positioning:
@@ -359,6 +366,10 @@ def encode_effect_bar(settings, group, *, name="") -> str:
     }
     for field in (*DEBUFF_LAYOUT_RANGES, *TIMER_TEXT_RANGES, "badge_opacity"):
         exported[field] = bar.get(field, defaults[field])
+    if bar.get("slot_sizes"):
+        exported["slot_sizes"] = dict(bar["slot_sizes"])
+    if bar.get("bar_widths"):
+        exported["bar_widths"] = dict(bar["bar_widths"])
     payload = {
         "v": 1,
         "kind": kind,
@@ -415,6 +426,14 @@ def decode_effect_bar(code: str) -> dict:
             except (TypeError, ValueError, OverflowError):
                 pass
     cleaned["rules"] = normalize_debuff_rules(src.get("rules"))
+    if "slot_sizes" in src:
+        cleaned["slot_sizes"] = clean_int_map(
+            src.get("slot_sizes"), EFFECT_SLOT_KEYS[kind], *DEBUFF_LAYOUT_RANGES["slot_size"],
+        )
+    if "bar_widths" in src:
+        cleaned["bar_widths"] = clean_int_map(
+            src.get("bar_widths"), EFFECT_SLOT_KEYS[kind], *EFFECT_BAR_WIDTH_RANGE,
+        )
     raw_name = data.get("name", "")
     clean_name = " ".join(str(raw_name).split())[:48] if isinstance(raw_name, str) else ""
     return {"kind": kind, "name": clean_name or f"{kind[:-1].title()} bar", "bar": cleaned}

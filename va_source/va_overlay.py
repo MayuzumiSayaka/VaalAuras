@@ -2675,12 +2675,12 @@ class OverlayRenderer:
 
         skill_cfg = self.settings["skills"]
         if slots and skill_cfg["show_cd_text"]:
-            font, dx, dy = self._cd_text_style(next(iter(slots.values()))[3])
             longest = max((slot.get("cooldown", 0) for slot in skill_cfg["slots"] if slot.get("enabled", True)), default=0)
             minutes = f"{math.ceil(longest / 60)}m" if longest >= 60 else ""
-            pad_x = math.ceil(max(font.measure("8.8"), font.measure(minutes)) / 2)
-            pad_y = math.ceil(font.metrics("linespace") / 2)
             for x, y, w, h in slots.values():
+                font, dx, dy = self._cd_text_style(h)
+                pad_x = math.ceil(max(font.measure("8.8"), font.measure(minutes)) / 2)
+                pad_y = math.ceil(font.metrics("linespace") / 2)
                 center_x, center_y = x + (w - 1) / 2 + dx, y + (h - 1) / 2 + dy
                 left, top = min(left, math.floor(center_x - pad_x)), min(top, math.floor(center_y - pad_y))
                 right = max(right, math.ceil(center_x + pad_x))

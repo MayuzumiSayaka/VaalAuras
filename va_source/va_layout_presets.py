@@ -21,7 +21,8 @@ from va_sound_alerts import normalize_sound_alerts
 LAYOUT_SLOTS = tuple(str(number) for number in range(1, 11))
 MAX_LAYOUT_NAME_LENGTH = 32
 POSITION_FIELDS = ("gap", "center_x", "frame_y")
-RESOURCE_DISPLAY_FIELDS = ("resource_display", "resource_globe_size", "resource_globe_order", "resource_globe_texture",
+RESOURCE_DISPLAY_FIELDS = ("resource_display", "resource_globe_size", "resource_globe_sizes",
+                           "resource_globe_order", "resource_globe_texture",
                            "resource_globe_single", "resource_globe_top")
 LAYOUT_FIELDS = (*POSITION_FIELDS, "bar_visibility", "bar_order_left", "bar_order_right",
                  "bar_positions", "layout_anchors", *RESOURCE_DISPLAY_FIELDS)
@@ -30,15 +31,15 @@ BAR_COLOR_KEYS = (*STAT_NAMES, *RESOURCE_BORDER_GLOW_KEYS, "life_low", "mana_low
                   "shield_low", "ward_low", "rage_full", "darkness_full", "valour_full", "bg", "line")
 FLASK_COLOR_KEYS = ("flask_life", "flask_mana", "flask_low_glow", "charm_empty_glow")
 SKILL_LAYOUT_FIELDS = (
-    "enabled", "separate_slots", "slot_size", "gap",
+    "enabled", "separate_slots", "slot_size", "slot_sizes", "gap",
     "cd_text_size", "cd_text_x", "cd_text_y",
     *DEFAULT_KEY_TEXT,
 )
-EFFECT_LAYOUT_FIELDS = ("positions", *DEBUFF_LAYOUT_RANGES, *DEFAULT_TIMER_TEXT, "badge_opacity",
+EFFECT_LAYOUT_FIELDS = ("positions", "slot_sizes", "bar_widths", *DEBUFF_LAYOUT_RANGES, *DEFAULT_TIMER_TEXT, "badge_opacity",
                         "display_mode", "bar_color")
 EFFECT_CONFIG_FIELDS = ("enabled", "show_swipe", "show_unconfigured", "rules")
-CHARM_LAYOUT_FIELDS = ("positions", *CHARM_LAYOUT_RANGES)
-FLASK_LAYOUT_FIELDS = ("positions", "orientation", *FLASK_LAYOUT_RANGES)
+CHARM_LAYOUT_FIELDS = ("positions", "slot_sizes", *CHARM_LAYOUT_RANGES)
+FLASK_LAYOUT_FIELDS = ("positions", "slot_sizes", "orientation", *FLASK_LAYOUT_RANGES)
 SKILL_BINDING_FIELDS = ("key", "detect_id", "name", "icon", "cooldown", "dynamic_cd")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
@@ -547,8 +548,10 @@ def layout_snapshot(settings, *, include_custom=True, previous=None, name=None):
     if not include_custom:
         layout["layout_anchors"] = _merge_layout_anchors(settings["layout_anchors"],
                                                          custom_source.get("layout_anchors", {}))
-    layout["charms"] = {field: settings["charms"][field] for field in CHARM_LAYOUT_FIELDS}
-    layout["flasks"] = {field: settings["flasks"][field] for field in FLASK_LAYOUT_FIELDS}
+    layout["charms"] = {field: settings["charms"].get(field, DEFAULT_SETTINGS["charms"][field])
+                        for field in CHARM_LAYOUT_FIELDS}
+    layout["flasks"] = {field: settings["flasks"].get(field, DEFAULT_SETTINGS["flasks"][field])
+                        for field in FLASK_LAYOUT_FIELDS}
     scoped = settings.get("layout_specific_config", DEFAULT_LAYOUT_SPECIFIC_CONFIG)
     module_configs = {}
     for module in LAYOUT_CONFIG_MODULES:
@@ -649,14 +652,18 @@ def apply_layout(settings, layout, *, include_custom=True):
         settings["bar_styles"][name].update(sizes)
     for group in EFFECT_GROUPS:
         settings[group].update({**DEFAULT_TIMER_TEXT, "badge_opacity": DEFAULT_BADGE_OPACITY,
-                                "icons_per_row": DEFAULT_EFFECT_ICONS_PER_ROW})
+                                "icons_per_row": DEFAULT_EFFECT_ICONS_PER_ROW,
+                                "slot_sizes": {}, "bar_widths": {}})
         settings[group].update(layout[group])
     if include_custom:
         for group in CUSTOM_EFFECT_BARS:
             if group in settings and group in layout:
+                settings[group]["slot_sizes"] = {}
+                settings[group]["bar_widths"] = {}
                 settings[group].update({field: layout[group][field] for field in EFFECT_LAYOUT_FIELDS
                                         if field in layout[group]})
     if "charms" in layout:
+        settings["charms"]["slot_sizes"] = {}
         settings["charms"].update({field: layout["charms"][field] for field in CHARM_LAYOUT_FIELDS
                                    if field in layout["charms"]})
     else:
@@ -664,6 +671,7 @@ def apply_layout(settings, layout, *, include_custom=True):
             settings["charms"][field] = deepcopy(DEFAULT_SETTINGS["charms"][field])
     if "flasks" in layout:
         settings["flasks"]["orientation"] = "Vertical"
+        settings["flasks"]["slot_sizes"] = {}
         settings["flasks"].update({field: layout["flasks"][field] for field in FLASK_LAYOUT_FIELDS
                                    if field in layout["flasks"]})
     else:
@@ -673,7 +681,7 @@ def apply_layout(settings, layout, *, include_custom=True):
     skills = settings["skills"]
     skill_defaults = DEFAULT_SETTINGS["skills"]
     for field in SKILL_LAYOUT_FIELDS:
-        skills[field] = layout["skills"].get(field, skill_defaults[field])
+        skills[field] = layout["skills"].get(field, deepcopy(skill_defaults[field]))
     if "exerted_counters" in layout["skills"]:
         skills["exerted_counters"] = clean_exerted_counters(layout["skills"].get("exerted_counters"))
     slots = skills["slots"]

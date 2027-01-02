@@ -86,6 +86,7 @@ from va_config import (
     FILL_TEXTURES,
     OVERFLOW_COLORS,
     STAT_NAMES,
+    SKILL_SLOT_SIZE_RANGE,
     TIMER_TEXT_RANGES,
     _read_buff_categories,
     active_warcry_skills,
@@ -2287,6 +2288,33 @@ class SettingsControls:
                 top.pop(globe, None)
             refresh_globe_choice(globe, resource or self.settings["resource_globe_single"][globe])
 
+        globe_size_vars = {}
+
+        def sync_globe_size_controls(_value=None):
+            base = self.settings["resource_globe_size"]
+            overrides = self.settings.get("resource_globe_sizes") or {}
+            for g, var in globe_size_vars.items():
+                target = str(overrides.get(g, base))
+                if var.get() != target:
+                    var.set(target)
+
+        def commit_globe_size(globe, _event=None):
+            low, high = RESOURCE_GLOBE_SIZE_RANGE
+            overrides = self.settings.setdefault("resource_globe_sizes", {})
+            base = self.settings["resource_globe_size"]
+            try:
+                val = max(low, min(high, int(globe_size_vars[globe].get().strip())))
+            except ValueError:
+                val = overrides.get(globe, base)
+            else:
+                if val == base:
+                    overrides.pop(globe, None)
+                else:
+                    overrides[globe] = val
+                self._appearance_changed()
+                self._refresh_preview()
+            globe_size_vars[globe].set(str(val))
+
         index = 0
         for (globe, positions), side in zip(RESOURCE_GLOBE_POSITIONS.items(), ("Left globe", "Right globe")):
             group = RoundedFrame(
@@ -2295,6 +2323,14 @@ class SettingsControls:
             )
             group.pack(fill="x", pady=(6, 2))
             self._label(group, side.upper(), theme.muted, 7, True, bg=theme.panel).pack(anchor="w", pady=(0, 3))
+            globe_size_vars[globe] = tk.StringVar(
+                value=str((self.settings.get("resource_globe_sizes") or {}).get(globe, self.settings["resource_globe_size"]))
+            )
+            g_size_row = self._field(group, "Diameter (px)")
+            g_spin = self._spinbox(g_size_row, globe_size_vars[globe], *RESOURCE_GLOBE_SIZE_RANGE, 1,
+                                   command=lambda g=globe: commit_globe_size(g))
+            g_spin.bind("<Return>", lambda e, g=globe: commit_globe_size(g, e))
+            g_spin.bind("<FocusOut>", lambda e, g=globe: commit_globe_size(g, e))
             whole_globes[globe] = tk.StringVar()
             whole_pickers[globe] = self._choice(group, "Whole globe", whole_globes[globe], (),
                                                 lambda key=globe: set_whole_globe(key))
@@ -2306,6 +2342,8 @@ class SettingsControls:
                 split_pickers.append(self._choice(split, position.title(), assignments[index], (),
                                                   lambda i=index: swap_assignment(i)))
                 index += 1
+        self._sync_globe_size_controls = sync_globe_size_controls
+        self._layout_controls["resource_globe_sizes"] = sync_globe_size_controls
         tk.Frame(globe_controls, bg=theme.line, height=1).pack(fill="x", pady=(8, 4))
         self._label(globe_controls, "STYLING", theme.muted, 7, True, bg=card_bg).pack(anchor="w", pady=(0, 2))
         self._layout_controls["resource_globe_order"] = sync_assignments
@@ -4199,8 +4237,10 @@ class SettingsControls:
         self._skill_key_vars = {}
         self._skill_name_vars = {}
         self._skill_cd_vars = {}
+        self._skill_size_vars = {}
         self._skill_dynamic_cd_vars = {}
         self._skill_key_labels = {}
+        skill_slot_sizes = self.settings["skills"].get("slot_sizes") or {}
         for i, slot in enumerate(self.settings["skills"]["slots"]):
             sid = slot["id"]
             key_var = tk.StringVar(value=slot.get("key", ""))
@@ -4216,13 +4256,16 @@ class SettingsControls:
             cd_var.trace_add("write", lambda *_, idx=i, var=cd_var: self._on_skill_cd_changed(idx, var.get()))
             self._skill_cd_vars[sid] = cd_var
 
+            sz_val = skill_slot_sizes.get(sid)
+            self._skill_size_vars[sid] = tk.StringVar(value=str(sz_val) if sz_val else "")
+
         self._skill_assignments_frame = tk.Frame(assign_card, bg=theme.panel_2)
         self._skill_assignments_frame.pack(fill="x")
         self._render_skill_assignment_rows()
 
         # 3. Geometry, Keybind & Cooldown text cards
         geom_card, _ = make_surface_card(parent, theme, "Slot geometry", pady=(0, 8), inner_pady=8)
-        self._slider(geom_card, "Slot size", "skills.slot_size", 32, 72, 2, " px")
+        self._slider(geom_card, "Slot size", "skills.slot_size", *SKILL_SLOT_SIZE_RANGE, 1, " px")
         self._slider(geom_card, "Slot gap", "skills.gap", 1, 16, 1, " px")
         self._button(geom_card, "Reset skill positions", self._reset_skill_positions,
                      compact=True).pack(anchor="w", pady=(6, 2))
@@ -4306,9 +4349,17 @@ class SettingsControls:
             cooldown.grid(row=0, column=0, sticky="w")
             self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 3))
             RoundedEntry(
-                cooldown, theme, textvariable=self._skill_cd_vars[sid], width=4, justify="center",
+                cooldown, theme, textvariable=self._skill_cd_vars[sid], width=3, justify="center",
                 bg=theme.panel_2, outer_bg=theme.panel, font=("Segoe UI", 8), radius=6, padx=4, pady=2,
             ).pack(side="left")
+            self._label(cooldown, "Size", theme.muted, 8).pack(side="left", padx=(6, 3))
+            size_entry = RoundedEntry(
+                cooldown, theme, textvariable=self._skill_size_vars[sid], width=3, justify="center",
+                bg=theme.panel_2, outer_bg=theme.panel, font=("Segoe UI", 8), radius=6, padx=4, pady=2,
+            )
+            size_entry.pack(side="left")
+            size_entry.bind("<Return>", lambda e, s=sid: self._commit_skill_slot_size(s, e))
+            size_entry.bind("<FocusOut>", lambda e, s=sid: self._commit_skill_slot_size(s, e))
             dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
             self._skill_dynamic_cd_vars[sid] = dynamic
             dyn_wrap = tk.Frame(options, bg=theme.panel)
@@ -5349,6 +5400,32 @@ class SettingsControls:
         self._layout_version += 1
         self._schedule_save()
 
+    def _commit_skill_slot_size(self, sid, _event=None):
+        if getattr(self, "_syncing_skill_controls", False):
+            return
+        var = getattr(self, "_skill_size_vars", {}).get(sid)
+        if var is None:
+            return
+        raw = var.get().strip()
+        overrides = self.settings["skills"].setdefault("slot_sizes", {})
+        low, high = SKILL_SLOT_SIZE_RANGE
+        if not raw or raw == "0":
+            changed = overrides.pop(sid, None) is not None
+            var.set("")
+        else:
+            try:
+                val = max(low, min(high, int(raw)))
+            except ValueError:
+                cur = overrides.get(sid)
+                var.set(str(cur) if cur else "")
+                return
+            changed = overrides.get(sid) != val
+            overrides[sid] = val
+            var.set(str(val))
+        if changed:
+            self._appearance_changed()
+            self._refresh_preview()
+
     def _check(self, parent, label, key, nested=False, *, inline=False):
         get = (lambda: self._get_nested(key)) if nested else (lambda: bool(self.settings[key]))
         def set_(v):
@@ -5452,6 +5529,12 @@ class SettingsControls:
                 _set_effect_geometry(self.settings, group, field, v)
             elif key == "gap":
                 _move_center_gap(self.settings, v, directions=gap_directions)
+            elif key == "resource_globe_size":
+                self.settings["resource_globe_size"] = v
+                self.settings.setdefault("resource_globe_sizes", {}).clear()
+                sync_globes = getattr(self, "_sync_globe_size_controls", None)
+                if callable(sync_globes):
+                    sync_globes()
             elif nested:
                 self._set_nested(key, v)
             else:

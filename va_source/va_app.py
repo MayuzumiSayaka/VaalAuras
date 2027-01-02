@@ -38,9 +38,13 @@ from va_config import (
     BADGE_OPACITY_RANGE,
     BAR_HEIGHT_RANGE,
     RESOURCE_DISPLAY_MODES,
+    RESOURCE_GLOBE_POSITIONS,
     RESOURCE_GLOBE_SIZE_RANGE,
     RESOURCE_GLOBE_TEXTURES,
+    SKILL_SLOT_SIZE_RANGE,
+    clean_flask_slot_sizes,
     clean_globe_assignments,
+    clean_int_map,
     resource_globe_members,
     BAR_TEXT_ANCHORS,
     BAR_TEXT_FORMATS,
@@ -649,6 +653,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                             settings["skills"]["exerted_counters"] = clean_exerted_counters(
                                 value.get("exerted_counters")
                             )
+                        if "slot_sizes" in value:
+                            valid_sids = tuple(s["id"] for s in settings["skills"]["slots"])
+                            settings["skills"]["slot_sizes"] = clean_int_map(
+                                value.get("slot_sizes"), valid_sids, *SKILL_SLOT_SIZE_RANGE,
+                            )
                         if value.get("key_text_anchor") in KEY_TEXT_ANCHORS:
                             settings["skills"]["key_text_anchor"] = value["key_text_anchor"]
                         if isinstance(value.get("cd_whole_seconds"), bool):
@@ -704,6 +713,18 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                     )
                                 except (KeyError, TypeError, ValueError, OverflowError):
                                     pass
+                        if "slot_sizes" in value:
+                            if key == "flasks":
+                                settings[key]["slot_sizes"] = clean_flask_slot_sizes(value.get("slot_sizes"))
+                            else:
+                                size_range = (CHARM_LAYOUT_RANGES if key == "charms" else DEBUFF_LAYOUT_RANGES)["slot_size"]
+                                settings[key]["slot_sizes"] = clean_int_map(
+                                    value.get("slot_sizes"), ICON_SLOT_KEYS[key], *size_range,
+                                )
+                        if key in (*EFFECT_GROUPS, *CUSTOM_EFFECT_BARS) and "bar_widths" in value:
+                            settings[key]["bar_widths"] = clean_int_map(
+                                value.get("bar_widths"), ICON_SLOT_KEYS[key], *EFFECT_BAR_WIDTH_RANGE,
+                            )
                     elif key == "layout_anchors":
                         settings[key] = clean_anchors(value)
                     elif key == "layout_specific_config" and isinstance(value, dict):
@@ -780,6 +801,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if type(value) is int:
                             low, high = RESOURCE_GLOBE_SIZE_RANGE
                             settings[key] = max(low, min(high, value))
+                    elif key == "resource_globe_sizes":
+                        settings[key] = clean_int_map(value, RESOURCE_GLOBE_POSITIONS, *RESOURCE_GLOBE_SIZE_RANGE)
                     elif key == "resource_globe_order":
                         if isinstance(value, list) and all(isinstance(name, str) for name in value):
                             names = set(value)
@@ -841,7 +864,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         if type(value) in (int, float) and 0 <= value <= time.time():
                             settings[key] = value
                     elif key in settings and key not in (*CUSTOM_EFFECT_BARS, "colors", "bar_visibility", "search_zones", "skills", "debuffs", "buffs", "charms", "flasks", "layout_presets", "layout_specific_config",
-                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "perf_monitor", "death_recap", "combat_fade", "boss_tracking"):
+                                                         "remembered_locations", "ocr_tuning", "bar_styles", "bar_positions", "resource_globe_sizes", "perf_monitor", "death_recap", "combat_fade", "boss_tracking"):
                         settings[key] = value
         except (OSError, json.JSONDecodeError, TypeError): pass
 
@@ -2233,7 +2256,23 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
 
         def size_options(name):
             if name in resource_globe_members(draft_settings):
-                return [("Globe diameter (both)", draft_settings, "resource_globe_size", *RESOURCE_GLOBE_SIZE_RANGE)]
+                overrides = draft_settings.setdefault("resource_globe_sizes", {})
+                cur = overrides.get(name, draft_settings["resource_globe_size"])
+
+                def set_this_globe(val, n=name):
+                    if val == draft_settings["resource_globe_size"]:
+                        overrides.pop(n, None)
+                    else:
+                        overrides[n] = val
+
+                def set_both_globes(val):
+                    draft_settings["resource_globe_size"] = val
+                    overrides.clear()
+
+                return [
+                    ("Globe diameter (this globe)", cur, None, *RESOURCE_GLOBE_SIZE_RANGE, set_this_globe),
+                    ("Globe diameter (both)", draft_settings["resource_globe_size"], None, *RESOURCE_GLOBE_SIZE_RANGE, set_both_globes),
+                ]
             if name in STAT_NAMES:
                 style = draft_settings["bar_styles"][name]
                 return [("Bar height", style, "height", *BAR_HEIGHT_RANGE),
@@ -2256,20 +2295,126 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 return []
             if name == "boss_debuffs":
                 return [("Boss icon size", draft_settings["boss_tracking"], "debuff_icon_size", *BOSS_ICON_SIZE_RANGE)]
-            group = ICON_SLOT_GROUPS[name][0] if name in ICON_SLOT_GROUPS else "skills"
+            if name.startswith("skill:"):
+                sid = name[6:]
+                cfg = draft_settings["skills"]
+                overrides = cfg.setdefault("slot_sizes", {})
+                cur = overrides.get(sid, cfg["slot_size"])
+
+                def set_this_skill(val, s=sid):
+                    if val == cfg["slot_size"]:
+                        overrides.pop(s, None)
+                    else:
+                        overrides[s] = val
+
+                def set_all_skills(val):
+                    cfg["slot_size"] = val
+                    overrides.clear()
+
+                return [
+                    ("Icon size (this skill)", cur, None, *SKILL_SLOT_SIZE_RANGE, set_this_skill),
+                    ("Icon size (all skills)", cfg["slot_size"], None, *SKILL_SLOT_SIZE_RANGE, set_all_skills),
+                ]
+            if name.startswith("row:"):
+                cfg = draft_settings["skills"]
+
+                def set_all_skills(val):
+                    cfg["slot_size"] = val
+                    cfg.setdefault("slot_sizes", {}).clear()
+
+                return [("Icon size (all skills)", cfg["slot_size"], None, *SKILL_SLOT_SIZE_RANGE, set_all_skills)]
+            group, slot = ICON_SLOT_GROUPS[name]
+            cfg = draft_settings[group]
             if group == "charms":
-                return [("Icon size (all charms)", draft_settings[group], "slot_size", *CHARM_LAYOUT_RANGES["slot_size"]),
-                        ("Charm spacing", draft_settings[group], "gap", *CHARM_LAYOUT_RANGES["gap"])]
+                overrides = cfg.setdefault("slot_sizes", {})
+                cur = overrides.get(slot, cfg["slot_size"])
+
+                def set_this_charm(val, s=slot):
+                    if val == cfg["slot_size"]:
+                        overrides.pop(s, None)
+                    else:
+                        overrides[s] = val
+
+                def set_all_charms(val):
+                    overrides.clear()
+                    set_icon_geometry("charms", "slot_size", val, self.layout_editor.anchors)
+
+                return [
+                    ("Icon size (this charm)", cur, None, *CHARM_LAYOUT_RANGES["slot_size"], set_this_charm),
+                    ("Icon size (all charms)", cfg["slot_size"], None, *CHARM_LAYOUT_RANGES["slot_size"], set_all_charms),
+                    ("Charm spacing", cfg, "gap", *CHARM_LAYOUT_RANGES["gap"]),
+                ]
             if group == "flasks":
-                return [("Bar thickness (both flasks)", draft_settings[group], "width", *FLASK_LAYOUT_RANGES["width"]),
-                        ("Bar length (both flasks)", draft_settings[group], "height", *FLASK_LAYOUT_RANGES["height"]),
-                        ("Flask spacing", draft_settings[group], "gap", *FLASK_LAYOUT_RANGES["gap"])]
-            low, high = (32, 72) if group == "skills" else DEBUFF_LAYOUT_RANGES["slot_size"]
-            label = (effect_bar_label(group, draft_settings[group]["kind"])
+                overrides = cfg.setdefault("slot_sizes", {})
+                ov = overrides.get(slot) if isinstance(overrides.get(slot), dict) else {}
+                cur_w = ov.get("width", cfg["width"])
+                cur_h = ov.get("height", cfg["height"])
+
+                def set_this_flask(field_name, val, s=slot):
+                    entry = dict(overrides.get(s) or {})
+                    if val == cfg[field_name]:
+                        entry.pop(field_name, None)
+                    else:
+                        entry[field_name] = val
+                    if entry:
+                        overrides[s] = entry
+                    else:
+                        overrides.pop(s, None)
+
+                def set_all_flasks(field_name, val):
+                    for s in list(overrides):
+                        if isinstance(overrides[s], dict):
+                            overrides[s].pop(field_name, None)
+                            if not overrides[s]:
+                                overrides.pop(s, None)
+                    set_icon_geometry("flasks", field_name, val, self.layout_editor.anchors)
+
+                return [
+                    ("Bar thickness (this flask)", cur_w, None, *FLASK_LAYOUT_RANGES["width"],
+                     lambda val: set_this_flask("width", val)),
+                    ("Bar length (this flask)", cur_h, None, *FLASK_LAYOUT_RANGES["height"],
+                     lambda val: set_this_flask("height", val)),
+                    ("Bar thickness (both flasks)", cfg["width"], None, *FLASK_LAYOUT_RANGES["width"],
+                     lambda val: set_all_flasks("width", val)),
+                    ("Bar length (both flasks)", cfg["height"], None, *FLASK_LAYOUT_RANGES["height"],
+                     lambda val: set_all_flasks("height", val)),
+                    ("Flask spacing", cfg, "gap", *FLASK_LAYOUT_RANGES["gap"]),
+                ]
+            slot_sizes = cfg.setdefault("slot_sizes", {})
+            bar_widths = cfg.setdefault("bar_widths", {})
+            cur_size = slot_sizes.get(slot, cfg["slot_size"])
+            label = (effect_bar_label(group, cfg["kind"])
                      if group in CUSTOM_EFFECT_BARS else f"all {group}")
-            opts = [(f"Icon size ({label})", draft_settings[group], "slot_size", low, high)]
-            if group in CUSTOM_EFFECT_BARS and draft_settings[group].get("display_mode") == "Bars":
-                opts.append((f"Bar width ({label})", draft_settings[group], "bar_width", *EFFECT_BAR_WIDTH_RANGE))
+
+            def set_this_effect_size(val, s=slot):
+                if val == cfg["slot_size"]:
+                    slot_sizes.pop(s, None)
+                else:
+                    slot_sizes[s] = val
+
+            def set_all_effect_size(val, g=group):
+                slot_sizes.clear()
+                set_icon_geometry(g, "slot_size", val, self.layout_editor.anchors)
+
+            opts = [
+                ("Icon size (this slot)", cur_size, None, *DEBUFF_LAYOUT_RANGES["slot_size"], set_this_effect_size),
+                (f"Icon size ({label})", cfg["slot_size"], None, *DEBUFF_LAYOUT_RANGES["slot_size"], set_all_effect_size),
+            ]
+            if group in CUSTOM_EFFECT_BARS and cfg.get("display_mode") == "Bars":
+                cur_bw = bar_widths.get(slot, cfg["bar_width"])
+
+                def set_this_bar_w(val, s=slot):
+                    if val == cfg["bar_width"]:
+                        bar_widths.pop(s, None)
+                    else:
+                        bar_widths[s] = val
+
+                def set_all_bar_w(val, g=group):
+                    bar_widths.clear()
+                    set_icon_geometry(g, "bar_width", val, self.layout_editor.anchors)
+
+                opts.insert(1, ("Bar width (this slot)", cur_bw, None, *EFFECT_BAR_WIDTH_RANGE, set_this_bar_w))
+                opts.append((f"Bar width ({label})", cfg["bar_width"], None, *EFFECT_BAR_WIDTH_RANGE, set_all_bar_w))
             return opts
 
         slot_glows = {}
@@ -2380,14 +2525,41 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         def extra_actions(key):
             if not key:
                 return []
+            actions = []
+            if key in resource_globe_members(draft_settings) and key in draft_settings.get("resource_globe_sizes", {}):
+                def reset_globe(k=key):
+                    draft_settings["resource_globe_sizes"].pop(k, None)
+                    if self.layout_editor is not None:
+                        self.layout_editor.draw()
+                actions.append(("Reset this globe size", reset_globe))
             if key.startswith("row:"):
-                return [("Separate into individual boxes", toggle_separate_skills)]
-            if key.startswith("skill:"):
-                return [
+                actions.append(("Separate into individual boxes", toggle_separate_skills))
+            elif key.startswith("skill:"):
+                sid = key[6:]
+                if sid in draft_settings["skills"].get("slot_sizes", {}):
+                    def reset_skill(s=sid):
+                        draft_settings["skills"]["slot_sizes"].pop(s, None)
+                        if self.layout_editor is not None:
+                            self.layout_editor.draw()
+                    actions.append(("Reset this skill size", reset_skill))
+                actions.extend([
                     ("Group back into skill rows", toggle_separate_skills),
                     ("Hide skill icon", lambda k=key: hide_skill_box(k)),
-                ]
-            return []
+                ])
+            elif key in ICON_SLOT_GROUPS:
+                group, slot = ICON_SLOT_GROUPS[key]
+                cfg = draft_settings[group]
+                if slot in cfg.get("slot_sizes", {}) or slot in cfg.get("bar_widths", {}):
+                    noun = "charm" if group == "charms" else "flask" if group == "flasks" else "slot"
+
+                    def reset_slot(c=cfg, s=slot):
+                        c.get("slot_sizes", {}).pop(s, None)
+                        c.get("bar_widths", {}).pop(s, None)
+                        if self.layout_editor is not None:
+                            self.layout_editor.draw()
+
+                    actions.append((f"Reset this {noun} size", reset_slot))
+            return actions
 
         def extra_view_entries():
             separated = bool(draft_settings["skills"].get("separate_slots", False))

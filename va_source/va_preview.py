@@ -6,24 +6,38 @@ import tkinter as tk
 from collections import defaultdict
 from tkinter import ttk
 
+from va_boss_tracking import BOSS_ICON_SIZE_RANGE
 from va_charms import sample_charms
 from va_config import (
+    BAR_HEIGHT_RANGE,
     BAR_LABELS,
+    BAR_WIDTH_RANGE,
+    CHARM_LAYOUT_RANGES,
     CHARM_SLOT_KEYS,
     CONTROL_MASK,
     CUSTOM_EFFECT_BARS,
+    DEBUFF_LAYOUT_RANGES,
     DEFAULT_SETTINGS,
+    EFFECT_BAR_WIDTH_RANGE,
     EFFECT_GROUPS,
     EFFECT_SLOT_GROUPS,
+    EXERTED_HEIGHT_RANGE,
+    EXERTED_WIDTH_RANGE,
     FLASK_LABELS,
+    FLASK_LAYOUT_RANGES,
     FLASK_SLOT_KEYS,
     ICON_SLOT_GROUPS,
     ICON_SLOT_KEYS,
     LAYOUT_GRID,
     OVERLAY_ALPHA_MODULES,
     REFERENCE_SIZE,
+    RESOURCE_GLOBE_SIZE_RANGE,
     SAMPLE_VALUES,
     SIDE_ORDER,
+    SKILL_SLOT_SIZE_RANGE,
+    STACK_BAR_HEIGHT_RANGE,
+    STACK_BAR_WIDTH_RANGE,
+    STAT_NAMES,
     active_stack_bars,
     active_warcry_skills,
     app_theme_name,
@@ -398,6 +412,35 @@ class LayoutPreview:
         self._position_fields = tuple(fields)
         self._position_apply = None
         tk.Frame(bar, bg=theme.line, width=1, height=16).pack(side="left", padx=(2, 10))
+        self._size_bar_wrap = tk.Frame(bar, bg=theme.panel_2)
+        self._size_bar_wrap.pack(side="left")
+        size_fields = []
+        for idx in range(2):
+            lbl = self._label(self._size_bar_wrap, "Size" if idx == 0 else "H", theme.muted, 8, True, bg=theme.panel_2)
+            value = tk.StringVar()
+            pill = RoundedFrame(self._size_bar_wrap, bg=theme.panel, border=theme.panel_border,
+                                outer_bg=theme.panel_2, radius=5, padx=6, pady=2)
+            entry = tk.Entry(
+                pill, width=4, textvariable=value, state="disabled", justify="center",
+                bg=theme.panel, fg=theme.text, disabledbackground=theme.panel, disabledforeground=theme.muted,
+                insertbackground=theme.accent_hi, relief="flat", bd=0, highlightthickness=0,
+                font=("Segoe UI", 8, "bold"),
+            )
+            entry.pack(side="left")
+            entry.bind("<Return>", self._apply_preview_size)
+            entry.bind("<FocusOut>", self._apply_preview_size)
+            entry.bind("<Escape>", self._preview_escape)
+            if idx == 0:
+                lbl.pack(side="left", padx=(0, 4))
+                pill.pack(side="left", padx=(0, 6))
+            size_fields.append((lbl, pill, entry, value))
+        self._size_fields = tuple(size_fields)
+        self._size_reset_btn = RoundedButton(
+            self._size_bar_wrap, "Reset", command=self._reset_preview_size, theme=theme,
+            compact=True, outer_bg=theme.panel_2, fixed_height=22, padx=8, font_size=8, radius=5,
+        )
+        self._preview_size_state = None
+        tk.Frame(bar, bg=theme.line, width=1, height=16).pack(side="left", padx=(4, 10))
         self._label(bar, "Arrow keys to nudge", theme.muted, 8, bg=theme.panel_2).pack(side="left")
         return bar
 
@@ -446,6 +489,185 @@ class LayoutPreview:
             return f"{effect_bar_label(group, self.settings[group]['kind'])} · {slot}"
         return f"{group[:-1].title()} {slot}"
 
+    def _preview_size_spec(self, key):
+        """Return (fields, reset_fn) for editing the selected element's size in the preview bar."""
+        if key is None:
+            return (), None
+        if key in resource_globe_members(self.settings):
+            overrides = self.settings.setdefault("resource_globe_sizes", {})
+            base = self.settings["resource_globe_size"]
+            cur = overrides.get(key, base)
+
+            def apply_globe(vals, k=key):
+                val = vals[0]
+                if val == self.settings["resource_globe_size"]:
+                    overrides.pop(k, None)
+                else:
+                    overrides[k] = val
+                sync = getattr(self, "_sync_globe_size_controls", None)
+                if callable(sync):
+                    sync()
+
+            def reset_globe(k=key):
+                overrides.pop(k, None)
+                sync = getattr(self, "_sync_globe_size_controls", None)
+                if callable(sync):
+                    sync()
+
+            return (("Size", cur, *RESOURCE_GLOBE_SIZE_RANGE),), (reset_globe if key in overrides else None), apply_globe
+        if key in STAT_NAMES:
+            style = self.settings["bar_styles"][key]
+
+            def apply_bar(vals, s=style):
+                w, h = vals
+                height_changed = s["height"] != h
+                s["fixed_width"] = w
+                s["height"] = h
+                if height_changed:
+                    self._render_bar_controls()
+                self._sync_bar_editor()
+
+            return (("W", style["fixed_width"], *BAR_WIDTH_RANGE), ("H", style["height"], *BAR_HEIGHT_RANGE)), None, apply_bar
+        if key.startswith("skill:"):
+            sid = key[6:]
+            cfg = self.settings["skills"]
+            overrides = cfg.setdefault("slot_sizes", {})
+            cur = overrides.get(sid, cfg["slot_size"])
+
+            def apply_skill(vals, s=sid):
+                val = vals[0]
+                if val == cfg["slot_size"]:
+                    overrides.pop(s, None)
+                else:
+                    overrides[s] = val
+                size_vars = getattr(self, "_skill_size_vars", {})
+                if s in size_vars:
+                    size_vars[s].set("" if s not in overrides else str(overrides[s]))
+
+            def reset_skill(s=sid):
+                overrides.pop(s, None)
+                size_vars = getattr(self, "_skill_size_vars", {})
+                if s in size_vars:
+                    size_vars[s].set("")
+
+            return (("Size", cur, *SKILL_SLOT_SIZE_RANGE),), (reset_skill if sid in overrides else None), apply_skill
+        if key.startswith("row:"):
+            cfg = self.settings["skills"]
+
+            def apply_row(vals):
+                cfg["slot_size"] = vals[0]
+                sync = self._layout_controls.get("skills.slot_size")
+                if callable(sync):
+                    sync(vals[0])
+
+            return (("Size", cfg["slot_size"], *SKILL_SLOT_SIZE_RANGE),), None, apply_row
+        if key.startswith("exerted:"):
+            skey = key[8:]
+            counters = self.settings["skills"].setdefault("exerted_counters", {})
+            entry = counters.setdefault(skey, exerted_counter_config(self.settings, skey))
+
+            def apply_exerted(vals, e=entry):
+                e["width"], e["height"] = vals
+                refresh = getattr(self, "_render_exerted_counter_controls", None)
+                if callable(refresh):
+                    refresh()
+
+            return (("W", entry["width"], *EXERTED_WIDTH_RANGE), ("H", entry["height"], *EXERTED_HEIGHT_RANGE)), None, apply_exerted
+        if parse_stack_bar_key(key) is not None:
+            for sb_key, _kind, _name, sb in active_stack_bars(self.settings):
+                if sb_key == key:
+                    def apply_stack(vals, target=sb):
+                        target["width"], target["height"] = vals
+
+                    return (("W", sb["width"], *STACK_BAR_WIDTH_RANGE), ("H", sb["height"], *STACK_BAR_HEIGHT_RANGE)), None, apply_stack
+            return (), None, None
+        if key == "boss_debuffs":
+            cfg = self.settings["boss_tracking"]
+
+            def apply_boss(vals):
+                cfg["debuff_icon_size"] = vals[0]
+                sync = self._layout_controls.get("boss_tracking.debuff_icon_size")
+                if callable(sync):
+                    sync(vals[0])
+
+            return (("Size", cfg["debuff_icon_size"], *BOSS_ICON_SIZE_RANGE),), None, apply_boss
+        if key in ICON_SLOT_GROUPS:
+            group, slot = ICON_SLOT_GROUPS[key]
+            cfg = self.settings[group]
+            if group == "charms":
+                overrides = cfg.setdefault("slot_sizes", {})
+                cur = overrides.get(slot, cfg["slot_size"])
+
+                def apply_charm(vals, s=slot):
+                    if vals[0] == cfg["slot_size"]:
+                        overrides.pop(s, None)
+                    else:
+                        overrides[s] = vals[0]
+
+                return (("Size", cur, *CHARM_LAYOUT_RANGES["slot_size"]),), (
+                    (lambda s=slot: overrides.pop(s, None)) if slot in overrides else None
+                ), apply_charm
+            if group == "flasks":
+                overrides = cfg.setdefault("slot_sizes", {})
+                ov = overrides.get(slot) if isinstance(overrides.get(slot), dict) else {}
+                horizontal = cfg.get("orientation") == "Horizontal"
+                w_field, h_field = ("height", "width") if horizontal else ("width", "height")
+                cur_w = ov.get(w_field, cfg[w_field])
+                cur_h = ov.get(h_field, cfg[h_field])
+
+                def apply_flask(vals, s=slot, wf=w_field, hf=h_field):
+                    entry = dict(overrides.get(s) or {})
+                    for f, v in ((wf, vals[0]), (hf, vals[1])):
+                        if v == cfg[f]:
+                            entry.pop(f, None)
+                        else:
+                            entry[f] = v
+                    if entry:
+                        overrides[s] = entry
+                    else:
+                        overrides.pop(s, None)
+
+                return (
+                    ("W", cur_w, *FLASK_LAYOUT_RANGES[w_field]),
+                    ("H", cur_h, *FLASK_LAYOUT_RANGES[h_field]),
+                ), ((lambda s=slot: overrides.pop(s, None)) if slot in overrides else None), apply_flask
+            slot_sizes = cfg.setdefault("slot_sizes", {})
+            bar_widths = cfg.setdefault("bar_widths", {})
+            cur_sz = slot_sizes.get(slot, cfg["slot_size"])
+            has_override = slot in slot_sizes or slot in bar_widths
+
+            def reset_effect(s=slot):
+                slot_sizes.pop(s, None)
+                bar_widths.pop(s, None)
+
+            if group in CUSTOM_EFFECT_BARS and cfg.get("display_mode") == "Bars":
+                cur_bw = bar_widths.get(slot, cfg["bar_width"])
+
+                def apply_effect_bar(vals, s=slot):
+                    bw, sz = vals
+                    if bw == cfg["bar_width"]:
+                        bar_widths.pop(s, None)
+                    else:
+                        bar_widths[s] = bw
+                    if sz == cfg["slot_size"]:
+                        slot_sizes.pop(s, None)
+                    else:
+                        slot_sizes[s] = sz
+
+                return (
+                    ("W", cur_bw, *EFFECT_BAR_WIDTH_RANGE),
+                    ("H", cur_sz, *DEBUFF_LAYOUT_RANGES["slot_size"]),
+                ), (reset_effect if has_override else None), apply_effect_bar
+
+            def apply_effect_icon(vals, s=slot):
+                if vals[0] == cfg["slot_size"]:
+                    slot_sizes.pop(s, None)
+                else:
+                    slot_sizes[s] = vals[0]
+
+            return (("Size", cur_sz, *DEBUFF_LAYOUT_RANGES["slot_size"]),), (reset_effect if has_override else None), apply_effect_icon
+        return (), None, None
+
     def _sync_preview_position(self, layout):
         rects = self._preview_elements(layout)
         key = self._preview_position_key(rects)
@@ -463,6 +685,86 @@ class LayoutPreview:
                 entry.configure(state=state)
             if self._position_apply is not None:
                 self._position_apply.configure(state=state)
+        spec = self._preview_size_spec(key)
+        fields_spec = spec[0]
+        has_reset = spec[1] is not None if len(spec) > 1 else False
+        size_state = (key, tuple((lbl, val) for lbl, val, *_ in fields_spec), has_reset)
+        if size_state != self._preview_size_state:
+            self._preview_size_state = size_state
+            self._size_reset_btn.pack_forget()
+            for idx, (lbl, pill, entry, var) in enumerate(self._size_fields):
+                if idx < len(fields_spec):
+                    f_label, f_val, *_ = fields_spec[idx]
+                    lbl.configure(text=f_label)
+                    var.set(str(f_val))
+                    entry.configure(state="normal")
+                    lbl.pack(side="left", padx=(0, 4))
+                    pill.pack(side="left", padx=(0, 6))
+                elif idx == 0 and not fields_spec:
+                    lbl.configure(text="Size")
+                    var.set("")
+                    entry.configure(state="disabled")
+                    lbl.pack(side="left", padx=(0, 4))
+                    pill.pack(side="left", padx=(0, 6))
+                else:
+                    var.set("")
+                    entry.configure(state="disabled")
+                    lbl.pack_forget()
+                    pill.pack_forget()
+            if has_reset:
+                self._size_reset_btn.pack(side="left", padx=(2, 0))
+
+    def _apply_preview_size(self, _event=None):
+        layout = self._layout_geometry(
+            hidden_bars=self._preview_hidden_bars,
+            hidden_skills=getattr(self, "_preview_hidden_skills", ()),
+        )
+        rects = self._preview_elements(layout)
+        key = self._preview_position_key(rects)
+        spec = self._preview_size_spec(key)
+        fields_spec = spec[0]
+        apply_fn = spec[2] if len(spec) > 2 else None
+        if not fields_spec or apply_fn is None:
+            return "break"
+        parsed = []
+        for idx, (_lbl, _cur, low, high) in enumerate(fields_spec):
+            _, _, _, var = self._size_fields[idx]
+            try:
+                val = int(var.get().strip())
+            except ValueError:
+                self.root.bell()
+                self._preview_size_state = None
+                self._sync_preview_position(layout)
+                return "break"
+            parsed.append(max(low, min(high, val)))
+        if parsed != [cur for _, cur, *_ in fields_spec]:
+            apply_fn(parsed)
+            self._appearance_changed()
+        self._preview_position = None
+        self._preview_size_state = None
+        self._last_preview_sig = None
+        self._refresh_preview()
+        if _event is None or getattr(_event, "type", None) == tk.EventType.KeyPress:
+            self.preview.focus_set()
+        return "break"
+
+    def _reset_preview_size(self):
+        layout = self._layout_geometry(
+            hidden_bars=self._preview_hidden_bars,
+            hidden_skills=getattr(self, "_preview_hidden_skills", ()),
+        )
+        rects = self._preview_elements(layout)
+        key = self._preview_position_key(rects)
+        spec = self._preview_size_spec(key)
+        reset_fn = spec[1] if len(spec) > 1 else None
+        if reset_fn is None:
+            return
+        reset_fn()
+        self._appearance_changed()
+        self._preview_position = None
+        self._preview_size_state = None
+        self._last_preview_sig = None
+        self._refresh_preview()
 
     def _apply_preview_position(self, _event=None):
         layout = self._layout_geometry(
@@ -1228,6 +1530,12 @@ class LayoutPreview:
                     cooldown = str(slot["cooldown"]) if slot["cooldown"] else ""
                     if cd_var.get() != cooldown:
                         cd_var.set(cooldown)
+                size_var = getattr(self, "_skill_size_vars", {}).get(sid)
+                if size_var is not None:
+                    sz = self.settings["skills"].get("slot_sizes", {}).get(sid)
+                    sz_str = str(sz) if sz else ""
+                    if size_var.get() != sz_str:
+                        size_var.set(sz_str)
         finally:
             self._syncing_skill_controls = False
         refresh_rows = getattr(self, "_render_skill_assignment_rows", None)

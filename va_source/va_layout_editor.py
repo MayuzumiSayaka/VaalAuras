@@ -1106,20 +1106,32 @@ class LayoutEditor:
         self.note.configure(text="")
         self.canvas.focus_set()
 
-    def change_size(self, title, settings, field, low, high):
+    def change_size(self, title, settings, field, low, high, on_apply=None):
         def apply(size):
-            if self.selected in ICON_SLOT_GROUPS:
+            if on_apply is not None:
+                on_apply(size)
+            elif self.selected in ICON_SLOT_GROUPS:
                 group, _ = ICON_SLOT_GROUPS[self.selected]
                 self.set_icon_geometry(group, field, size, self.anchors)
             else:
                 settings[field] = size
             self.draw()
 
-        self.menu.edit_number(*self.menu.location, title, settings[field], low, high, apply)
+        current = settings if on_apply is not None else settings[field]
+        self.menu.edit_number(*self.menu.location, title, current, low, high, apply)
 
     def action_entries(self):
-        entries = [(f"{title}: {settings[field]}", lambda args=(title, settings, field, low, high): self.change_size(*args))
-                   for title, settings, field, low, high in self.size_options(self.selected)]
+        entries = []
+        for opt in self.size_options(self.selected):
+            if len(opt) == 6:
+                title, current_val, _field, low, high, on_apply = opt
+                entries.append((f"{title}: {current_val}",
+                                lambda t=title, v=current_val, lo=low, hi=high, cb=on_apply:
+                                self.change_size(t, v, None, lo, hi, cb)))
+            else:
+                title, settings, field, low, high = opt
+                entries.append((f"{title}: {settings[field]}",
+                                lambda args=(title, settings, field, low, high): self.change_size(*args)))
         if self.extra_actions is not None:
             entries.extend(self.extra_actions(self.selected))
         entries.extend([

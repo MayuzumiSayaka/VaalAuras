@@ -106,11 +106,23 @@ def _flask_slots(settings, bars, sx=1.0, sy=1.0, moving=None, draft=None):
         return {}
     cfg = settings.get("flasks", DEFAULT_SETTINGS["flasks"])
     horizontal = cfg.get("orientation") == "Horizontal"
-    width = max(16 if horizontal else 6, round(cfg["height" if horizontal else "width"] * sx))
-    height = max(6 if horizontal else 16, round(cfg["width" if horizontal else "height"] * sy))
-    step = (height if horizontal else width) + round(cfg["gap"] * (sy if horizontal else sx))
-    row_width = width if horizontal else width + step * (len(FLASK_SLOT_KEYS) - 1)
-    row_height = height + step * (len(FLASK_SLOT_KEYS) - 1) if horizontal else height
+    slot_sizes = cfg.get("slot_sizes") or {}
+
+    def flask_dims(slot):
+        ov = slot_sizes.get(slot)
+        ov = ov if isinstance(ov, dict) else {}
+        raw_w = ov.get("width", cfg["width"])
+        raw_h = ov.get("height", cfg["height"])
+        w = max(16 if horizontal else 6, round((raw_h if horizontal else raw_w) * sx))
+        h = max(6 if horizontal else 16, round((raw_w if horizontal else raw_h) * sy))
+        return w, h
+
+    dims = {slot: flask_dims(slot) for slot in FLASK_SLOT_KEYS}
+    gap_px = round(cfg["gap"] * (sy if horizontal else sx))
+    row_width = (max(w for w, _ in dims.values()) if horizontal
+                 else sum(w for w, _ in dims.values()) + gap_px * (len(dims) - 1))
+    row_height = (sum(h for _, h in dims.values()) + gap_px * (len(dims) - 1) if horizontal
+                  else max(h for _, h in dims.values()))
     positions = cfg["positions"]
     if moving in FLASK_SLOT_KEYS.values() and draft is not None:
         positions = {**positions, ICON_SLOT_GROUPS[moving][1]: draft}
@@ -138,11 +150,17 @@ def _flask_slots(settings, bars, sx=1.0, sy=1.0, moving=None, draft=None):
             x = fallback_left - pad - row_width
             y = 0
     slots = {}
-    for index, (slot, key) in enumerate(FLASK_SLOT_KEYS.items()):
+    cx, cy = x, y
+    for slot, key in FLASK_SLOT_KEYS.items():
+        fw, fh = dims[slot]
         position = positions.get(slot)
         sx0, sy0 = ((round(position["x"] * sx), round(position["y"] * sy))
-                    if position is not None else ((x, y + index * step) if horizontal else (x + index * step, y)))
-        slots[key] = (sx0, sy0, width, height)
+                    if position is not None else (cx, cy))
+        slots[key] = (sx0, sy0, fw, fh)
+        if horizontal:
+            cy += fh + gap_px
+        else:
+            cx += fw + gap_px
     return slots
 
 
@@ -150,8 +168,12 @@ def _charm_slots(settings, bars, sx=1.0, sy=1.0, moving=None, draft=None):
     if not settings.get("show_charms", True):
         return {}
     cfg = settings.get("charms", DEFAULT_SETTINGS["charms"])
-    size = max(14, round(cfg["slot_size"] * sy))
-    step = size + round(cfg["gap"] * sx)
+    slot_sizes = cfg.get("slot_sizes") or {}
+    base_size = cfg["slot_size"]
+    sizes = {slot: max(14, round(slot_sizes.get(slot, base_size) * sy)) for slot in CHARM_SLOT_KEYS}
+    gap_px = round(cfg["gap"] * sx)
+    total_w = sum(sizes.values()) + gap_px * (len(CHARM_SLOT_KEYS) - 1)
+    max_h = max(sizes.values())
     positions = cfg["positions"]
     if moving in CHARM_SLOT_KEYS.values() and draft is not None:
         positions = {**positions, ICON_SLOT_GROUPS[moving][1]: draft}
@@ -162,18 +184,21 @@ def _charm_slots(settings, bars, sx=1.0, sy=1.0, moving=None, draft=None):
         fallback = (-round((BAR_W + settings.get("gap", DEFAULT_SETTINGS["gap"]) / 2) * sx), 0, 0, 0)
         x, y, _, height = bars.get(_charm_parent(bars), fallback)
         padding = max(2, round(3 * sy))
-        right = x + (len(CHARM_SLOT_KEYS) - 1) * step + size
+        right = x + total_w
         y += height + padding
         # Clear any resource docked directly below Life before adding the row.
         for ox, oy, ow, oh in sorted(bars.values(), key=lambda rect: rect[1]):
-            if x < ox + ow and right > ox and oy < y + size and y < oy + oh + padding:
+            if x < ox + ow and right > ox and oy < y + max_h and y < oy + oh + padding:
                 y = oy + oh + padding
     slots = {}
-    for index, (slot, key) in enumerate(CHARM_SLOT_KEYS.items()):
+    cx = x
+    for slot, key in CHARM_SLOT_KEYS.items():
+        size = sizes[slot]
         position = positions.get(slot)
         sx0, sy0 = ((round(position["x"] * sx), round(position["y"] * sy))
-                    if position is not None else (x + index * step, y))
+                    if position is not None else (cx, y))
         slots[key] = (sx0, sy0, size, size)
+        cx += size + gap_px
     return slots
 
 
@@ -277,8 +302,15 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
     globes = resource_globe_members(settings)
     if settings.get("resource_display") == "Globe":
         stacks = {"left": ["life"] if "life" in globes else [], "right": ["mana"] if "mana" in globes else []}
-    globe_size = max(8, round(settings.get("resource_globe_size", DEFAULT_SETTINGS["resource_globe_size"]) * min(sx, sy)))
-    globe_extent = globe_size + 2 * round(globe_size * RESOURCE_GLOBE_TRIM)
+    globe_overrides = settings.get("resource_globe_sizes") or {}
+    base_globe_size = settings.get("resource_globe_size", DEFAULT_SETTINGS["resource_globe_size"])
+    globe_scale = min(sx, sy)
+
+    def globe_metrics(name):
+        raw = globe_overrides.get(name, base_globe_size)
+        size = max(8, round(raw * globe_scale))
+        return size, size + 2 * round(size * RESOURCE_GLOBE_TRIM)
+
     visible = [name for stack in stacks.values() for name in stack if name not in hidden_bars]
     parents = _bar_parents(positions, visible)
 
@@ -300,13 +332,14 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
 
     def height(name):
         if name in globes:
+            gsize, gextent = globe_metrics(name)
             arcs = sum(pos in globes[name] for pos in ("top", "bottom"))
-            return globe_extent + arcs * round(globe_size * RESOURCE_GLOBE_ARC_HEIGHT)
+            return gextent + arcs * round(gsize * RESOURCE_GLOBE_ARC_HEIGHT)
         return max(3, round(settings["bar_styles"][name]["height"] * sy))
 
     def fixed_width(name):
         if name in globes:
-            return globe_extent
+            return globe_metrics(name)[1]
         width = settings["bar_styles"][name]["fixed_width"]
         return max(1, round(width * sx)) if width else 0
 
@@ -365,11 +398,14 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
             y = place(name, bar_x, y, width) + bar_gap
 
     scale = min(sx, sy)
-    size = max(8, round(cfg["slot_size"] * scale))
+    base_skill_size = cfg["slot_size"]
+    skill_slot_sizes = cfg.get("slot_sizes") or {}
     slot_gap = round(cfg["gap"] * scale)
     y = 0
     for index, (row, members) in enumerate(sorted(groups.items())):
-        width = len(members) * size + (len(members) - 1) * slot_gap
+        member_sizes = [max(8, round(skill_slot_sizes.get(slot["id"], base_skill_size) * scale)) for slot in members]
+        width = sum(member_sizes) + (len(members) - 1) * slot_gap
+        row_h = max(member_sizes)
         x = -(width // 2)
         above = row_docks.get((row, "above"), ())
         below = row_docks.get((row, "below"), ())
@@ -381,10 +417,12 @@ def _hud_layout(settings, sx=1.0, sy=1.0, moving=None, draft=None, hidden_bars=(
             for name in above:
                 top = place(name, x, top, width) + bar_gap
 
-        rows[row] = (x, y, width, size)
-        for i, slot in enumerate(members):
-            slots[slot["id"]] = (x + i * (size + slot_gap), y, size, size)
-        y += size
+        rows[row] = (x, y, width, row_h)
+        cursor_x = x
+        for slot, slot_sz in zip(members, member_sizes):
+            slots[slot["id"]] = (cursor_x, y + (row_h - slot_sz) // 2, slot_sz, slot_sz)
+            cursor_x += slot_sz + slot_gap
+        y += row_h
         spacing = dock_gap
         for name in below:
             y = place(name, x, y + spacing, width)
@@ -405,41 +443,62 @@ def _effect_row_layout(settings, bars, group, side, sx, sy, moving, draft):
     if not cfg["enabled"]:
         return {}
     scale = min(sx, sy)
-    size = max(8, round(cfg["slot_size"] * scale))
+    base_size = cfg["slot_size"]
+    slot_sizes = cfg.get("slot_sizes") or {}
+    bar_widths = cfg.get("bar_widths") or {}
     is_bars = cfg.get("display_mode") == "Bars"
-    slot_w = max(size + round(40 * scale), round(cfg.get("bar_width", DEFAULT_EFFECT_BAR_WIDTH) * sx)) if is_bars else size
-    slot_h = size
-    column_step = slot_w + round(cfg["column_gap"] * scale)
-    row_step = slot_h + round(cfg["row_gap"] * scale)
+    base_bar_w = cfg.get("bar_width", DEFAULT_EFFECT_BAR_WIDTH)
+    col_gap = round(cfg["column_gap"] * scale)
+    row_gap = round(cfg["row_gap"] * scale)
+    active_slots = DEBUFF_SLOTS[:cfg["slot_count"]]
+
+    def slot_dims(slot):
+        s_px = max(8, round(slot_sizes.get(slot, base_size) * scale))
+        if is_bars:
+            bw = bar_widths.get(slot, base_bar_w)
+            return max(s_px + round(40 * scale), round(bw * sx)), s_px
+        return s_px, s_px
+
+    dims = {slot: slot_dims(slot) for slot in active_slots}
+    first = DEBUFF_SLOTS[0]
+    first_w, first_h = dims[first]
     side_bars = (bars[name] for name in SIDE_ORDER[side] if name in bars)
     fallback_x = -(BAR_W + settings["gap"] / 2) if side == "left" else settings["gap"] / 2
     fallback = (round(fallback_x * sx), 0, round(BAR_W * sx), 0)
     left, top, width, _ = min(side_bars, key=lambda rect: rect[1], default=fallback)
     direction = 1 if side == "left" else -1
-    origin_x = left if side == "left" else left + width - slot_w
-    origin_y = top - slot_h - round(EFFECT_BAR_OFFSET * sy)
+    origin_x = left if side == "left" else left + width - first_w
+    origin_y = top - first_h - round(EFFECT_BAR_OFFSET * sy)
     if group in CUSTOM_EFFECT_BARS:
         column, row = divmod(CUSTOM_EFFECT_BARS.index(group), 3)
         origin_x += direction * round(column * 200 * sx)
         origin_y -= round((110 + row * 140) * sy)
     positions = cfg["positions"]
-    first = DEBUFF_SLOTS[0]
     if moving in EFFECT_SLOT_KEYS[group].values() and draft is not None:
         positions = {**positions, EFFECT_SLOT_GROUPS[moving][1]: draft}
     if first in positions:
         origin_x = round(positions[first]["x"] * sx)
         origin_y = round(positions[first]["y"] * sy)
+
+    per_row = max(1, cfg.get("icons_per_row", DEFAULT_EFFECT_ICONS_PER_ROW))
     slots = {}
-    for i, slot in enumerate(DEBUFF_SLOTS[:cfg["slot_count"]]):
-        key = EFFECT_SLOT_KEYS[group][slot]
-        position = positions.get(slot)
-        if position is not None:
-            x, y = round(position["x"] * sx), round(position["y"] * sy)
-        else:
-            row, column = divmod(i, cfg.get("icons_per_row", DEFAULT_EFFECT_ICONS_PER_ROW))
-            x = origin_x + direction * column * column_step
-            y = origin_y - row * row_step
-        slots[key] = (x, y, slot_w, slot_h)
+    row_bottom = origin_y + first_h
+    for row_start in range(0, len(active_slots), per_row):
+        row_slots = active_slots[row_start:row_start + per_row]
+        row_h = max(dims[slot][1] for slot in row_slots)
+        cursor_x = origin_x if direction > 0 else origin_x + first_w
+        for slot in row_slots:
+            key = EFFECT_SLOT_KEYS[group][slot]
+            sw, sh = dims[slot]
+            position = positions.get(slot)
+            if position is not None:
+                x, y = round(position["x"] * sx), round(position["y"] * sy)
+            else:
+                x = cursor_x if direction > 0 else cursor_x - sw
+                y = row_bottom - sh
+            slots[key] = (x, y, sw, sh)
+            cursor_x += direction * (sw + col_gap)
+        row_bottom -= row_h + row_gap
     return slots
 
 

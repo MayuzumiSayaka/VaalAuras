@@ -297,6 +297,7 @@ def exerted_bar_configs(settings) -> dict:
     return bars
 
 
+SKILL_SLOT_SIZE_RANGE = (24, 96)
 DEBUFF_SLOT_SIZE = 40
 DEBUFF_SLOT_GAP = 1
 DEFAULT_EFFECT_ICONS_PER_ROW = 4
@@ -454,6 +455,7 @@ DEFAULT_SETTINGS = {
     "show_text": True,
     "resource_display": "Bars",
     "resource_globe_size": 100,
+    "resource_globe_sizes": {},
     "resource_globe_order": list(STAT_NAMES),
     "resource_globe_single": {},
     "resource_globe_top": {},
@@ -489,11 +491,11 @@ DEFAULT_SETTINGS = {
     "auto_save_log_dir": "",
     "auto_start_on_poe2": False,
     "show_charms": True,
-    "charms": {"slot_size": 38, "gap": 1, "empty_glow": False, "positions": {}},
+    "charms": {"slot_size": 38, "gap": 1, "empty_glow": False, "positions": {}, "slot_sizes": {}},
     "show_flasks": True,
     "flasks": {"width": 21, "height": 51, "gap": 1, "border": "Square",
                "orientation": "Horizontal", "show_text": False,
-               "low_threshold": 0.25, "low_glow": False, "positions": {}},
+               "low_threshold": 0.25, "low_glow": False, "positions": {}, "slot_sizes": {}},
     "overlay_alpha": dict.fromkeys(OVERLAY_ALPHA_MODULES, 100),
     "combat_fade": dict(DEFAULT_COMBAT_FADE),
     "boss_tracking": {
@@ -605,6 +607,7 @@ DEFAULT_SETTINGS = {
         "enabled": True,
         "separate_slots": False,
         "slot_size": 44,
+        "slot_sizes": {},
         "gap": 1,
         **DEFAULT_TIMER_TEXT,
         **DEFAULT_KEY_TEXT,
@@ -616,7 +619,7 @@ DEFAULT_SETTINGS = {
         "exerted_counters": {},
     },
     "debuffs": {
-        "enabled": True, "show_swipe": True, "positions": {},
+        "enabled": True, "show_swipe": True, "positions": {}, "slot_sizes": {}, "bar_widths": {},
         **DEFAULT_TIMER_TEXT,
         "badge_opacity": DEFAULT_BADGE_OPACITY,
         "display_mode": "Icons", "bar_width": DEFAULT_EFFECT_BAR_WIDTH, "bar_color": "",
@@ -625,7 +628,7 @@ DEFAULT_SETTINGS = {
         "show_unconfigured": True, "rules": {},
     },
     "buffs": {
-        "enabled": True, "show_swipe": True, "positions": {},
+        "enabled": True, "show_swipe": True, "positions": {}, "slot_sizes": {}, "bar_widths": {},
         **DEFAULT_TIMER_TEXT,
         "badge_opacity": DEFAULT_BADGE_OPACITY,
         "display_mode": "Icons", "bar_width": DEFAULT_EFFECT_BAR_WIDTH, "bar_color": "",
@@ -743,9 +746,45 @@ def ui_corners_mode(settings) -> str:
     return "square" if str(raw).strip().lower() == "square" else "rounded"
 
 
+def clean_int_map(raw, valid_keys, low, high) -> dict:
+    """Validate and clamp a per-element integer override map."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for key in valid_keys:
+        if key in raw:
+            try:
+                cleaned[key] = max(low, min(high, int(raw[key])))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return cleaned
+
+
+def clean_flask_slot_sizes(raw) -> dict:
+    """Validate per-flask width/height overrides."""
+    if not isinstance(raw, dict):
+        return {}
+    cleaned = {}
+    for slot in FLASK_SLOT_KEYS:
+        entry = raw.get(slot)
+        if not isinstance(entry, dict):
+            continue
+        item = {}
+        for field in ("width", "height"):
+            if field in entry:
+                low, high = FLASK_LAYOUT_RANGES[field]
+                try:
+                    item[field] = max(low, min(high, int(entry[field])))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+        if item:
+            cleaned[slot] = item
+    return cleaned
+
+
 def new_effect_bar(kind=""):
     return {**DEFAULT_SETTINGS["buffs"], "kind": kind, "enabled": bool(kind),
-            "show_unconfigured": False, "positions": {}, "rules": {}}
+            "show_unconfigured": False, "positions": {}, "slot_sizes": {}, "bar_widths": {}, "rules": {}}
 
 
 def available_custom_effect_bar(settings, kind):
