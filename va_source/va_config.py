@@ -20,6 +20,7 @@ from va_debuff_rules import (
     weapon_set_hold_names,
 )
 from va_hotkeys import DEFAULT_HOTKEYS
+from va_skill_profiles import COUNTER_POSITIONS, SLOT_COUNTER_POSITIONS
 
 
 REFERENCE_SIZE = (1920, 1080)
@@ -402,6 +403,8 @@ DEFAULT_TIMER_TEXT = {"show_cd_text": True, **dict.fromkeys(TIMER_TEXT_RANGES, 0
 KEY_TEXT_ANCHORS = ("Bottom", "Top", "Top-left", "Top-right", "Bottom-left", "Bottom-right", "Center")
 KEY_TEXT_RANGES = {"key_text_size": (0, 32), "key_text_x": (-48, 48), "key_text_y": (-48, 48)}
 DEFAULT_KEY_TEXT = {"show_key_text": True, "key_text_anchor": "Bottom", **dict.fromkeys(KEY_TEXT_RANGES, 0)}
+COUNTER_OFFSET_RANGES = {"counter_x": (-48, 48), "counter_y": (-48, 48)}
+DEFAULT_COUNTER_TEXT = {"counter_position": "Top-Left", **dict.fromkeys(COUNTER_OFFSET_RANGES, 0)}
 BADGE_OPACITY_RANGE = (0, 100)
 DEFAULT_BADGE_OPACITY = 0
 EFFECT_DISPLAY_CHOICES = {"Automatic": "", **{f"Slot {slot}": slot for slot in DEBUFF_SLOTS}, "Hidden": "hidden"}
@@ -611,6 +614,7 @@ DEFAULT_SETTINGS = {
         "gap": 1,
         **DEFAULT_TIMER_TEXT,
         **DEFAULT_KEY_TEXT,
+        **DEFAULT_COUNTER_TEXT,
         "cd_whole_seconds": False,
         "show_early_glow": False,
         "auto_identify": True,

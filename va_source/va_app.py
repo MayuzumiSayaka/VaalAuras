@@ -53,6 +53,8 @@ from va_config import (
     BUNDLED_ICON_DIRS,
     CD_GLOW_FRAME_SECONDS,
     CHARM_LAYOUT_RANGES,
+    COUNTER_OFFSET_RANGES,
+    COUNTER_POSITIONS,
     DEBUFF_LAYOUT_RANGES,
     DEFAULT_BADGE_OPACITY,
     DEFAULT_COMBAT_FADE,
@@ -191,6 +193,7 @@ _COALESCABLE_MESSAGE_KINDS = frozenset({
     "diagnostic",
     "skills",
     "skill_exerted",
+    "skill_stages",
     "charms",
     "flasks",
     "buffs",
@@ -353,6 +356,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_counts = {}
         self._skill_glory = {}
         self._skill_exerted = {}
+        self._skill_stages = {}
         self._charm_views = ()
         self._flask_views = ()
         self._boss_tracker = BossTracker()
@@ -640,6 +644,22 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                         entry["glow_style"] = s["glow_style"]
                                     if s.get("key_custom") is True:
                                         entry["key_custom"] = True
+                                    if isinstance(s.get("glory"), bool):
+                                        entry["glory"] = s["glory"]
+                                    if s.get("counter_pos") in COUNTER_POSITIONS:
+                                        entry["counter_pos"] = s["counter_pos"]
+                                    if isinstance(s.get("stage_cooldowns"), dict):
+                                        st_cds = {}
+                                        for st_k, st_v in s["stage_cooldowns"].items():
+                                            if isinstance(st_k, str) and st_k:
+                                                try:
+                                                    fv = float(st_v)
+                                                    if math.isfinite(fv) and fv >= 0:
+                                                        st_cds[st_k] = fv
+                                                except (TypeError, ValueError):
+                                                    pass
+                                        if st_cds:
+                                            entry["stage_cooldowns"] = st_cds
                                     new_slots.append(entry)
                             if new_slots:
                                 settings["skills"]["slots"] = new_slots
@@ -649,6 +669,14 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                                   "key_text_size", "key_text_x", "key_text_y"):
                             if k in value:
                                 settings["skills"][k] = value[k]
+                        if value.get("counter_position") in COUNTER_POSITIONS:
+                            settings["skills"]["counter_position"] = value["counter_position"]
+                        for field, (low, high) in COUNTER_OFFSET_RANGES.items():
+                            if field in value:
+                                try:
+                                    settings["skills"][field] = max(low, min(high, int(value[field])))
+                                except (TypeError, ValueError, OverflowError):
+                                    pass
                         if "exerted_counters" in value:
                             settings["skills"]["exerted_counters"] = clean_exerted_counters(
                                 value.get("exerted_counters")
@@ -1811,7 +1839,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if "sounds" in applied_modules and self.settings["sound_alerts"] != old_sounds:
             self._sound_alert_state.reset()
         if old_skills != self._skill_assignment_signature():
-            self._skill_cooldown_states, self._skill_counts, self._skill_glory, self._skill_exerted = {}, {}, {}, {}
+            self._skill_cooldown_states, self._skill_counts, self._skill_glory, self._skill_exerted, self._skill_stages = {}, {}, {}, {}, {}
             self._skills_version = getattr(self, "_skills_version", 0) + 1
         for kind in EFFECT_GROUPS:
             if kind in applied_modules and not effect_capture_enabled(self.settings, kind):
@@ -3252,6 +3280,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_counts = {}
         self._skill_glory = {}
         self._skill_exerted = {}
+        self._skill_stages = {}
         self._charm_views = ()
         self._flask_views = ()
         if getattr(self, "_boss_tracker", None) is not None:
@@ -3337,6 +3366,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._skill_counts = {}
         self._skill_glory = {}
         self._skill_exerted = {}
+        self._skill_stages = {}
         self._charm_views = ()
         self._flask_views = ()
         if getattr(self, "_boss_tracker", None) is not None:
@@ -3633,6 +3663,11 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                     stop_event, exerted = value
                     if stop_event is self.stop_event and not stop_event.is_set():
                         self._skill_exerted = exerted
+                        self._skills_version += 1
+                elif kind == "skill_stages":
+                    stop_event, stages = value
+                    if stop_event is self.stop_event and not stop_event.is_set():
+                        self._skill_stages = stages
                         self._skills_version += 1
                 elif kind == "charms":
                     stop_event, views = value

@@ -37,6 +37,7 @@ from va_config import (
     SKILL_REGION_ROWS,
 )
 from va_resources import _channel_bounds
+from va_skill_profiles import GLORY_SKILLS as _GLORY_SKILLS, STAGE_ICON_TO_PARENT
 from va_watchdog import STALL_SECONDS
 
 
@@ -115,15 +116,6 @@ def _skill_name_key(name):
     if key == "spirit of ngamahu":
         return "spirits of ngamahu"
     return "kelari's judgment" if key == "kelari's judgement" else key
-
-
-# Built-in requirements from the game's skill descriptions (PoE2DB Glory).
-_GLORY_SKILLS = frozenset({
-    "ancestral cry", "apocalypse", "archon of chayula", "defiance banner",
-    "dread banner", "eclipse", "hammer of the gods", "liberator's chariot",
-    "nightmare", "rain of steel", "sandblast", "shock and awe", "skyfall",
-    "spear of solaris", "starborn onslaught", "walking calamity", "war banner",
-})
 
 
 def _skill_artwork_brightness(icon):
@@ -1129,6 +1121,7 @@ _SKILL_ICON_VARIANTS = {
     "parry two handed sword": "parry",
     "sword slash dual wield": "sword slash",
     "sword slash two handed": "sword slash",
+    **STAGE_ICON_TO_PARENT,
 }
 
 _RENAMED_SKILLS = {
@@ -1138,6 +1131,94 @@ _RENAMED_SKILLS = {
     "shockburst rounds": "galvanic rounds",
     "spiraling conspiracy": "spiralling conspiracy",
 }
+
+
+class _SkillStageMatcher:
+    """Match a live skill slot crop against its candidate stage/ammo icons."""
+
+    def __init__(self, entries, *, confirm_frames=2):
+        self._entries = []
+        self._confirm_frames = max(1, int(confirm_frames))
+        self.current = None
+        self._pending = None
+        self._pending_hits = 0
+        self._last_crop = None
+        self._last_result = None
+        sigs = []
+        dim_sigs = []
+        for stage_id, icon_key, path in entries:
+            if not path:
+                continue
+            try:
+                with open_asset_image(path) as source:
+                    im = source.convert("RGB")
+                if min(im.size) < 15:
+                    continue
+                sigs.append(_skill_icon_signature(im))
+                dim_sigs.append(_dimmed_skill_icon_signature(im))
+                self._entries.append((stage_id, icon_key))
+            except (OSError, ValueError):
+                continue
+        if len(self._entries) >= 2:
+            self._main = tuple(np.stack(vals) for vals in zip(*sigs))
+            self._dim = tuple(np.stack(vals) for vals in zip(*dim_sigs))
+            self.current = self._entries[0]
+        else:
+            self._main = None
+            self._dim = None
+
+    @property
+    def valid(self) -> bool:
+        return self._main is not None
+
+    def match(self, crop_bgr):
+        if self._main is None or crop_bgr is None or min(crop_bgr.shape[:2]) < 12:
+            return self.current
+        if self._pending is None and self._last_crop is not None and np.array_equal(crop_bgr, self._last_crop):
+            return self._last_result
+        self._last_crop = crop_bgr.copy()
+        rgb = np.ascontiguousarray(crop_bgr[:, :, 2::-1])
+        grid = _resize_15x15_rgb(rgb)[None]
+        q_s, q_c, q_l = _skill_icon_signatures_batch(grid)
+        m_s, m_c, m_l = self._main
+        main_scores = (
+            (1.0 - (m_s * q_s).sum(axis=2)).mean(axis=1) * 0.60
+            + np.abs(m_c - q_c).mean(axis=(1, 2)) * 1.40
+            + np.abs(m_l - q_l).mean(axis=1) * 0.12
+        )
+        dq_s, dq_c, dq_l = _dimmed_skill_icon_signatures_batch(grid)
+        d_s, d_c, d_l = self._dim
+        dim_scores = (
+            (1.0 - (d_s * dq_s).sum(axis=2)).mean(axis=1) * 0.60
+            + np.abs(d_c - dq_c).mean(axis=(1, 2)) * 1.20
+            + np.abs(d_l - dq_l).mean(axis=1) * 0.15
+        )
+        scores = np.minimum(main_scores, dim_scores)
+        order = np.argsort(scores)
+        best_idx = int(order[0])
+        best_score = float(scores[best_idx])
+        runner_up = float(scores[order[1]])
+        margin = runner_up - best_score
+        candidate = self._entries[best_idx]
+        if best_score <= 0.62 and (margin >= 0.035 or candidate == self.current):
+            if candidate == self.current:
+                self._pending = None
+                self._pending_hits = 0
+            elif margin >= 0.10 or self._confirm_frames <= 1:
+                self.current = candidate
+                self._pending = None
+                self._pending_hits = 0
+            elif candidate == self._pending:
+                self._pending_hits += 1
+                if self._pending_hits >= self._confirm_frames:
+                    self.current = candidate
+                    self._pending = None
+                    self._pending_hits = 0
+            else:
+                self._pending = candidate
+                self._pending_hits = 1
+        self._last_result = self.current
+        return self.current
 
 
 class _SkillCatalog:

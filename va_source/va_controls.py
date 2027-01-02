@@ -45,6 +45,8 @@ from va_config import (
     BAR_W,
     BAR_WIDTH_RANGE,
     CHARM_LAYOUT_RANGES,
+    COUNTER_OFFSET_RANGES,
+    COUNTER_POSITIONS,
     DATA_DIR,
     DEBUFF_LAYOUT_RANGES,
     DETECTION_SYSTEM_CUDA,
@@ -87,6 +89,7 @@ from va_config import (
     OVERFLOW_COLORS,
     STAT_NAMES,
     SKILL_SLOT_SIZE_RANGE,
+    SLOT_COUNTER_POSITIONS,
     TIMER_TEXT_RANGES,
     _read_buff_categories,
     active_warcry_skills,
@@ -133,6 +136,14 @@ from va_layout_presets import (
 from va_overflow import OVERFLOW_FLOW_FRAMES, resource_texture_image
 from va_overlay import ImageTk, _resource_overflow_color
 from va_perf_monitor import PERF_OVERLAY_POSITIONS
+from va_skill_profiles import (
+    apply_skill_profile_defaults,
+    is_native_glory_skill,
+    skill_profile,
+    slot_shows_cd_controls,
+    slot_stage_cooldowns,
+    slot_tracks_glory,
+)
 from va_skills import _GLORY_SKILLS, _skill_name_key, detect_skill_keybinds
 from va_effect_glow import DEFAULT_GLOW_STYLE, GLOW_STYLES, configured_glow_style
 from va_sound_alerts import (
@@ -3254,7 +3265,7 @@ class SettingsControls:
         def assigned_skills(group):
             return {key: name for slot in self.settings["skills"]["slots"]
                     if (name := slot["name"].strip()) and (key := _skill_name_key(name))
-                    and (key in _GLORY_SKILLS) == (group == "glory")}
+                    and slot_tracks_glory(slot) == (group == "glory")}
 
         def selection():
             return SOUND_EVENTS[event.get()], options.get(target.get())
@@ -4296,6 +4307,22 @@ class SettingsControls:
             low, high = TIMER_TEXT_RANGES[field]
             self._slider(cd_card, label, f"skills.{field}", low, high, 1, " px")
 
+        cnt_card, _ = make_surface_card(parent, theme, "Ammo & counter", pady=(0, 8), inner_pady=8)
+        cnt_pos_var = tk.StringVar(value=self.settings["skills"].get("counter_position", "Top-Left"))
+
+        def change_counter_pos():
+            chosen = cnt_pos_var.get()
+            if chosen in COUNTER_POSITIONS:
+                self.settings["skills"]["counter_position"] = chosen
+                self._appearance_changed()
+                self._refresh_preview()
+
+        self._choice(cnt_card, "Position", cnt_pos_var, COUNTER_POSITIONS, change_counter_pos, width=14)
+        self._layout_controls["skills.counter_position"] = cnt_pos_var.set
+        for label, field in (("Horizontal offset", "counter_x"), ("Vertical offset", "counter_y")):
+            low, high = COUNTER_OFFSET_RANGES[field]
+            self._slider(cnt_card, label, f"skills.{field}", low, high, 1, " px")
+
         ex_card, _ = make_surface_card(parent, theme, "Exerted attack counter", pady=(0, 8), inner_pady=8)
         self._exerted_counters_frame = tk.Frame(ex_card, bg=theme.panel_2)
         self._exerted_counters_frame.pack(fill="x", pady=(2, 2))
@@ -4314,9 +4341,22 @@ class SettingsControls:
         if not hasattr(self, "_skill_dynamic_cd_vars"):
             self._skill_dynamic_cd_vars = {}
         self._skill_dynamic_cd_vars.clear()
+        if not hasattr(self, "_skill_glory_vars"):
+            self._skill_glory_vars = {}
+        self._skill_glory_vars.clear()
+        if not hasattr(self, "_expanded_cd_slots"):
+            self._expanded_cd_slots = set()
+        if not hasattr(self, "_skill_stage_cd_vars"):
+            self._skill_stage_cd_vars = {}
+        self._skill_stage_cd_vars.clear()
 
         for slot in self.settings["skills"]["slots"]:
             sid = slot["id"]
+            profile = skill_profile(slot.get("name", ""))
+            tracks_glory = slot_tracks_glory(slot)
+            has_stages = len(profile.stages) >= 2 and not tracks_glory
+            show_cd = (slot_shows_cd_controls(slot) or sid in self._expanded_cd_slots) and not tracks_glory
+
             card = RoundedFrame(
                 frame, bg=theme.panel, border=theme.line, outer_bg=frame.cget("bg"),
                 radius=7, padx=6, pady=6,
@@ -4342,17 +4382,36 @@ class SettingsControls:
             ))
             picker.grid(row=0, column=1, sticky="ew", padx=5)
 
+            visible = tk.BooleanVar(card, value=slot.get("enabled", True))
+            vis_wrap = tk.Frame(card, bg=theme.panel)
+            vis_wrap.grid(row=0, column=2, sticky="e")
+            TogglePill(
+                vis_wrap, visible, theme,
+                command=lambda slot_id=sid, var=visible: self._set_skill_slot_enabled(slot_id, var.get()),
+                bg=theme.panel, width=28, height=16,
+            ).pack(side="right")
+
             options = tk.Frame(card, bg=theme.panel)
             options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
             options.columnconfigure(1, weight=1)
             cooldown = tk.Frame(options, bg=theme.panel)
             cooldown.grid(row=0, column=0, sticky="w")
-            self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 3))
-            RoundedEntry(
-                cooldown, theme, textvariable=self._skill_cd_vars[sid], width=3, justify="center",
-                bg=theme.panel_2, outer_bg=theme.panel, font=("Segoe UI", 8), radius=6, padx=4, pady=2,
-            ).pack(side="left")
-            self._label(cooldown, "Size", theme.muted, 8).pack(side="left", padx=(6, 3))
+            if show_cd and not has_stages:
+                self._label(cooldown, "CD", theme.muted, 8).pack(side="left", padx=(0, 3))
+                cd_entry = RoundedEntry(
+                    cooldown, theme, textvariable=self._skill_cd_vars[sid], width=3, justify="center",
+                    bg=theme.panel_2, outer_bg=theme.panel, font=("Segoe UI", 8), radius=6, padx=4, pady=2,
+                )
+                cd_entry.pack(side="left")
+                if not profile.has_native_cd:
+                    cd_entry.bind("<FocusOut>", lambda _e, s=slot: self._maybe_collapse_cd_slot(s))
+            elif not tracks_glory and not has_stages:
+                RoundedButton(
+                    cooldown, "+ CD", lambda s=sid: self._expand_cd_slot(s), theme,
+                    compact=True, radius=5, font_size=7, padx=6, pady=1, fixed_height=20,
+                    outer_bg=theme.panel,
+                ).pack(side="left")
+            self._label(cooldown, "Size", theme.muted, 8).pack(side="left", padx=(6 if cooldown.winfo_children() else 0, 3))
             size_entry = RoundedEntry(
                 cooldown, theme, textvariable=self._skill_size_vars[sid], width=3, justify="center",
                 bg=theme.panel_2, outer_bg=theme.panel, font=("Segoe UI", 8), radius=6, padx=4, pady=2,
@@ -4360,16 +4419,19 @@ class SettingsControls:
             size_entry.pack(side="left")
             size_entry.bind("<Return>", lambda e, s=sid: self._commit_skill_slot_size(s, e))
             size_entry.bind("<FocusOut>", lambda e, s=sid: self._commit_skill_slot_size(s, e))
-            dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
-            self._skill_dynamic_cd_vars[sid] = dynamic
-            dyn_wrap = tk.Frame(options, bg=theme.panel)
-            dyn_wrap.grid(row=0, column=1, padx=4)
-            TogglePill(
-                dyn_wrap, dynamic, theme,
-                command=lambda skill=slot, var=dynamic: self._set_skill_dynamic_cd(skill, var.get()),
-                bg=theme.panel, width=26, height=15,
-            ).pack(side="left", padx=(0, 4))
-            tk.Label(dyn_wrap, text="Dynamic CD", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
+
+            if show_cd:
+                dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
+                self._skill_dynamic_cd_vars[sid] = dynamic
+                dyn_wrap = tk.Frame(options, bg=theme.panel)
+                dyn_wrap.grid(row=0, column=1, padx=4)
+                TogglePill(
+                    dyn_wrap, dynamic, theme,
+                    command=lambda skill=slot, var=dynamic: self._set_skill_dynamic_cd(skill, var.get()),
+                    bg=theme.panel, width=26, height=15,
+                ).pack(side="left", padx=(0, 4))
+                tk.Label(dyn_wrap, text="Dynamic CD", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
+
             glow = tk.Frame(options, bg=theme.panel)
             glow.grid(row=0, column=2, sticky="e")
             self._label(glow, "Glow", theme.muted, 8).pack(side="left", padx=(0, 3))
@@ -4380,14 +4442,55 @@ class SettingsControls:
                 bg=theme.panel_2, outer_bg=theme.panel, font_size=8, min_width=64, height=24,
             )
             glow_picker.pack(side="left")
-            visible = tk.BooleanVar(card, value=slot.get("enabled", True))
-            vis_wrap = tk.Frame(card, bg=theme.panel)
-            vis_wrap.grid(row=0, column=2, sticky="e")
+
+            next_row = 2
+            if has_stages:
+                stage_row = tk.Frame(card, bg=theme.panel)
+                stage_row.grid(row=next_row, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+                next_row += 1
+                resolved_cds = slot_stage_cooldowns(slot)
+                self._skill_stage_cd_vars[sid] = {}
+                for st_idx, stage in enumerate(profile.stages):
+                    st_val = resolved_cds.get(stage.id, stage.default_cd)
+                    st_var = tk.StringVar(card, value=str(st_val) if st_val else "")
+                    self._skill_stage_cd_vars[sid][stage.id] = st_var
+                    self._label(stage_row, f"{stage.label} CD", theme.muted, 8).pack(
+                        side="left", padx=(0 if st_idx == 0 else 8, 3),
+                    )
+                    st_entry = RoundedEntry(
+                        stage_row, theme, textvariable=st_var, width=4, justify="center",
+                        bg=theme.panel_2, outer_bg=theme.panel, font=("Segoe UI", 8), radius=6, padx=4, pady=2,
+                    )
+                    st_entry.pack(side="left")
+                    st_entry.bind("<Return>", lambda _e, sk=slot, st_id=stage.id, v=st_var: self._commit_stage_cd(sk, st_id, v.get()))
+                    st_entry.bind("<FocusOut>", lambda _e, sk=slot, st_id=stage.id, v=st_var: self._commit_stage_cd(sk, st_id, v.get()))
+
+            extras = tk.Frame(card, bg=theme.panel)
+            extras.grid(row=next_row, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+            glory_var = tk.BooleanVar(card, value=tracks_glory)
+            self._skill_glory_vars[sid] = glory_var
             TogglePill(
-                vis_wrap, visible, theme,
-                command=lambda slot_id=sid, var=visible: self._set_skill_slot_enabled(slot_id, var.get()),
-                bg=theme.panel, width=28, height=16,
-            ).pack(side="right")
+                extras, glory_var, theme,
+                command=lambda skill=slot, var=glory_var: self._set_skill_glory(skill, var.get()),
+                bg=theme.panel, width=26, height=15,
+            ).pack(side="left", padx=(0, 4))
+            tk.Label(extras, text="Glory", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
+
+            show_counter_picker = (
+                profile.is_ammo or profile.max_uses > 1
+                or profile.group in ("gauge", "stored_pool", "invocation")
+                or bool(slot.get("counter_pos"))
+            )
+            if show_counter_picker:
+                cnt_wrap = tk.Frame(extras, bg=theme.panel)
+                cnt_wrap.pack(side="right")
+                self._label(cnt_wrap, "Counter", theme.muted, 8).pack(side="left", padx=(0, 3))
+                cnt_var = tk.StringVar(card, value=slot.get("counter_pos") or "Default")
+                RoundedDropdown(
+                    cnt_wrap, cnt_var, SLOT_COUNTER_POSITIONS, theme,
+                    command=lambda skill=slot, var=cnt_var: self._set_skill_counter_pos(skill, var.get()),
+                    bg=theme.panel_2, outer_bg=theme.panel, font_size=8, min_width=76, height=22,
+                ).pack(side="left")
 
     def _render_exerted_counter_controls(self):
         frame = getattr(self, "_exerted_counters_frame", None)
@@ -4622,9 +4725,26 @@ class SettingsControls:
         slots = self.settings["skills"]["slots"]
         if idx >= len(slots):
             return
+        slot = slots[idx]
+        old_key = _skill_name_key(slot.get("name", ""))
+        new_key = _skill_name_key(name)
         path = self.skill_catalog.icon_path(name)
-        slots[idx]["name"] = name
-        slots[idx]["icon"] = os.path.basename(path) if path else ""
+        slot["name"] = name
+        slot["icon"] = os.path.basename(path) if path else ""
+        known_skill = (not name.strip()) or (new_key in self.skill_catalog.names)
+        if known_skill and new_key != old_key and not getattr(self, "_syncing_skill_controls", False):
+            apply_skill_profile_defaults(slot, name)
+            getattr(self, "_expanded_cd_slots", set()).discard(slot["id"])
+            cd_var = getattr(self, "_skill_cd_vars", {}).get(slot["id"])
+            if cd_var is not None:
+                prev_sync = getattr(self, "_syncing_skill_controls", False)
+                self._syncing_skill_controls = True
+                try:
+                    cd_val = float(slot.get("cooldown", 0.0) or 0.0)
+                    cd_var.set(str(cd_val) if cd_val else "")
+                finally:
+                    self._syncing_skill_controls = prev_sync
+            self._render_skill_assignment_rows()
         if tuple(active_warcry_skills(self.settings)) != getattr(self, "_rendered_warcry_keys", ()):
             self._render_exerted_counter_controls()
         self._ui_dirty_counter += 1
@@ -5383,19 +5503,89 @@ class SettingsControls:
             win.after(100, start_install)
         return win
 
+    def _expand_cd_slot(self, sid):
+        if not hasattr(self, "_expanded_cd_slots"):
+            self._expanded_cd_slots = set()
+        self._expanded_cd_slots.add(sid)
+        self._render_skill_assignment_rows()
+
+    def _maybe_collapse_cd_slot(self, slot):
+        if not slot_shows_cd_controls(slot):
+            getattr(self, "_expanded_cd_slots", set()).discard(slot["id"])
+            self._render_skill_assignment_rows()
+
+    def _set_skill_glory(self, slot, enabled):
+        enabled = bool(enabled)
+        native = is_native_glory_skill(slot.get("name", ""))
+        if enabled == native:
+            slot.pop("glory", None)
+        else:
+            slot["glory"] = enabled
+        if enabled:
+            getattr(self, "_expanded_cd_slots", set()).discard(slot["id"])
+        self._skill_cooldown_states.pop(slot["id"], None)
+        self._skill_glory.pop(slot["id"], None)
+        self._render_skill_assignment_rows()
+        self._settings_changed()
+        if hasattr(self, "preview"):
+            self._refresh_preview()
+        if self._settings_page == "Sounds":
+            self._refresh_sound_settings()
+
+    def _set_skill_counter_pos(self, slot, pos):
+        if pos in COUNTER_POSITIONS:
+            slot["counter_pos"] = pos
+        else:
+            slot.pop("counter_pos", None)
+        self._appearance_changed()
+        if hasattr(self, "preview"):
+            self._refresh_preview()
+
+    def _commit_stage_cd(self, slot, stage_id, val_str):
+        try:
+            val = float(val_str.strip()) if val_str.strip() else 0.0
+        except ValueError:
+            val = 0.0
+        val = max(0.0, val) if math.isfinite(val) else 0.0
+        stage_cds = slot.setdefault("stage_cooldowns", {})
+        stage_cds[stage_id] = val
+        profile = skill_profile(slot.get("name", ""))
+        if profile.stages and stage_id == profile.stages[0].id:
+            slot["cooldown"] = val
+            cd_var = getattr(self, "_skill_cd_vars", {}).get(slot["id"])
+            if cd_var is not None:
+                prev_sync = getattr(self, "_syncing_skill_controls", False)
+                self._syncing_skill_controls = True
+                try:
+                    cd_var.set(str(val) if val else "")
+                finally:
+                    self._syncing_skill_controls = prev_sync
+        self._settings_changed()
+        if hasattr(self, "preview"):
+            self._refresh_preview()
+
     def _set_skill_dynamic_cd(self, slot, enabled):
         slot["dynamic_cd"] = enabled
         self._skill_cooldown_states.pop(slot["id"], None)
+        if not enabled and not slot_shows_cd_controls(slot):
+            getattr(self, "_expanded_cd_slots", set()).discard(slot["id"])
+            self._render_skill_assignment_rows()
         self._settings_changed()
 
     def _on_skill_cd_changed(self, idx, val_str):
+        if getattr(self, "_syncing_skill_controls", False):
+            return
         slots = self.settings["skills"]["slots"]
         if idx >= len(slots): return
         try:
             val = float(val_str.strip()) if val_str.strip() else 0.0
         except ValueError:
             val = 0.0
-        slots[idx]["cooldown"] = max(0.0, val) if math.isfinite(val) else 0.0
+        val = max(0.0, val) if math.isfinite(val) else 0.0
+        old_has = float(slots[idx].get("cooldown", 0.0) or 0.0) > 0
+        slots[idx]["cooldown"] = val
+        if val > 0 and not old_has and not slot_shows_cd_controls({**slots[idx], "cooldown": 0.0}):
+            self._render_skill_assignment_rows()
         self._ui_dirty_counter += 1
         self._layout_version += 1
         self._schedule_save()
@@ -5543,7 +5733,7 @@ class SettingsControls:
                 self._prune_effect_selection()
                 self._select_catalog_effect(group)
             if (group in ICON_SLOT_KEYS or group in ("overlay_alpha", "combat_fade", "boss_tracking")
-                    or key.startswith(("skills.cd_text_", "skills.key_text_"))
+                    or key.startswith(("skills.cd_text_", "skills.key_text_", "skills.counter_"))
                     or key in ("low_life", "low_mana", "low_shield", "low_ward",
                                "flasks.low_threshold", "resource_globe_size")):
                 self._appearance_changed()

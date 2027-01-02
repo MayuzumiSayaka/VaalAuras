@@ -158,6 +158,9 @@ def select_layout_settings(current, incoming, sections):
     incoming["flasks"].setdefault("low_glow", False)
     incoming["flasks"].setdefault("slot_sizes", {})
     incoming["skills"].setdefault("slot_sizes", {})
+    incoming["skills"].setdefault("counter_position", "Top-Left")
+    incoming["skills"].setdefault("counter_x", 0)
+    incoming["skills"].setdefault("counter_y", 0)
     for group in (*EFFECT_GROUPS, *CUSTOM_EFFECT_BARS):
         if isinstance(incoming.get(group), dict):
             incoming[group].setdefault("display_mode", "Icons")
@@ -222,7 +225,9 @@ def select_layout_settings(current, incoming, sections):
         skills.setdefault("exerted_counters", {})
         settings["skills"] = _section_settings(
             settings["skills"], skills,
-            ("separate_slots", "slot_size", "slot_sizes", "gap", "cd_text_x", "cd_text_y", "key_text_x", "key_text_y"),
+            ("separate_slots", "slot_size", "slot_sizes", "gap",
+             "cd_text_x", "cd_text_y", "key_text_x", "key_text_y",
+             "counter_position", "counter_x", "counter_y"),
             positioning,
         )
         if not positioning:

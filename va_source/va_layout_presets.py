@@ -6,7 +6,8 @@ import re
 
 from va_config import (
     BAR_HEIGHT_RANGE, BAR_TEXT_ANCHORS, BAR_TEXT_FORMATS, BAR_WIDTH_RANGE,
-    CHARM_LAYOUT_RANGES, DEBUFF_LAYOUT_RANGES, DEFAULT_BADGE_OPACITY, DEFAULT_KEY_TEXT,
+    CHARM_LAYOUT_RANGES, COUNTER_POSITIONS, DEBUFF_LAYOUT_RANGES, DEFAULT_BADGE_OPACITY,
+    DEFAULT_COUNTER_TEXT, DEFAULT_KEY_TEXT,
     DEFAULT_EFFECT_ICONS_PER_ROW, DEFAULT_LAYOUT_SPECIFIC_CONFIG, DEFAULT_SETTINGS, DEFAULT_TIMER_TEXT, EFFECT_GROUPS,
     EFFECT_SLOT_KEYS, FLASK_LAYOUT_RANGES, LAYOUT_CONFIG_MODULES, OVERLAY_ALPHA_MODULES, RESOURCE_BORDER_GLOW_KEYS,
     RESOURCE_CONDITIONAL_COLOR_KEYS, STAT_NAMES,
@@ -34,13 +35,15 @@ SKILL_LAYOUT_FIELDS = (
     "enabled", "separate_slots", "slot_size", "slot_sizes", "gap",
     "cd_text_size", "cd_text_x", "cd_text_y",
     *DEFAULT_KEY_TEXT,
+    *DEFAULT_COUNTER_TEXT,
 )
 EFFECT_LAYOUT_FIELDS = ("positions", "slot_sizes", "bar_widths", *DEBUFF_LAYOUT_RANGES, *DEFAULT_TIMER_TEXT, "badge_opacity",
                         "display_mode", "bar_color")
 EFFECT_CONFIG_FIELDS = ("enabled", "show_swipe", "show_unconfigured", "rules")
 CHARM_LAYOUT_FIELDS = ("positions", "slot_sizes", *CHARM_LAYOUT_RANGES)
 FLASK_LAYOUT_FIELDS = ("positions", "slot_sizes", "orientation", *FLASK_LAYOUT_RANGES)
-SKILL_BINDING_FIELDS = ("key", "detect_id", "name", "icon", "cooldown", "dynamic_cd")
+SKILL_BINDING_FIELDS = ("key", "detect_id", "name", "icon", "cooldown", "dynamic_cd",
+                        "glory", "counter_pos", "stage_cooldowns")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -324,6 +327,22 @@ def clean_module_configs(raw, *, migrate_fill_defaults=False) -> dict:
                         slot_item["glow_style"] = s["glow_style"]
                     if s.get("key_custom") is True:
                         slot_item["key_custom"] = True
+                    if isinstance(s.get("glory"), bool):
+                        slot_item["glory"] = s["glory"]
+                    if s.get("counter_pos") in COUNTER_POSITIONS:
+                        slot_item["counter_pos"] = s["counter_pos"]
+                    if isinstance(s.get("stage_cooldowns"), dict):
+                        cleaned_stages = {}
+                        for st_k, st_v in s["stage_cooldowns"].items():
+                            if isinstance(st_k, str) and st_k:
+                                try:
+                                    fv = float(st_v)
+                                    if math.isfinite(fv) and fv >= 0:
+                                        cleaned_stages[st_k] = fv
+                                except (TypeError, ValueError):
+                                    pass
+                        if cleaned_stages:
+                            slot_item["stage_cooldowns"] = cleaned_stages
                     entry["slots"].append(slot_item)
             if "exerted_counters" in src:
                 entry["exerted_counters"] = clean_exerted_counters(src.get("exerted_counters"))

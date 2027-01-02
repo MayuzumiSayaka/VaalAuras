@@ -95,6 +95,7 @@ from va_overflow import (
 from va_linux import configure_linux_overlay, set_linux_overlay_shape
 from va_overlay_style import overlay_frame, resource_globe_art, resource_globe_liquid, resource_ornament_width, slot_recess
 from va_preview_layer import _picture_font
+from va_skill_profiles import skill_profile, slot_counter_position, slot_tracks_glory
 from va_skills import _GLORY_SKILLS, _skill_name_key
 from va_theme import GOLD_HI, KEY, build_ornament_rail, get_app_theme
 from va_ui_kit import RoundedEntry, RoundedFrame
@@ -967,7 +968,7 @@ class OverlayRenderer:
         return _glory_state_parts(glory.get(slot_id))[0] is True
 
     def _glory_percent(self, slot):
-        if _skill_name_key(slot.get("name", "")) not in _GLORY_SKILLS:
+        if not slot_tracks_glory(slot):
             return None
         glory = getattr(self, "_skill_glory", None)
         if not glory:
@@ -975,17 +976,64 @@ class OverlayRenderer:
         return _glory_state_parts(glory.get(slot["id"]))[1]
 
     def _sample_glory_percent(self, slot):
-        if _skill_name_key(slot.get("name", "")) not in _GLORY_SKILLS:
+        if not slot_tracks_glory(slot):
             return None
         if self._early_glow_enabled(slot) and slot["id"] == self._sample_glow_slot():
             return 100
         return 65
 
+    def _sample_ammo_count(self, slot):
+        name = slot.get("name", "")
+        profile = skill_profile(name)
+        if profile.is_ammo:
+            key = _skill_name_key(name)
+            if key == "hailstorm rounds":
+                return "40"
+            if key in ("armour piercing rounds", "crossbow shot", "galvanic rounds",
+                       "ice shards", "rapid shot", "stormblast bolts"):
+                return "12"
+            return "1"
+        if profile.max_uses > 1:
+            return str(profile.max_uses)
+        return None
+
+    def _slot_active_icon_path(self, slot):
+        stages = getattr(self, "_skill_stages", None)
+        if stages and slot["id"] in stages:
+            _, icon_key = stages[slot["id"]]
+            path = self.skill_catalog.icons.get(icon_key)
+            if path:
+                return path
+        return self.skill_catalog.icon_path(slot.get("name", ""), slot.get("icon", ""))
+
+    def _slot_counter_layout(self, rect, slot):
+        x, y, w, h = rect
+        cfg = self.settings["skills"]
+        pos = slot_counter_position(slot, cfg)
+        if pos == "Hidden":
+            return None
+        scale = h / max(1, cfg["slot_size"])
+        dx = float(cfg.get("counter_x", 0) or 0) * scale
+        dy = float(cfg.get("counter_y", 0) or 0) * scale
+        pad = max(1, round(h * 0.04))
+        if pos == "Center":
+            return (pos, x + (w - 1) / 2.0 + dx, y + (h - 1) / 2.0 + dy, "center", max(11, round(h * 0.44)))
+        anchors = {
+            "Top-Left": (x + pad + dx, y + pad + dy, "nw"),
+            "Top-Right": (x + w - pad + dx, y + pad + dy, "ne"),
+            "Bottom-Left": (x + pad + dx, y + h - pad + dy, "sw"),
+            "Bottom-Right": (x + w - pad + dx, y + h - pad + dy, "se"),
+        }
+        cx, cy, anchor = anchors.get(pos, anchors["Top-Left"])
+        return (pos, cx, cy, anchor, max(7, round(h * 0.27)))
+
     def _slot_cd_view(self, slot, now):
         total = float(slot.get("cooldown", 0.0) or 0.0) * getattr(self, "_skill_cooldown_multiplier", 1.0)
-        glory_skill = _skill_name_key(slot.get("name", "")) in _GLORY_SKILLS
+        glory_skill = slot_tracks_glory(slot)
         if total <= 0 and not (glory_skill or slot.get("dynamic_cd", False)):
-            return None
+            stage_cds = slot.get("stage_cooldowns")
+            if not (isinstance(stage_cds, dict) and any(float(v or 0) > 0 for v in stage_cds.values())):
+                return None
         if glory_skill:
             percent = self._glory_percent(slot)
             text = (f"{percent}%" if percent is not None and self.settings["skills"].get("show_cd_text", True)
@@ -1040,12 +1088,11 @@ class OverlayRenderer:
             return selected
         eligible = [slot["id"] for slot in slots
                     if slot.get("enabled", True) and self._early_glow_enabled(slot)
-                    and (slot.get("cooldown", 0) > 0
-                         or _skill_name_key(slot.get("name", "")) in _GLORY_SKILLS)]
+                    and (slot.get("cooldown", 0) > 0 or slot_tracks_glory(slot))]
         return "slot_f" if "slot_f" in eligible else next(iter(eligible), None)
 
     def _sample_cooldown(self, slot, now):
-        glory_skill = _skill_name_key(slot.get("name", "")) in _GLORY_SKILLS
+        glory_skill = slot_tracks_glory(slot)
         show_text = self.settings["skills"].get("show_cd_text", True)
         if self._early_glow_enabled(slot) and slot["id"] == self._sample_glow_slot():
             if glory_skill:
@@ -1213,6 +1260,10 @@ class OverlayRenderer:
         text = canvas.create_text(tx, ty, fill="#ffffff", font=font, state="hidden", tags="cooldown_text")
         offset = max(1, round(h * 0.04))
         count_id = canvas.create_image(x + offset, y + offset, anchor="nw", state="hidden")
+        count_text_shadow = canvas.create_text(x + offset + 1, y + offset + 1, fill="#000000", state="hidden",
+                                               tags="cooldown_text")
+        count_text = canvas.create_text(x + offset, y + offset, fill="#ffffff", state="hidden",
+                                        tags="cooldown_text")
         ex_font = ("Segoe UI", -max(9, round(h * 0.34)), "bold")
         ex_x, ex_y = x + (w - 1) / 2, y - max(2, round(h * 0.06))
         exerted_shadow = canvas.create_text(ex_x + 1, ex_y + 1, fill="#08070a", font=ex_font, anchor="s",
@@ -1225,11 +1276,21 @@ class OverlayRenderer:
                 "key_id": key_id, "key_shadow": key_shadow, "shadow": shadow, "text": text,
                 "font": font, "compact_font": compact_font, "w": w, "h": h, "last_view": None,
                 "count": count_id, "count_photo": None, "last_count": None,
+                "count_text_shadow": count_text_shadow, "count_text": count_text, "last_count_layout": None,
                 "exerted_shadow": exerted_shadow, "exerted_text": exerted_text, "last_exerted": None,
-                "icon_id": icon_id, "icon": icon, "dim_icon": dim_icon, "skin": skin, "seal": seal, "theme": theme}
+                "icon_id": icon_id, "icon": icon, "dim_icon": dim_icon, "active_icon_path": path,
+                "skin": skin, "seal": seal, "theme": theme}
 
     def _update_skill_slot(self, canvas, info, view, count=None, dimmed=False, *,
-                           glow_style=DEFAULT_GLOW_STYLE, exerted=None, glory_percent=None):
+                           glow_style=DEFAULT_GLOW_STYLE, exerted=None, glory_percent=None,
+                           active_icon_path=None, counter_layout=None):
+        if active_icon_path and active_icon_path != info.get("active_icon_path") and info.get("icon_id") is not None:
+            new_icon = self._get_hud_icon(active_icon_path, min(info["w"], info["h"]))
+            if new_icon is not None:
+                info["icon"] = new_icon
+                info["dim_icon"] = self._get_hud_icon(active_icon_path, min(info["w"], info["h"]), dim=True)
+                info["active_icon_path"] = active_icon_path
+                canvas.itemconfigure(info["icon_id"], image=info["dim_icon"] if dimmed and info["dim_icon"] else new_icon)
         if "glory_id" in info and glory_percent != info.get("last_glory"):
             info["last_glory"] = glory_percent
             points = _glory_bar_points(info["rect"], info["glory_inset"], glory_percent) if glory_percent else ()
@@ -1245,28 +1306,50 @@ class OverlayRenderer:
             ex_state = "normal" if label else "hidden"
             canvas.itemconfigure(info["exerted_shadow"], text=label, state=ex_state)
             canvas.itemconfigure(info["exerted_text"], text=label, state=ex_state)
-        if count != info["last_count"]:
+        step, text, glow = view or (0, "", 0)
+        # When counter sits in the Center, automatically yield to an active Center cooldown timer.
+        effective_count = count
+        if counter_layout is None:
+            effective_count = None
+        elif counter_layout[0] == "Center" and text:
+            effective_count = None
+        count_key = (effective_count, counter_layout)
+        if count_key != info["last_count"]:
             photo = None
-            if count and ImageTk is not None:
-                w, h, pixels = count
-                height = max(7, round(info["h"] * 0.27))
-                alpha = Image.frombytes("L", (w, h), pixels).resize(
-                    (max(1, round(w * height / h)), height), Image.Resampling.BILINEAR)
-                alpha = ImageOps.expand(alpha, border=1)
-                badge = Image.new("RGBA", alpha.size, "black")
-                badge.putalpha(alpha.filter(ImageFilter.MaxFilter(3)))
-                white = Image.new("RGBA", alpha.size, "white")
-                white.putalpha(alpha)
-                badge.alpha_composite(white)
-                photo = ImageTk.PhotoImage(badge, master=canvas)
+            text_val = ""
+            if effective_count is not None and counter_layout is not None:
+                _pos, cx, cy, anchor, target_h = counter_layout
+                if isinstance(effective_count, str):
+                    text_val = effective_count
+                    cfont = ("Segoe UI", -max(8, target_h), "bold")
+                    canvas.coords(info["count_text_shadow"], cx + 1, cy + 1)
+                    canvas.coords(info["count_text"], cx, cy)
+                    canvas.itemconfigure(info["count_text_shadow"], text=text_val, font=cfont, anchor=anchor, state="normal")
+                    canvas.itemconfigure(info["count_text"], text=text_val, font=cfont, anchor=anchor, state="normal")
+                elif ImageTk is not None:
+                    w, h, pixels = effective_count
+                    height = max(7, target_h)
+                    alpha = Image.frombytes("L", (w, h), pixels).resize(
+                        (max(1, round(w * height / h)), height), Image.Resampling.BILINEAR)
+                    alpha = ImageOps.expand(alpha, border=1)
+                    badge = Image.new("RGBA", alpha.size, "black")
+                    badge.putalpha(alpha.filter(ImageFilter.MaxFilter(3)))
+                    white = Image.new("RGBA", alpha.size, "white")
+                    white.putalpha(alpha)
+                    badge.alpha_composite(white)
+                    photo = ImageTk.PhotoImage(badge, master=canvas)
+                    canvas.coords(info["count"], cx, cy)
+                    canvas.itemconfigure(info["count"], anchor=anchor)
+            if not text_val and "count_text" in info:
+                canvas.itemconfigure(info["count_text_shadow"], state="hidden")
+                canvas.itemconfigure(info["count_text"], state="hidden")
             canvas.itemconfigure(info["count"], image=photo or "", state="normal" if photo else "hidden")
-            info["count_photo"], info["last_count"] = photo, count
+            info["count_photo"], info["last_count"] = photo, count_key
         previous = info["last_view"]
         if (view, dimmed, glow_style) == previous:
             return
         if info["dim_icon"] is not None and (previous is None or previous[1] != dimmed):
             canvas.itemconfigure(info["icon_id"], image=info["dim_icon"] if dimmed else info["icon"])
-        step, text, glow = view or (0, "", 0)
         old_step, old_text, old_glow = (previous[0] or (0, "", 0)) if previous else (None, None, None)
         if step != old_step:
             swipe = self._get_cd_swipe(info["w"], info["h"], step) if step else None
@@ -2916,15 +2999,18 @@ class OverlayRenderer:
             info = cache["skills"].get(slot["id"])
             if info is not None and skill_canvas is not None:
                 view = self._sample_cooldown(slot, now) if self.overlay_test_mode else self._slot_cd_view(slot, now)
-                count = None if self.overlay_test_mode else self._slot_ammo_count(slot)
+                count = self._sample_ammo_count(slot) if self.overlay_test_mode else self._slot_ammo_count(slot)
                 dimmed = False if self.overlay_test_mode else self._glory_dimmed(slot["id"])
                 glory_pct = self._sample_glory_percent(slot) if self.overlay_test_mode else self._glory_percent(slot)
                 slot_name = slot.get("name", "")
                 show_num = is_warcry_skill(slot_name) and exerted_counter_config(self.settings, slot_name)["mode"] == "Number"
                 ex_val = exerted_by_slot.get(slot["id"]) if show_num else None
+                active_icon = None if self.overlay_test_mode else self._slot_active_icon_path(slot)
+                c_layout = self._slot_counter_layout(info["rect"], slot)
                 self._update_skill_slot(skill_canvas, info, view, count, dimmed=dimmed,
                                         glow_style=self._skill_glow_style(slot), exerted=ex_val,
-                                        glory_percent=glory_pct)
+                                        glory_percent=glory_pct, active_icon_path=active_icon,
+                                        counter_layout=c_layout)
                 if perf_mon is not None and view and not self.overlay_test_mode:
                     swipe, text, glow = view
                     rendered_cooldowns[slot["id"]] = [bool(swipe), bool(text), bool(glow)]

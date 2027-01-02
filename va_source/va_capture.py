@@ -113,8 +113,11 @@ from va_resources import (
     _small_resource_max_change,
 )
 from va_sound_alerts import BUFF_SOUND_GROUPS, RESOURCE_SOUND_STATS, cooldown_swipe_finished
+from va_skill_profiles import (
+    AMMO_MIRROR_ICONS, skill_profile, slot_has_any_cooldown, slot_stage_cooldowns, slot_tracks_glory,
+)
 from va_skills import (
-    _GLORY_SKILLS, _SkillGloryTracker, _SkillSwipeTracker, _auto_skill_regions,
+    _GLORY_SKILLS, _SkillGloryTracker, _SkillStageMatcher, _SkillSwipeTracker, _auto_skill_regions,
     _has_skill_artwork_detail, _is_empty_skill_slot, _skill_artwork_roi, _skill_counts_in_frame, _skill_exerted_in_frame,
     _glory_became_full, _skill_glory_box, _skill_glory_dimmed,
     _skill_name_key, _skill_ready_brightness, detect_skill_keybinds,
@@ -483,6 +486,10 @@ class CaptureWorker:
         glory_references = {}
         glory_boxes = {}
         dim_references = {}
+        stage_specs = {}
+        stage_cooldown_maps = {}
+        stage_pause_ids = {}
+        stage_reset_ids = {}
         catalog = getattr(self, "skill_catalog", None)
         if skills_enabled:
             sound_alerts = self.settings["sound_alerts"]
@@ -493,15 +500,27 @@ class CaptureWorker:
                 if not slot.get("enabled", True) and _skill_name_key(slot_name) not in sound_skills:
                     continue
                 detect_id = slot.get("detect_id") or slot.get("key", "")
+                profile = skill_profile(slot_name)
                 configured_cd = float(slot.get("cooldown", 0.0)) * cooldown_multiplier
                 dynamic_cd = slot.get("dynamic_cd", False)
+                has_stage_cd = False
+                if profile.stages:
+                    scds = {st_id: val * cooldown_multiplier for st_id, val in slot_stage_cooldowns(slot).items()}
+                    stage_cooldown_maps[slot_id] = scds
+                    has_stage_cd = any(val > 0 for val in scds.values())
+                    pauses = frozenset(st.id for st in profile.stages if st.pauses_prev_cd)
+                    if pauses:
+                        stage_pause_ids[slot_id] = pauses
+                    resets = frozenset(st.id for st in profile.stages if st.resets_prev_cd)
+                    if resets:
+                        stage_reset_ids[slot_id] = resets
                 if detect_id in regions:
                     sbox = _clamp_box(scaled_box(regions[detect_id], sx, sy), mw, mh)
                     if slot.get("enabled", True):
                         skill_scan_regions[detect_id] = regions[detect_id]
                     skill_tracking.append((slot_id, detect_id, _skill_name_key(slot_name), configured_cd, dynamic_cd))
                     slot_icon = slot.get("icon", "")
-                    if _skill_name_key(slot_name) in _GLORY_SKILLS:
+                    if slot_tracks_glory(slot):
                         reference = _skill_ready_brightness(
                             catalog.icon_path(slot_name, slot_icon) if catalog is not None else None
                         )
@@ -511,9 +530,24 @@ class CaptureWorker:
                         reference = _skill_ready_brightness(catalog.icon_path(slot_name, slot_icon))
                         if reference:
                             dim_references[slot_id] = reference
+                    if catalog is not None and slot.get("enabled", True):
+                        if len(profile.stages) >= 2:
+                            entries = tuple(
+                                (st.id, st.icon_key, catalog.icons.get(st.icon_key))
+                                for st in profile.stages if catalog.icons.get(st.icon_key)
+                            )
+                            if len(entries) >= 2:
+                                stage_specs[slot_id] = entries
+                        elif profile.mirrors_ammo_icons:
+                            entries = tuple(
+                                (k, k, catalog.icons.get(k))
+                                for k in AMMO_MIRROR_ICONS if catalog.icons.get(k)
+                            )
+                            if len(entries) >= 2:
+                                stage_specs[slot_id] = entries
                 else:
                     sbox = None
-                slots_meta.append((slot_id, sbox, configured_cd, dynamic_cd))
+                slots_meta.append((slot_id, sbox, configured_cd, dynamic_cd, has_stage_cd))
 
         gray_skill_boxes = ()
         if not self.settings["show_overlay_in_hideouts"]:
@@ -522,7 +556,7 @@ class CaptureWorker:
                 for key in SKILL_REGION_ROWS[0] if key in regions
             )
         all_boxes = [abs_zones["left"], abs_zones["right"], *gray_skill_boxes]
-        all_boxes.extend(b for _, b, _, _ in slots_meta if b is not None)
+        all_boxes.extend(b for _, b, *_ in slots_meta if b is not None)
         all_boxes.extend(glory_boxes.values())
         ux0 = min(b[0] for b in all_boxes)
         uy0 = min(b[1] for b in all_boxes)
@@ -538,13 +572,13 @@ class CaptureWorker:
         active_slots = []
         inactive_slot_ids = []
         skill_boxes = {}
-        for slot_id, sbox, configured_cd, dynamic_cd in slots_meta:
+        for slot_id, sbox, configured_cd, dynamic_cd, has_stage_cd in slots_meta:
             if sbox is None:
                 inactive_slot_ids.append(slot_id)
                 continue
             left, top, right, bottom = _skill_artwork_roi(sbox)
             roi = (top - uy0, bottom - uy0, left - ux0, right - ux0)
-            if (configured_cd > 0 or dynamic_cd) and slot_id not in glory_references:
+            if (configured_cd > 0 or dynamic_cd or has_stage_cd) and slot_id not in glory_references:
                 active_slots.append((slot_id, roi, configured_cd))
             skill_boxes[slot_id] = sbox
 
@@ -564,6 +598,8 @@ class CaptureWorker:
             tuple((key, tuple(bounds)) for key, bounds in skill_scan_regions.items()),
             tuple(glory_references.items()),
             tuple(glory_boxes.items()),
+            tuple((sid, tuple((a, b) for a, b, _ in entries)) for sid, entries in sorted(stage_specs.items())),
+            tuple((sid, tuple(sorted(scds.items()))) for sid, scds in sorted(stage_cooldown_maps.items())),
             gray_skill_boxes,
         )
         return {
@@ -579,12 +615,19 @@ class CaptureWorker:
             "skill_boxes": skill_boxes,
             "skill_scan_regions": skill_scan_regions,
             "skill_tracking": tuple(skill_tracking),
-            "warcry_cooldown_slots": frozenset(sid for sid, _, name, _, _ in skill_tracking if is_warcry_skill(name)),
+            "warcry_cooldown_slots": frozenset(
+                sid for sid, _, name, _, _ in skill_tracking
+                if is_warcry_skill(name) or skill_profile(name).cd_bypass or skill_profile(name).cd_reset_skip
+            ),
             "dynamic_cooldown_slots": frozenset(sid for sid, _, _, _, dynamic in skill_tracking if dynamic),
             "glory_references": glory_references,
             "glory_boxes": glory_boxes,
             "gray_skill_boxes": gray_skill_boxes,
             "dim_references": dim_references,
+            "stage_specs": stage_specs,
+            "stage_cooldown_maps": stage_cooldown_maps,
+            "stage_pause_ids": stage_pause_ids,
+            "stage_reset_ids": stage_reset_ids,
             "inactive_slot_ids": inactive_slot_ids,
         }
 
@@ -796,9 +839,11 @@ class CaptureWorker:
                 glory_trackers = {}
                 exerted_trackers = {}
                 exerted_cache = {}
+                stage_matchers = {}
                 skill_darkness = {}
                 last_sent_skills = None
                 last_sent_exerted = None
+                last_sent_stages = None
                 checker_stats = ()
                 active_grab_box = layout["union_box"]
                 last_diagnostic = None
@@ -3523,6 +3568,31 @@ class CaptureWorker:
                                             perf_mon.record_event("skill_glory", "Glory state changed", slot=sid,
                                                                   dimmed=dimmed, percent=percent)
                             skill_boxes = layout["skill_boxes"]
+                            stage_specs = layout.get("stage_specs") or {}
+                            if stage_specs:
+                                for stale in list(stage_matchers):
+                                    if stale not in stage_specs:
+                                        stage_matchers.pop(stale, None)
+                                stages = {}
+                                for sid, entries in stage_specs.items():
+                                    if sid not in skill_boxes:
+                                        continue
+                                    matcher = stage_matchers.get(sid)
+                                    if matcher is None:
+                                        matcher = _SkillStageMatcher(entries)
+                                        stage_matchers[sid] = matcher
+                                    if matcher.valid:
+                                        sx0, sy0, sx1, sy1 = skill_boxes[sid]
+                                        scrop = cpu_frame[sy0 - capture_y:sy1 - capture_y, sx0 - capture_x:sx1 - capture_x]
+                                        matched = matcher.match(scrop)
+                                        if matched is not None:
+                                            stages[sid] = matched
+                            else:
+                                stage_matchers.clear()
+                                stages = {}
+                            if stages != last_sent_stages:
+                                self.messages.put(("skill_stages", (stop_event, stages)))
+                                last_sent_stages = stages
                             active_warcry_boxes = {}
                             for slot in self.settings["skills"]["slots"]:
                                 sid = slot["id"]
@@ -3534,6 +3604,13 @@ class CaptureWorker:
                                 if exerted_counter_config(self.settings, slot_name)["mode"] != "Off":
                                     active_warcry_boxes[sid] = skill_boxes[sid]
                             for idx, (sid, _, configured_cd) in enumerate(checker.active_slots):
+                                active_stage = stages.get(sid)
+                                active_stage_id = active_stage[0] if active_stage else None
+                                if active_stage_id and active_stage_id in layout.get("stage_pause_ids", {}).get(sid, ()):
+                                    continue
+                                stage_cd_map = layout.get("stage_cooldown_maps", {}).get(sid)
+                                if stage_cd_map and active_stage_id in stage_cd_map:
+                                    configured_cd = stage_cd_map[active_stage_id]
                                 x0, y0, x1, y1 = skill_boxes[sid]
                                 tracker = swipe_trackers.get(sid)
                                 if tracker is None:
@@ -3592,9 +3669,15 @@ class CaptureWorker:
                                     and skill_sample_time < cd_state.swipe_until
                                 )
                                 if not has_active_swipe:
+                                    eff_ref = reference
+                                    active_stage = stages.get(sid)
+                                    if active_stage and getattr(self, "skill_catalog", None) is not None:
+                                        stage_ref = _skill_ready_brightness(self.skill_catalog.icons.get(active_stage[1]))
+                                        if stage_ref:
+                                            eff_ref = stage_ref
                                     x0, y0, x1, y1 = skill_boxes[sid]
                                     crop = cpu_frame[y0 - capture_y:y1 - capture_y, x0 - capture_x:x1 - capture_x]
-                                    if cached_skill_dimmed(sid, crop, reference) is True:
+                                    if cached_skill_dimmed(sid, crop, eff_ref) is True:
                                         glory[sid] = (True, None)
                             counts = _skill_counts_in_frame(cpu_frame, skill_boxes, (capture_x, capture_y),
                                                            count_cache)

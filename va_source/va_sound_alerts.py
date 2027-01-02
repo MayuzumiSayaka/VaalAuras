@@ -72,8 +72,6 @@ def normalize_sound_alerts(value):
                 continue
             if group == "boss_cull" and target != "boss_cull":
                 continue
-            if group == "glory" and target not in _GLORY_SKILLS:
-                continue
             sources = sound.keys() - {"volume", "cooldown"}
             if len(sources) != 1:
                 continue
