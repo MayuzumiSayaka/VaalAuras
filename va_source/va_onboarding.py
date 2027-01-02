@@ -737,6 +737,7 @@ class FirstRunSetupDialog:
             self.app._save_settings()
         if not self.manual:
             self.app._save_settings()
-            self.app._update_check_job = self.app.root.after(
-                3500, lambda: self.app._check_for_updates_async(manual=False),
-            )
+            if self.app.settings.get("auto_update_check", True):
+                self.app._update_check_job = self.app.root.after(
+                    3500, lambda: self.app._check_for_updates_async(manual=False),
+                )

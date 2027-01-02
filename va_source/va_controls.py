@@ -2932,6 +2932,7 @@ class SettingsControls:
             compact=True,
         )
         self.check_updates_btn.pack(side="right")
+        self._check(upd_card, "Check for updates automatically", "auto_update_check")
         self._update_status_label = self._label(
             upd_card, "", theme.muted, 8, bg=theme.panel_2, wraplength=245, justify="left",
         )
@@ -5817,13 +5818,26 @@ class SettingsControls:
                     self._skill_switch_signature = frozenset()
                     self._dismissed_skill_switches = set()
                 self._schedule_save()
-            elif key in ("preview_snap", "auto_switch_layout", "minimize_to_tray", "auto_save_logs", "auto_start_on_poe2"):
+            elif key in ("preview_snap", "auto_switch_layout", "minimize_to_tray", "auto_save_logs",
+                         "auto_start_on_poe2", "auto_update_check"):
                 if key == "auto_switch_layout" and not v:
                     self._auto_switched_layout_sig = None
                 elif key == "minimize_to_tray":
                     self._sync_tray_icon()
                 elif key == "auto_start_on_poe2" and v:
                     self._manual_stop_while_poe2 = False
+                elif key == "auto_update_check":
+                    job = getattr(self, "_update_check_job", None)
+                    if job is not None:
+                        try:
+                            self.root.after_cancel(job)
+                        except tk.TclError:
+                            pass
+                        self._update_check_job = None
+                    if v and not getattr(self, "_update_check_inflight", False):
+                        self._update_check_job = self.root.after(
+                            3500, lambda: self._check_for_updates_async(manual=False),
+                        )
                 self._schedule_save()
             elif (key in ("show_text", "show_charms", "charms.empty_glow", "show_flasks", "flasks.show_text",
                           "flasks.low_glow", "show_divinity_wings", "combat_fade.enabled",

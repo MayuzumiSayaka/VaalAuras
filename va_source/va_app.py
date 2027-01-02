@@ -454,7 +454,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             self._poe2_launch_job = self.root.after(2000, self._poll_poe2_launch)
             if self._first_launch:
                 root.after_idle(self._choose_resource_layout)
-            else:
+            elif self.settings.get("auto_update_check", True):
                 self._update_check_job = self.root.after(3500, lambda: self._check_for_updates_async(manual=False))
 
     def _live_sound_alerts(self, group):
@@ -879,7 +879,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                         settings[key] = normalize_boss_tracking(value)
                     elif key in ("show_overlay_in_hideouts", "show_charms", "show_flasks", "show_divinity_wings",
                                  "preview_snap", "show_skill_change_alerts", "auto_switch_layout",
-                                 "minimize_to_tray", "auto_save_logs", "auto_start_on_poe2"):
+                                 "minimize_to_tray", "auto_save_logs", "auto_start_on_poe2", "auto_update_check"):
                         if isinstance(value, bool):
                             settings[key] = value
                     elif key == "auto_save_log_dir":
@@ -1191,6 +1191,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             button.configure(text="Check for updates", state="disabled" if busy else "normal")
 
     def _check_for_updates_async(self, *, manual: bool = False):
+        if not manual and not self.settings.get("auto_update_check", True):
+            return
         if getattr(self, "_update_check_inflight", False):
             if not manual:
                 self._update_check_job = self.root.after(1000, self._check_for_updates_async)
@@ -1228,7 +1230,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             return
         self._sync_update_check_button()
 
-        if not manual:
+        if not manual and self.settings.get("auto_update_check", True):
             try:
                 self._update_check_job = self.root.after(
                     UPDATE_CHECK_INTERVAL_SECONDS * 1000,
@@ -1249,7 +1251,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._set_update_status(f"Update v{release.version} available!", highlight=True)
 
         skipped = str(self.settings.get("skipped_update_version") or "").strip()
-        if manual or skipped != release.version:
+        if manual or (self.settings.get("auto_update_check", True) and skipped != release.version):
             self._prompt_update_available(release)
 
     def _release_single_instance(self):
@@ -1681,7 +1683,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
             settings = self._layout_share_settings(source)
             for local_key in ("sound_alerts", "detection_system", "gpu_device", "app_theme", "perf_monitor", "death_recap",
                               "combat_fade", "minimize_to_tray", "auto_save_logs", "auto_save_log_dir",
-                              "auto_start_on_poe2", "hotkeys", "last_manual_update_check"):
+                              "auto_start_on_poe2", "auto_update_check", "hotkeys", "last_manual_update_check"):
                 settings.pop(local_key, None)
             copy_local_layout_sounds(settings, {})
             code = encode_layout(settings)

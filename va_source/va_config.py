@@ -552,6 +552,7 @@ DEFAULT_SETTINGS = {
     "resource_globe_texture": "Resource Flow",
     "app_theme": DEFAULT_APP_THEME,
     "ui_corners": "rounded",
+    "auto_update_check": True,
     "skipped_update_version": "",
     "last_manual_update_check": 0.0,
     "overlay_graphics": DEFAULT_OVERLAY_THEME,
