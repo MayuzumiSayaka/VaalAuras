@@ -1832,6 +1832,11 @@ class CaptureWorker:
                             self.stats["corrupted blood"].reset()
                             self._bump_stats_version()
                     wrong_rows = _conflicting_resource_rows(calibrated_strips, labels, ry0) if side == "right" else set()
+                    if keep_on_empty and side == "right" and "mana" in wrong_rows and "mana" not in label_names:
+                        # Do not let a stray untracked label (e.g. quest text misread as "rage" over Mana)
+                        # wipe a verified Mana strip and push calibration onto Spirit's row below it.
+                        if any(label.name not in visible_stats for label in labels):
+                            wrong_rows.discard("mana")
                     if required_labels and label_names.isdisjoint(required_labels) and not wrong_rows:
                         probe_ink, probe_mid, has_pair = missing_row_probe(union_frame, side)
                         # Allow Mana recovery even when quest text obscures the "Mana" label if bright digits exist.
@@ -1963,6 +1968,17 @@ class CaptureWorker:
                             strips.pop(name)
                             glyph_boxes.pop(name, None)
                             numbered_rows.discard(name)
+                        if keep_on_empty and "mana" in strips and "mana" not in label_names:
+                            old_mana = calibrated_strips.get("mana")
+                            if old_mana is not None:
+                                old_mid = (old_mana[0] + old_mana[1]) / 2
+                                new_mid = (strips["mana"][0] + strips["mana"][1]) / 2
+                                if abs(new_mid - old_mid) > round(12 * layout["scale"][1]):
+                                    # Reject unlabeled vertical jump (e.g. Mana hijacking Spirit's row).
+                                    strips.pop("mana", None)
+                                    readings.pop("mana", None)
+                                    glyph_boxes.pop("mana", None)
+                                    numbered_rows.discard("mana")
                     for n in SIDE_ORDER[side]:
                         old_strip = calibrated_strips.get(n)
                         contradicted = n in wrong_rows

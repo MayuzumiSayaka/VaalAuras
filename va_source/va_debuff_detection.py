@@ -58,7 +58,7 @@ _MAGNITUDE_BADGES = {
 }
 _FLAT_BADGES = {
     "Armour Break", "Burning Arrow", "Corrupted Blood", "Critical Weakness", "Detonation Imminent",
-    "Ensnared", "Essence of Misery", "Explosive Retch", "Fearful", "Gruelling Madness", "Impaled",
+    "Ensnared", "Essence of Misery", "Explosive Retch", "Fearful", "Fire Tornado", "Gruelling Madness", "Impaled",
     "Overencumbered", "Petrification", "Plague", "Screech", "Shrink", "Toxic Rain Spore Pod",
     "Aukuna's Hunt", "Blood Ritual", "Branching Affliction", "Darkness", "Diluting Touch",
     "Eroding Touch", "Fading Flesh", "Grappled", "Impedance", "Paralysing Touch", "Portent Vapors",
@@ -1252,8 +1252,17 @@ class DebuffDetector:
             if (x_min == 0 or x_max >= gray.shape[1] - 1) and x_max - x_min + 1 >= 32 * scale:
                 continue
             index = int((start + end) / 2 + y0 + row_top >= self.badge_split * scale)
-            min_width = 3 if can_show_count else 7
-            if x_max - x_min + 1 < min_width * scale or abs((x_min + x_max) / 2 + x0 - center) > 7 * scale:
+            width_px = x_max - x_min + 1
+            center_err = abs((x_min + x_max) / 2 + x0 - center)
+            allow_single_digit = (
+                not can_show_count
+                and width_px >= 3 * scale
+                and center_err <= 4.5 * scale
+                and end - start >= 7 * scale
+                and dark[start:end].mean() >= 0.68
+            )
+            min_width = 3 if (can_show_count or allow_single_digit) else 7
+            if width_px < min_width * scale or center_err > 7 * scale:
                 continue
             if len(xs) >= min_ink and len(xs) > strengths[index]:
                 strengths[index] = len(xs)
