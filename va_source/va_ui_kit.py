@@ -1022,6 +1022,8 @@ class RoundedFrame(tk.Frame):
         return self.cget(key)
 
     def _on_map(self, _event=None):
+        if not self.winfo_exists() or not self._bg_lbl.winfo_exists():
+            return
         if self._painted_corners != _UI_CORNERS:
             w, h = self.winfo_width(), self.winfo_height()
             if w >= 4 and h >= 4:
@@ -1029,6 +1031,8 @@ class RoundedFrame(tk.Frame):
                 self._paint(w, h)
 
     def _on_resize(self, event=None):
+        if not self.winfo_exists() or not self._bg_lbl.winfo_exists():
+            return
         w = event.width if event is not None else self.winfo_width()
         h = event.height if event is not None else self.winfo_height()
         if w < 4 or h < 4 or ((w, h) == self._last_size and self._painted_corners == _UI_CORNERS):
@@ -1052,50 +1056,53 @@ class RoundedFrame(tk.Frame):
         self._c_br = c.create_image(0, 0, anchor="se", state="hidden")
 
     def _paint(self, w: int, h: int):
-        if not self.winfo_exists():
+        if not self.winfo_exists() or not self._bg_lbl.winfo_exists():
             return
-        self._painted_corners = _UI_CORNERS
-        self._ensure_items()
-        cv = self._bg_lbl
-        bw = max(1, self._border_w)
-        rad = ui_radius(self._radius)
-        bc = self._border_col
+        try:
+            self._painted_corners = _UI_CORNERS
+            self._ensure_items()
+            cv = self._bg_lbl
+            bw = max(1, self._border_w)
+            rad = ui_radius(self._radius)
+            bc = self._border_col
 
-        if ImageTk is not None and rad > 0:
-            tl, tr, bl, br, c = _get_corner_photos(self, rad, bw, self._outer_bg, self._fill_bg, bc)
-            if w > c * 2 and h > c * 2:
-                self._bg_photo = (tl, tr, bl, br)
-                style_sig = ("rounded", rad, bw, self._outer_bg, self._fill_bg, bc)
-                cv.coords(self._e_top, c, 0, w - c, bw)
-                cv.coords(self._e_bot, c, h - bw, w - c, h)
-                cv.coords(self._e_lft, 0, c, bw, h - c)
-                cv.coords(self._e_rgt, w - bw, c, w, h - c)
-                cv.coords(self._c_tr, w, 0)
-                cv.coords(self._c_bl, 0, h)
-                cv.coords(self._c_br, w, h)
-                if self._painted_style != style_sig:
-                    self._painted_style = style_sig
-                    for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
-                        cv.itemconfigure(eid, fill=bc, state="normal")
-                    cv.coords(self._c_tl, 0, 0)
-                    cv.itemconfigure(self._c_tl, image=tl, state="normal")
-                    cv.itemconfigure(self._c_tr, image=tr, state="normal")
-                    cv.itemconfigure(self._c_bl, image=bl, state="normal")
-                    cv.itemconfigure(self._c_br, image=br, state="normal")
-                return
+            if ImageTk is not None and rad > 0:
+                tl, tr, bl, br, c = _get_corner_photos(self, rad, bw, self._outer_bg, self._fill_bg, bc)
+                if w > c * 2 and h > c * 2:
+                    self._bg_photo = (tl, tr, bl, br)
+                    style_sig = ("rounded", rad, bw, self._outer_bg, self._fill_bg, bc)
+                    cv.coords(self._e_top, c, 0, w - c, bw)
+                    cv.coords(self._e_bot, c, h - bw, w - c, h)
+                    cv.coords(self._e_lft, 0, c, bw, h - c)
+                    cv.coords(self._e_rgt, w - bw, c, w, h - c)
+                    cv.coords(self._c_tr, w, 0)
+                    cv.coords(self._c_bl, 0, h)
+                    cv.coords(self._c_br, w, h)
+                    if self._painted_style != style_sig:
+                        self._painted_style = style_sig
+                        for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
+                            cv.itemconfigure(eid, fill=bc, state="normal")
+                        cv.coords(self._c_tl, 0, 0)
+                        cv.itemconfigure(self._c_tl, image=tl, state="normal")
+                        cv.itemconfigure(self._c_tr, image=tr, state="normal")
+                        cv.itemconfigure(self._c_bl, image=bl, state="normal")
+                        cv.itemconfigure(self._c_br, image=br, state="normal")
+                    return
 
-        # Square corners or tiny transient height during slide animations.
-        style_sig = ("square", bw, bc)
-        cv.coords(self._e_top, 0, 0, w, bw)
-        cv.coords(self._e_bot, 0, h - bw, w, h)
-        cv.coords(self._e_lft, 0, 0, bw, h)
-        cv.coords(self._e_rgt, w - bw, 0, w, h)
-        if self._painted_style != style_sig:
-            self._painted_style = style_sig
-            for cid in (self._c_tl, self._c_tr, self._c_bl, self._c_br):
-                cv.itemconfigure(cid, state="hidden")
-            for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
-                cv.itemconfigure(eid, fill=bc, state="normal")
+            # Square corners or tiny transient height during slide animations.
+            style_sig = ("square", bw, bc)
+            cv.coords(self._e_top, 0, 0, w, bw)
+            cv.coords(self._e_bot, 0, h - bw, w, h)
+            cv.coords(self._e_lft, 0, 0, bw, h)
+            cv.coords(self._e_rgt, w - bw, 0, w, h)
+            if self._painted_style != style_sig:
+                self._painted_style = style_sig
+                for cid in (self._c_tl, self._c_tr, self._c_bl, self._c_br):
+                    cv.itemconfigure(cid, state="hidden")
+                for eid in (self._e_top, self._e_bot, self._e_lft, self._e_rgt):
+                    cv.itemconfigure(eid, fill=bc, state="normal")
+        except tk.TclError:
+            return
 
     def refresh_corners(self):
         self._painted_corners = None

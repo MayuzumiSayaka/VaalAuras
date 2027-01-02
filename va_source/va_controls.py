@@ -2836,6 +2836,10 @@ class SettingsControls:
             det_card, "", theme.accent, 8, bg=theme.panel_2, wraplength=245, justify="left"
         )
         self._sync_gpu_controls()
+        if getattr(self, "monitor_options", None):
+            self._sync_monitor_controls()
+        elif hasattr(self, "_refresh_monitors"):
+            self._refresh_monitors()
         self._slider(det_card, "Reading interval", "poll_delay", 0.01, 2.00, 0.01, " s")
         self._button(det_card, "Debug dump", self.debug_dump_zones, compact=True).pack(anchor="w", pady=(6, 0))
 

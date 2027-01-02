@@ -1055,7 +1055,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
 
 
     def _sync_monitor_controls(self):
-        if not hasattr(self, "monitor_combo"):
+        combo = getattr(self, "monitor_combo", None)
+        if combo is None or not combo.winfo_exists():
             return
         monitors = self.monitor_options
         labels = [f"Monitor {i + 1}  ·  {m['width']}×{m['height']}" for i, m in enumerate(monitors)]
