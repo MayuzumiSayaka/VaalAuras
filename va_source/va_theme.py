@@ -663,10 +663,12 @@ def render_header_backdrop(theme: AppTheme, width: int, height: int):
         a = round(190 * ((1.0 - i / max(1.0, float(bot_fade))) ** 1.5))
         vdraw.line([(0, y), (width, y)], fill=(bg_r, bg_g, bg_b, a))
     # Subtle dark scrim across the right action zone so glass header buttons stay crisp on all themes
-    scrim_x0 = int(width * 0.48)
+    # Anchored in absolute px so pre-rendering at 2560px still covers standard ~1100-1440px windows.
+    scrim_x0 = min(int(width * 0.48), 520)
+    scrim_ramp = max(1.0, min(280.0, float(width - scrim_x0)))
     for x in range(scrim_x0, width):
-        frac = (x - scrim_x0) / max(1.0, float(width - scrim_x0))
-        a = round(78 * min(1.0, frac * 1.4))
+        frac = (x - scrim_x0) / scrim_ramp
+        a = round(78 * min(1.0, frac))
         vdraw.line([(x, 0), (x, height)], fill=(bg_r, bg_g, bg_b, a))
     return Image.alpha_composite(out, veil)
 

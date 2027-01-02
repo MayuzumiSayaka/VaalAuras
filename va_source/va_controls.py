@@ -2077,9 +2077,6 @@ class SettingsControls:
         if var is not None and var.get() != mode:
             var.set(mode)
         refresh_ui_corners(self.root)
-        recomp = getattr(self, "_recomposite_header_widgets", None)
-        if callable(recomp):
-            recomp()
         if hasattr(self, "_refresh_preview"):
             self._refresh_preview()
         dr = getattr(self, "_death_recap_window", None)

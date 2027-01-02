@@ -1659,9 +1659,6 @@ class DeathRecapWindow:
                 canvas.create_image(rx0 + col_idx * (size + gap), ry, image=photo, anchor="nw")
         return box_y0 - 5
 
-    def _draw_video_life_bar(self, canvas, t_rel: float, width: int, height: int, debuff_top: int | None) -> None:
-        return None
-
     def _render_poe_damage_card(self) -> None:
         entry = self._selected_entry
         t = self.theme

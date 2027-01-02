@@ -2975,6 +2975,21 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         start_dock_h = 0 if show else (dock_h + gap)
         end_dock_h = (dock_h + gap) if show else 0
 
+        dock_key = (theme.name, ui_corners_mode(self.settings), W, dock_h)
+        dock_dc = None
+        if not show and dock_h > 4 and prev_h0 + gap + dock_h <= H:
+            self._free_dock_open_cache()
+            snap = stage.snapshot_rect_to_dc(0, prev_h0 + gap, W, dock_h)
+            if snap is not None:
+                self._dock_open_cache = (dock_key, snap)
+                if not getattr(self, "_dock_cache_bound", False):
+                    self._dock_cache_bound = True
+                    self.root.bind("<Destroy>", lambda e: self._free_dock_open_cache() if e.widget is self.root else None, add="+")
+        elif show:
+            cached = getattr(self, "_dock_open_cache", None)
+            if cached is not None and cached[0] == dock_key:
+                dock_dc = cached[1][0]
+
         self._dock_slide_stage = stage
         self._dock_slide_hires = acquire_hires_timer()
         t0 = time.perf_counter()
@@ -3026,6 +3041,8 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
                 if vis_h > 2:
                     if not show:
                         stage.blit_src(0, dock_top, W, min(vis_h, dock_h), 0, prev_h0 + gap)
+                    elif dock_dc is not None:
+                        stage.blit_src(0, dock_top, W, min(vis_h, dock_h), 0, 0, src_dc=dock_dc)
                     else:
                         stage.fill_rect(0, dock_top, W, H, theme.panel)
                         stage.fill_rect(0, dock_top, W, dock_top + 1, theme.line)
@@ -3057,6 +3074,12 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
 
         _step()
 
+    def _free_dock_open_cache(self):
+        cache = getattr(self, "_dock_open_cache", None)
+        self._dock_open_cache = None
+        if cache is not None:
+            Win32SlideStage.free_dc_snapshot(cache[1])
+
     def _cancel_perf_dock_slide(self):
         job = getattr(self, "_dock_slide_job", None)
         self._dock_slide_job = None
@@ -3072,6 +3095,7 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         self._dock_slide_stage = None
         if stage is not None:
             stage.close()
+        self._free_dock_open_cache()
 
     def _maybe_trim_ram(self, sample):
         if sys.platform != "win32" or self.status not in ("running", "warning"):
