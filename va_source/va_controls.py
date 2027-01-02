@@ -4409,7 +4409,7 @@ class SettingsControls:
 
             options = tk.Frame(card, bg=theme.panel)
             options.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
-            options.columnconfigure(1, weight=1)
+            options.columnconfigure(0, weight=1)
             cooldown = tk.Frame(options, bg=theme.panel)
             cooldown.grid(row=0, column=0, sticky="w")
             if show_cd and not has_stages:
@@ -4436,20 +4436,8 @@ class SettingsControls:
             size_entry.bind("<Return>", lambda e, s=sid: self._commit_skill_slot_size(s, e))
             size_entry.bind("<FocusOut>", lambda e, s=sid: self._commit_skill_slot_size(s, e))
 
-            if show_cd:
-                dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
-                self._skill_dynamic_cd_vars[sid] = dynamic
-                dyn_wrap = tk.Frame(options, bg=theme.panel)
-                dyn_wrap.grid(row=0, column=1, padx=4)
-                TogglePill(
-                    dyn_wrap, dynamic, theme,
-                    command=lambda skill=slot, var=dynamic: self._set_skill_dynamic_cd(skill, var.get()),
-                    bg=theme.panel, width=26, height=15,
-                ).pack(side="left", padx=(0, 4))
-                tk.Label(dyn_wrap, text="Dynamic CD", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
-
             glow = tk.Frame(options, bg=theme.panel)
-            glow.grid(row=0, column=2, sticky="e")
+            glow.grid(row=0, column=1, sticky="e")
             self._label(glow, "Glow", theme.muted, 8).pack(side="left", padx=(0, 3))
             glow_var = tk.StringVar(card, value=self._skill_glow_style(slot))
             glow_picker = RoundedDropdown(
@@ -4483,6 +4471,7 @@ class SettingsControls:
 
             extras = tk.Frame(card, bg=theme.panel)
             extras.grid(row=next_row, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+            next_row += 1
             glory_var = tk.BooleanVar(card, value=tracks_glory)
             self._skill_glory_vars[sid] = glory_var
             TogglePill(
@@ -4492,14 +4481,32 @@ class SettingsControls:
             ).pack(side="left", padx=(0, 4))
             tk.Label(extras, text="Glory", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
 
+            if show_cd:
+                dynamic = tk.BooleanVar(card, value=slot.get("dynamic_cd", False))
+                self._skill_dynamic_cd_vars[sid] = dynamic
+                dyn_wrap = tk.Frame(extras, bg=theme.panel)
+                dyn_wrap.pack(side="left", padx=(12, 0))
+                TogglePill(
+                    dyn_wrap, dynamic, theme,
+                    command=lambda skill=slot, var=dynamic: self._set_skill_dynamic_cd(skill, var.get()),
+                    bg=theme.panel, width=26, height=15,
+                ).pack(side="left", padx=(0, 4))
+                tk.Label(dyn_wrap, text="Dynamic CD", bg=theme.panel, fg=theme.text, font=("Segoe UI", 8), padx=0, bd=0).pack(side="left")
+
             show_counter_picker = (
                 profile.is_ammo or profile.max_uses > 1
                 or (profile.group in ("gauge", "stored_pool", "invocation") and not profile.is_fuel)
                 or bool(slot.get("counter_pos"))
             )
             if show_counter_picker:
-                cnt_wrap = tk.Frame(extras, bg=theme.panel)
-                cnt_wrap.pack(side="right")
+                if show_cd:
+                    cnt_host = tk.Frame(card, bg=theme.panel)
+                    cnt_host.grid(row=next_row, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+                    cnt_wrap = tk.Frame(cnt_host, bg=theme.panel)
+                    cnt_wrap.pack(side="left")
+                else:
+                    cnt_wrap = tk.Frame(extras, bg=theme.panel)
+                    cnt_wrap.pack(side="right")
                 self._label(cnt_wrap, "Counter", theme.muted, 8).pack(side="left", padx=(0, 3))
                 cnt_var = tk.StringVar(card, value=slot.get("counter_pos") or "Default")
                 RoundedDropdown(
