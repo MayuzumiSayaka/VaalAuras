@@ -238,7 +238,7 @@ class FirstRunSetupDialog:
         self._step_badge = tk.Label(self._header, text="", bg=theme.panel, fg=theme.accent,
                                     font=("Segoe UI", 8, "bold"))
         self._title_lbl = tk.Label(self._header, text="", bg=theme.panel, fg=theme.text,
-                                   font=(theme.title_font, 18, "bold"))
+                                   font=("Segoe UI", 18, "bold"))
         self._title_lbl.pack(anchor="w")
         self._sub_lbl = app._label(self._header, "", theme.muted, 9, bg=theme.panel, wraplength=600, justify="left")
         self._sub_lbl.pack(anchor="w", pady=(3, 0))
@@ -424,7 +424,7 @@ class FirstRunSetupDialog:
             details = tk.Frame(card, bg=theme.panel_2)
             details.pack(fill="both", expand=True, pady=(10, 0))
             lbl = tk.Label(details, text=title, bg=theme.panel_2, fg=theme.text,
-                           font=(theme.title_font, 14, "bold"), anchor="w")
+                           font=("Segoe UI", 14, "bold"), anchor="w")
             lbl.pack(fill="x")
             sub = app._label(details, desc, theme.muted, 8, bg=theme.panel_2, wraplength=278, justify="left")
             sub.pack(anchor="w", pady=(3, 0))
@@ -557,7 +557,7 @@ class FirstRunSetupDialog:
             top_row = tk.Frame(card, bg=theme.panel_2)
             top_row.pack(fill="x")
             lbl = tk.Label(top_row, text=title, bg=theme.panel_2, fg=theme.text,
-                           font=(theme.title_font, 13, "bold"))
+                           font=("Segoe UI", 13, "bold"))
             lbl.pack(side="left")
             chk = tk.Label(
                 top_row, text="✓", bg=theme.primary, fg=theme.primary_fg,

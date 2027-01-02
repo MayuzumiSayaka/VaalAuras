@@ -4394,17 +4394,19 @@ class SettingsControls:
             self._slider(cnt_card, label, f"skills.{field}", low, high, 1, " px")
 
         ex_card, _ = make_surface_card(parent, theme, "Exerted attack counter", pady=(0, 8), inner_pady=8)
+        self._exerted_card = ex_card
         self._exerted_counters_frame = tk.Frame(ex_card, bg=theme.panel_2)
         self._exerted_counters_frame.pack(fill="x", pady=(2, 2))
         self._exerted_counter_widgets = {}
         self._rendered_warcry_keys = ()
-        self._render_exerted_counter_controls()
 
         fuel_card, _ = make_surface_card(parent, theme, "Fuel gauge", pady=(0, 8), inner_pady=8)
+        self._fuel_card = fuel_card
         self._fuel_counters_frame = tk.Frame(fuel_card, bg=theme.panel_2)
         self._fuel_counters_frame.pack(fill="x", pady=(2, 2))
         self._fuel_counter_widgets = {}
         self._rendered_fuel_keys = ()
+        self._render_exerted_counter_controls()
         self._render_fuel_counter_controls()
 
     def _render_skill_assignment_rows(self):
@@ -4586,8 +4588,19 @@ class SettingsControls:
         self._exerted_counter_widgets = {}
         warcry_skills = active_warcry_skills(self.settings)
         self._rendered_warcry_keys = tuple(warcry_skills)
+        card_host = getattr(self, "_exerted_card", None)
         if not warcry_skills:
+            if card_host is not None and card_host.winfo_exists():
+                card_host.pack_forget()
+            if hasattr(self, "_sync_settings_sb"):
+                self._sync_settings_sb()
             return
+        if card_host is not None and card_host.winfo_exists() and not card_host.winfo_manager():
+            fuel_host = getattr(self, "_fuel_card", None)
+            if fuel_host is not None and fuel_host.winfo_exists() and fuel_host.winfo_manager():
+                card_host.pack(fill="x", pady=(0, 8), before=fuel_host)
+            else:
+                card_host.pack(fill="x", pady=(0, 8))
 
         def update_counter(skill_key, **changes):
             counters = self.settings["skills"].setdefault("exerted_counters", {})
@@ -4706,6 +4719,8 @@ class SettingsControls:
                     "color_btn": color_btn,
                 })
             self._exerted_counter_widgets[skill_key] = widgets
+        if hasattr(self, "_sync_settings_sb"):
+            self._sync_settings_sb()
 
     def _render_fuel_counter_controls(self):
         frame = getattr(self, "_fuel_counters_frame", None)
@@ -4717,12 +4732,15 @@ class SettingsControls:
         self._fuel_counter_widgets = {}
         fuel_skills = active_fuel_skills(self.settings)
         self._rendered_fuel_keys = tuple(fuel_skills)
+        card_host = getattr(self, "_fuel_card", None)
         if not fuel_skills:
-            self._label(
-                frame, "Assign Incinerate or another Fuel skill to configure its Fuel bar.",
-                theme.muted, 8, bg=theme.panel_2,
-            ).pack(anchor="w", pady=(0, 2))
+            if card_host is not None and card_host.winfo_exists():
+                card_host.pack_forget()
+            if hasattr(self, "_sync_settings_sb"):
+                self._sync_settings_sb()
             return
+        if card_host is not None and card_host.winfo_exists() and not card_host.winfo_manager():
+            card_host.pack(fill="x", pady=(0, 8))
 
         def update_fuel(skill_key, **changes):
             counters = self.settings["skills"].setdefault("fuel_counters", {})
@@ -4836,6 +4854,8 @@ class SettingsControls:
                     "show_text_var": text_var, "color_btn": color_btn,
                 })
             self._fuel_counter_widgets[skill_key] = widgets
+        if hasattr(self, "_sync_settings_sb"):
+            self._sync_settings_sb()
 
     def _reset_skill_positions(self):
         anchors = self.settings["layout_anchors"]
