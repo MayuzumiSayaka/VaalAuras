@@ -2091,8 +2091,9 @@ class ThemeSwatchStrip(tk.Frame):
         gap_x = 4 if compact else 7
         tile_h = 38 if horizontal else (44 if compact else 56)
         fsz = 8 if horizontal else (7 if compact else 8)
-        max_req_w = max(
-            ((_measure_text(fsz, True, n, self) + 38) if horizontal else max(48 if compact else 66, _measure_text(fsz, True, n, self) + 12))
+        # Compact strip uses uniform grid expansion; keep nominal width small so it never widens the Settings column.
+        max_req_w = 44 if (compact and not horizontal) else max(
+            ((_measure_text(fsz, True, n, self) + 38) if horizontal else max(66, _measure_text(fsz, True, n, self) + 12))
             for n in APP_THEME_NAMES
         )
         for col, name in enumerate(APP_THEME_NAMES):

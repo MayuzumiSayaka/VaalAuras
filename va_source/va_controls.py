@@ -1847,9 +1847,18 @@ class SettingsControls:
                 scrollbar.pack_forget()
                 self._settings_sb_packed = False
 
+        def _sync_scroll_width(width: int | None = None):
+            if not self.scroll_canvas.winfo_exists() or not self.scroll_inner.winfo_exists():
+                return
+            cw = self.scroll_canvas.winfo_width() if width is None else int(width)
+            if cw > 1 and (cw != self._scroll_last_w or self.scroll_inner.winfo_width() != cw):
+                self._scroll_last_w = cw
+                self.scroll_canvas.itemconfigure(self.scroll_window_id, width=cw)
+
         def _sync_settings_sb(_e=None):
             if not self.scroll_canvas.winfo_exists():
                 return
+            _sync_scroll_width()
             bbox = self.scroll_canvas.bbox("all")
             if bbox:
                 self.scroll_canvas.configure(scrollregion=bbox)
@@ -1860,11 +1869,10 @@ class SettingsControls:
         self._scroll_last_w = 0
         self._scroll_last_h = 0
         self.scroll_inner.bind("<Configure>", _sync_settings_sb)
+        self.scroll_inner.bind("<Map>", lambda _e: _sync_scroll_width(), add="+")
 
         def _on_scroll_canvas_cfg(event):
-            if event.width != self._scroll_last_w:
-                self._scroll_last_w = event.width
-                self.scroll_canvas.itemconfigure(self.scroll_window_id, width=event.width)
+            _sync_scroll_width(event.width)
             if event.height != self._scroll_last_h:
                 self._scroll_last_h = event.height
                 if self._scroll_content_h > 0:
@@ -1873,6 +1881,7 @@ class SettingsControls:
                     _sync_settings_sb()
 
         self.scroll_canvas.bind("<Configure>", _on_scroll_canvas_cfg)
+        self.scroll_canvas.bind("<Map>", lambda _e: _sync_scroll_width(), add="+")
 
         self._settings_pages = {}
         self._effect_bar_selectors = {}

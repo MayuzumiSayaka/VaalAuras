@@ -69,8 +69,18 @@ class _StructuredCardList(tk.Frame):
         self._last_h = 0
         self._content_h = 0
         self._inner.bind("<Configure>", self._sync_scrollregion)
+        self._inner.bind("<Map>", lambda _e: self._sync_inner_width(), add="+")
         self._canvas.bind("<Configure>", self._on_canvas_cfg)
+        self._canvas.bind("<Map>", lambda _e: self._sync_inner_width(), add="+")
         self._scroll_packed = False
+
+    def _sync_inner_width(self, width: int | None = None) -> None:
+        if not self._canvas.winfo_exists() or not self._inner.winfo_exists():
+            return
+        w = max(10, self._canvas.winfo_width() if width is None else int(width))
+        if w > 10 and (w != self._last_w or self._inner.winfo_width() != w):
+            self._last_w = w
+            self._canvas.itemconfigure(self._win_id, width=w)
 
     def _toggle_scrollbar(self, view_h: int | None = None) -> None:
         if not self._canvas.winfo_exists():
@@ -85,10 +95,7 @@ class _StructuredCardList(tk.Frame):
             self._scroll_packed = False
 
     def _on_canvas_cfg(self, event):
-        w = max(10, event.width)
-        if w != self._last_w:
-            self._last_w = w
-            self._canvas.itemconfigure(self._win_id, width=w)
+        self._sync_inner_width(event.width)
         if event.height != self._last_h:
             self._last_h = event.height
             if self._content_h > 0:
@@ -884,10 +891,16 @@ class DeathRecapWindow:
         self._list_last_h = 0
         self._list_inner.bind("<Configure>", _sync_list_scroll)
 
+        def _sync_list_w(width: int | None = None):
+            if not self._list_canvas.winfo_exists() or not self._list_inner.winfo_exists():
+                return
+            w = self._list_canvas.winfo_width() if width is None else int(width)
+            if w > 1 and (w != self._list_last_w or self._list_inner.winfo_width() != w):
+                self._list_last_w = w
+                self._list_canvas.itemconfigure(self._list_win_id, width=w)
+
         def _on_list_cfg(e):
-            if e.width != self._list_last_w:
-                self._list_last_w = e.width
-                self._list_canvas.itemconfigure(self._list_win_id, width=e.width)
+            _sync_list_w(e.width)
             if e.height != self._list_last_h:
                 self._list_last_h = e.height
                 if self._list_content_h > 0:
@@ -895,7 +908,9 @@ class DeathRecapWindow:
                 else:
                     _sync_list_scroll()
 
+        self._list_inner.bind("<Map>", lambda _e: _sync_list_w(), add="+")
         self._list_canvas.bind("<Configure>", _on_list_cfg)
+        self._list_canvas.bind("<Map>", lambda _e: _sync_list_w(), add="+")
 
         side_foot = tk.Frame(sidebar, bg=t.panel)
         side_foot.pack(fill="x")
