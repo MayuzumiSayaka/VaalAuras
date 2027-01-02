@@ -1596,6 +1596,31 @@ class SettingsControls:
         if sub_lbl is not None and sub_lbl.winfo_exists():
             sub_lbl.configure(text=" · ".join(bits))
 
+    def _nav_tab_counts(self):
+        skills = self.settings.get("skills", {})
+        skill_cnt = (
+            sum(1 for s in skills.get("slots", ()) if s.get("enabled", True))
+            if skills.get("enabled", True) else 0
+        )
+        buffs = self.settings.get("buffs", {})
+        buff_cnt = int(buffs.get("slot_count", 0)) if buffs.get("enabled", True) else 0
+        debuffs = self.settings.get("debuffs", {})
+        debuff_cnt = int(debuffs.get("slot_count", 0)) if debuffs.get("enabled", True) else 0
+        return {
+            "Skills": str(skill_cnt) if skill_cnt else None,
+            "Buffs": str(buff_cnt) if buff_cnt else None,
+            "Debuffs": str(debuff_cnt) if debuff_cnt else None,
+        }
+
+    def _sync_nav_counts(self):
+        items = getattr(self, "_nav_items", None)
+        if not items:
+            return
+        for title, count_text in self._nav_tab_counts().items():
+            row = items.get(title)
+            if row is not None and row.winfo_exists() and hasattr(row, "set_count"):
+                row.set_count(count_text)
+
     def _rebuild_nav_rail(self):
         nav_panel = getattr(self, "_nav_panel", None)
         if nav_panel is None or not nav_panel.winfo_exists():
@@ -1633,15 +1658,13 @@ class SettingsControls:
         self._settings_tabs = {}
         self._settings_tab_dividers = []
 
-        skill_cnt = sum(1 for s in self.settings.get("skills", {}).get("slots", ()) if s.get("enabled", True))
-        buff_cnt = int(self.settings.get("buffs", {}).get("slot_count", 0))
-        debuff_cnt = int(self.settings.get("debuffs", {}).get("slot_count", 0))
+        nav_counts = self._nav_tab_counts()
 
         hud_specs = (
             ("Bars", "bars", "#e05c6a", None),
-            ("Skills", "skills", "#e3a857", str(skill_cnt) if skill_cnt else None),
-            ("Buffs", "buffs", "#5ec98f", str(buff_cnt) if buff_cnt else None),
-            ("Debuffs", "debuffs", "#eb756a", str(debuff_cnt) if debuff_cnt else None),
+            ("Skills", "skills", "#e3a857", nav_counts["Skills"]),
+            ("Buffs", "buffs", "#5ec98f", nav_counts["Buffs"]),
+            ("Debuffs", "debuffs", "#eb756a", nav_counts["Debuffs"]),
             ("Utility", "utility", "#68b5f5", None),
             ("Sounds", "sounds", "#a985f5", None),
         )

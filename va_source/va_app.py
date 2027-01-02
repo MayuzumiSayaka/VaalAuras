@@ -1405,6 +1405,9 @@ class VaalAurasApp(SettingsControls, LayoutPreview, OverlayRenderer, Calibration
         if buff_tracker is not None and hasattr(buff_tracker, "set_duration_holds"):
             buff_tracker.set_duration_holds(buff_weapon_set_holds(self.settings))
         self._ui_dirty_counter += 1
+        sync_nav = getattr(self, "_sync_nav_counts", None)
+        if callable(sync_nav):
+            sync_nav()
         self._apply_overlay_geometry()
         self._schedule_save()
 

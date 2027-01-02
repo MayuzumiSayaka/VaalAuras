@@ -3806,6 +3806,12 @@ class NavRailRow(tk.Canvas):
             self._active = bool(active)
             self._render()
 
+    def set_count(self, count_text: str | None):
+        text = str(count_text) if count_text else None
+        if self._count_text != text:
+            self._count_text = text
+            self._render()
+
     def _set_hover(self, hovered: bool):
         if self._hovered != bool(hovered):
             self._hovered = bool(hovered)
@@ -3845,9 +3851,9 @@ class NavRailRow(tk.Canvas):
                 self._bg_id = self.create_rectangle(1, 1, w - 2, h - 2, fill=fill, outline=rim, state="hidden")
                 self._icon_id = None
             self._txt_id = self.create_text(36, h / 2.0, text=self._title, fill=t.muted, font=("Segoe UI", 9, "bold"), anchor="w")
-            self._cnt_id = (
-                self.create_text(w - 10, h / 2.0, text=self._count_text, fill=t.muted, font=("Segoe UI", 8, "bold"), anchor="e")
-                if self._count_text else None
+            self._cnt_id = self.create_text(
+                w - 10, h / 2.0, text=self._count_text or "", fill=t.muted,
+                font=("Segoe UI", 8, "bold"), anchor="e", state="hidden",
             )
 
         rad = ui_radius(8)
@@ -3886,10 +3892,10 @@ class NavRailRow(tk.Canvas):
             fg = (t.text if t.name == "Modern" else t.accent_hi) if self._active else (t.text if self._hovered else t.muted)
             self.itemconfigure(self._txt_id, fill=mix_hex(fill, fg, label_alpha), state="normal")
             if self._cnt_id is not None:
-                if w >= 112:
+                if self._count_text and w >= 112:
                     cfg = t.accent_hi if self._active else mix_hex(t.panel, t.muted, 0.78)
                     self.coords(self._cnt_id, w - 10, h / 2.0)
-                    self.itemconfigure(self._cnt_id, fill=mix_hex(fill, cfg, label_alpha), state="normal")
+                    self.itemconfigure(self._cnt_id, text=self._count_text, fill=mix_hex(fill, cfg, label_alpha), state="normal")
                 else:
                     self.itemconfigure(self._cnt_id, state="hidden")
         else:
